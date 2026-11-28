@@ -19,6 +19,7 @@ constexpr size_t maxInvoiceArchiveBytes = maxRatesArchiveBytes + maxInvoiceBytes
 constexpr size_t maxExtendedArchiveBytes = maxInvoiceArchiveBytes + 192;
 constexpr size_t maxCycleArchiveBytes = maxInvoiceArchiveBytes + 480;
 constexpr size_t maxDeclaredCycleArchiveBytes = maxOriginalArchiveBytes + maxInvoiceBytes + 208;
+constexpr size_t maxUpdatedDeclaredCycleArchiveBytes = maxDeclaredCycleArchiveBytes + tariffDeclarationMaxBytes + 16;
 constexpr size_t maxPrepaidArchiveBytes = maxExtendedArchiveBytes + maxPrepaidFileBytes + 16;
 constexpr size_t maxArchiveBytes = (std::max)(maxCycleArchiveBytes, maxPrepaidArchiveBytes);
 static_assert(maxArchiveBytes <= maxBoundedLocalFileBytes);
@@ -31,7 +32,8 @@ constexpr std::string_view archiveExtendedHeader = "CANARY-METER-REVIEW-4\n";
 constexpr std::string_view archivePrepaidHeader = "CANARY-METER-REVIEW-5\n";
 constexpr std::string_view archiveCycleHeader = "CANARY-METER-REVIEW-6\n";
 constexpr std::string_view archiveDeclaredCycleHeader = "CANARY-METER-REVIEW-7\n";
-static_assert(maxDeclaredCycleArchiveBytes <= maxArchiveBytes);
+constexpr std::string_view archiveUpdatedDeclaredCycleHeader = "CANARY-METER-REVIEW-8\n";
+static_assert(maxUpdatedDeclaredCycleArchiveBytes <= maxArchiveBytes);
 
 struct PreviousMeterReview {
     int64_t cutoff = 0, through = 0;
@@ -56,6 +58,7 @@ struct ReviewOriginal {
     std::string prepaid;
     std::optional<PreviousMeterCycle> previousCycle;
     std::optional<PreviousDeclaredCycle> previousDeclaredCycle;
+    std::string declaredRates;
 };
 
 inline bool validReviewDigest(std::string_view text) {
@@ -67,7 +70,8 @@ inline bool validReviewDigest(std::string_view text) {
 inline std::string encodeReviewOriginal(const ReviewOriginal &review) {
     const bool hasPrepaid=!review.prepaid.empty();
     const unsigned mask=(!review.invoice.empty() ? 1u : 0u) | (!review.supplierRates.empty() ? 2u : 0u);
-    std::string body(review.previousDeclaredCycle ? archiveDeclaredCycleHeader :
+    std::string body(review.previousDeclaredCycle ?
+        (review.declaredRates.empty() ? archiveDeclaredCycleHeader : archiveUpdatedDeclaredCycleHeader) :
         review.previousCycle ? archiveCycleHeader : hasPrepaid ? archivePrepaidHeader : review.previous ? archiveExtendedHeader :
         !review.invoice.empty() ? archiveInvoiceHeader : review.supplierRates.empty() ? archiveHeader : archiveRatesHeader);
     body += std::to_string(review.cutoff) + '\n';
@@ -95,7 +99,7 @@ inline std::string encodeReviewOriginal(const ReviewOriginal &review) {
         body += previous.archiveSha256 + '\n' + previous.meterBoundarySha256 + '\n';
         body += review.invoice.empty() ? "1\n" : "2\n";
     }
-    for (const auto *part : {&review.invoice, &review.supplierRates, &review.prepaid}) {
+    for (const auto *part : {&review.invoice, &review.supplierRates, &review.prepaid, &review.declaredRates}) {
         if (part->empty()) continue;
         body += std::to_string(part->size()) + '\n';
         body += *part;
@@ -118,10 +122,12 @@ inline bool decodeReviewOriginal(const std::string &bytes, ReviewOriginal &out) 
     const bool extended=header==archiveExtendedHeader;
     const bool prepaid=header==archivePrepaidHeader;
     const bool cycle=header==archiveCycleHeader;
-    const bool declaredCycle=header==archiveDeclaredCycleHeader;
+    const bool updatedDeclaredCycle=header==archiveUpdatedDeclaredCycleHeader;
+    const bool declaredCycle=header==archiveDeclaredCycleHeader || updatedDeclaredCycle;
     bool hasRates = header == archiveRatesHeader;
     bool hasInvoice = header == archiveInvoiceHeader;
-    if (bytes.size() > (declaredCycle ? maxDeclaredCycleArchiveBytes :
+    if (bytes.size() > (updatedDeclaredCycle ? maxUpdatedDeclaredCycleArchiveBytes :
+                       declaredCycle ? maxDeclaredCycleArchiveBytes :
                        cycle ? maxCycleArchiveBytes : prepaid ? maxPrepaidArchiveBytes : extended ? maxExtendedArchiveBytes :
                        hasInvoice ? maxInvoiceArchiveBytes : hasRates ? maxRatesArchiveBytes : maxOriginalArchiveBytes) ||
         (!declaredCycle && !cycle && !prepaid && !extended && !hasRates && !hasInvoice && header!=archiveHeader))
@@ -182,6 +188,8 @@ inline bool decodeReviewOriginal(const std::string &bytes, ReviewOriginal &out) 
         ((hasRates || (!declaredCycle && !prepaid && !extended && hasInvoice && bytes.size()-offset>65)) &&
             !readArchivePart(bytes, offset, maxOctopusRateFileBytes, candidate.supplierRates)) ||
         (prepaid && (!readArchivePart(bytes,offset,maxPrepaidFileBytes,candidate.prepaid) || candidate.prepaid.empty())) ||
+        (updatedDeclaredCycle && (!readArchivePart(bytes, offset, tariffDeclarationMaxBytes, candidate.declaredRates) ||
+                                  candidate.declaredRates.empty())) ||
         bytes.size() - offset != 65 || bytes.back() != '\n' ||
         bytes.compare(offset, 64, sha256Hex(bytes.substr(0, offset))) != 0)
         return false;
