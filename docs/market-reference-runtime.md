@@ -136,16 +136,18 @@ one-hour view. This trade reference is for display. Economic mode defaults off.
 
 ### Choose a resolver for one Dashboard launch
 
-Add `--market-dns-server IP` alongside `--allow-public-tickers` or `--allow-public-trades` on an ordinary parent launch. Choose the IPv4 or unscoped IPv6 address of a DNS server on port 53, or `cloudflare-doh` for the [fixed encrypted resolver](#choose-a-resolver-for-one-public-sample). The selected resolver is fixed for that Dashboard session, including refreshes and retries. If the launch separately allows public candles, those requests use the same resolver.
+Add `--market-dns-server IP` alongside `--allow-public-tickers`, `--allow-public-trades` or `--allow-public-hour-only` on an ordinary parent launch. Choose the IPv4 or unscoped IPv6 address of a DNS server on port 53, or `cloudflare-doh` for the [fixed encrypted resolver](#choose-a-resolver-for-one-public-sample). The selected resolver is fixed for that Dashboard session, including refreshes and retries. If the launch separately allows public candles, those requests use the same resolver.
 
-The saved ticker request and all the usual Dashboard admission checks still apply. The option lives in the parent process and goes only to the public data helper. It is consumed before mining workers are launched. It is absent from Settings, provider reports and public stats. The resolver address remains visible to users who can inspect the parent's command line. The helper continues to require a public destination and normal HTTPS certificate and hostname verification.
+Latest-price launches still require a saved public ticker request. All launches must pass the usual Dashboard admission checks. The option lives in the parent process and goes only to the public data helper. It is consumed before mining workers are launched. It is absent from Settings, provider reports and public stats. The resolver address remains visible to users who can inspect the parent's command line. The helper continues to require a public destination and normal HTTPS certificate and hostname verification.
 
 ### Show a public hour in the Dashboard
 
-In an opt-in build, save the public ticker request and launch the ordinary Dashboard with `--allow-public-candles` and one latest-price source flag
-(`--allow-public-tickers` or `--allow-public-trades`). The candle permission is per launch and covers
-MEXC `PEARLUSDT` and Coinbase `USDT-USD` minute candles. A ticker-only launch keeps its existing request set.
-Plain output, automatic tuning, `--no-market`, and a conflicting manual request suppress the public Dashboard path.
+In a build with public HTTPS enabled, add `--allow-public-hour-only` to your usual Dashboard startup command to show just the hourly reference. The launch authorizes MEXC `PEARLUSDT` pair verification and minute candles and Coinbase `USDT-USD` minute candles. It leaves the saved public ticker request and economic settings unchanged, and skips all ticker and trade requests even when the saved ticker request is enabled.
+
+To show the hour alongside latest prices, save the public ticker request and launch with
+`--allow-public-candles` and one latest-price flag (`--allow-public-tickers` or `--allow-public-trades`).
+These flags cannot be combined with `--allow-public-hour-only`. Both candle permissions are per launch.
+Plain output, automatic tuning, `--no-market` and a conflicting manual request suppress the public Dashboard path.
 
 By default the background owner refreshes candles about once a minute. When both sources are ready, it requests the same
 fixed UTC window from each. Each source shows its own elapsed-minute coverage, receipt age and latest request status.
@@ -160,17 +162,16 @@ approval and helper trust/deployment qualification require separate evidence.
 
 ### Allow a separate Kraken hourly FX fallback
 
-Add `--kraken-fallback` to the same Dashboard launch, alongside `--allow-public-candles`
-and one latest-price permission. The normal saved public ticker request still applies.
+Add `--kraken-fallback` to either Dashboard launch that allows the hour.
 
 ```sh
-canary-miner run --allow-public-tickers --allow-public-candles --kraken-fallback
+canary-miner run --allow-public-hour-only --kraken-fallback
 ```
 
 The Dashboard can ask Kraken for the same hour if MEXC supplies all 60 Pearl closes and
 a valid Coinbase response leaves an FX gap in that window. It attempts the Kraken request
-at most once for that UTC window, shares the Kraken provider budget with the quote
-request, and uses the launch's resolver. A Kraken service throttle holds both requests
+at most once for that UTC window and uses the launch's resolver. When latest prices are
+also enabled, the fallback shares the Kraken provider budget with the quote request. A Kraken service throttle holds both requests
 through the reported UTC deadline, or for the session when the deadline is invalid or
 outside the automatic wait limit. Coinbase remains the primary hourly FX source.
 A failed or invalid primary response gives no fallback permission.

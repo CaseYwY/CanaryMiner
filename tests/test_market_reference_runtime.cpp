@@ -249,19 +249,45 @@ int installedPath(const std::filesystem::path &fixture){
     const std::string resolver = "fd00::53";
     auto launch = PublicTickerLaunch{true,true,true,true,false,true,resolver};
     const auto withHour = installedPublicTickerFactory(directory/"synthetic-module",launch);
+    auto hourOnly = launch;
+    hourOnly.requested = false;
+    hourOnly.hourOnly = true;
+    const auto onlyHour = installedPublicTickerFactory(directory/"synthetic-module",hourOnly);
+    CHECK(static_cast<bool>(onlyHour));
+    for (const auto disabled : {&PublicTickerLaunch::available, &PublicTickerLaunch::permitted,
+                                &PublicTickerLaunch::dashboard, &PublicTickerLaunch::hourPermitted}) {
+        auto inactive = hourOnly;
+        inactive.*disabled = false;
+        CHECK(!installedPublicTickerFactory(directory/"synthetic-module",inactive));
+    }
+    for (const auto conflicting : {&PublicTickerLaunch::suppressed, &PublicTickerLaunch::tradesPermitted}) {
+        auto inactive = hourOnly;
+        inactive.*conflicting = true;
+        CHECK(!installedPublicTickerFactory(directory/"synthetic-module",inactive));
+    }
+    hourOnly.requested = true;  // an older saved quote request cannot broaden this launch
+    hourOnly.krakenHourPermitted = true;
+    const auto onlyHourWithFallback = installedPublicTickerFactory(directory/"synthetic-module",hourOnly);
+    CHECK(static_cast<bool>(onlyHourWithFallback));
     launch.krakenHourPermitted = true;
     const auto withFallback = installedPublicTickerFactory(directory/"synthetic-module",launch);
     launch.dnsServer = "192.168.50.53";  // the installed factories have already frozen their inputs
-    const std::pair<const char *, bool> scenarios[] = {
+    const auto tickerRequests = directory/"ticker-requests";
+    struct HourScenario { const char *mode; bool fallback; bool hourOnly = false; };
+    const HourScenario scenarios[] = {
         {"gap-fx", false}, {"full", true}, {"gap-pearl", true}, {"future", true},
         {"malformed", true}, {"gap-fx", true}, {"kraken-gap", true}, {"kraken-open-in-window", true},
-        {"kraken-limited-json", true}, {"kraken-throttled", true}
+        {"kraken-limited-json", true}, {"kraken-throttled", true},
+        {"full", false, true}, {"gap-fx", false, true}, {"gap-fx", true, true}, {"gap-pearl", true, true}
     };
-    for (const auto &[mode, allowFallback] : scenarios) {
+    for (const auto &[mode, allowFallback, justHour] : scenarios) {
         const std::string_view scenario(mode);
         const bool queriesFallback = allowFallback && (scenario == "gap-fx" || scenario.rfind("kraken-", 0) == 0);
+        const auto priorTickerBytes = std::filesystem::file_size(tickerRequests);
         std::ofstream(directory / "candle-scenario") << mode;
-        auto session = allowFallback ? withFallback() : withHour();
+        const auto &selected = justHour ? (allowFallback ? onlyHourWithFallback : onlyHour)
+                                        : (allowFallback ? withFallback : withHour);
+        auto session = selected();
         CHECK(session->start(1));
         CHECK(waitUntil([&] {
             const auto text = view(*session);
@@ -285,13 +311,16 @@ int installedPath(const std::filesystem::path &fixture){
         {
             std::ifstream reader(resolverRequests);
             std::string line;
-            for (unsigned n = 0; n < (queriesFallback ? 5u : 4u); ++n)
+            const unsigned expectedResolvers = 2 + (justHour ? 0 : 2) + (queriesFallback ? 1 : 0);
+            for (unsigned n = 0; n < expectedResolvers; ++n)
                 CHECK(std::getline(reader, line) && line == resolver);
             CHECK(!std::getline(reader, line));
         }
         std::filesystem::remove(resolverRequests);
-        CHECK_MSG((std::string("Latest ticker with candle scenario ") + mode + "\n" + text).c_str(),
-                  text.find("Latest PRL/USD reference: 2.45") != text.npos);
+        CHECK_MSG((std::string("Latest ticker visibility for candle scenario ") + mode + "\n" + text).c_str(),
+                  justHour ? text.find("Latest PRL/USD reference") == text.npos :
+                             text.find("Latest PRL/USD reference: 2.45") != text.npos);
+        CHECK(text.find("PRL/USD trade reference") == text.npos);
         CHECK(text.find("TWAP approximation | candidate data, finality unverified") != text.npos);
         const auto mean = "1h mean of minute closes: " +
             std::string(scenario == "gap-pearl" ? "N/A" : "3.000000") + " USDT/PRL | " +
@@ -325,13 +354,16 @@ int installedPath(const std::filesystem::path &fixture){
         session->requestStop();
         CHECK(view(*session).find(unavailable) != text.npos);
         session->stop();
+        if (justHour) {
+            CHECK(std::filesystem::file_size(tickerRequests) == priorTickerBytes);
+            CHECK(!std::filesystem::exists(directory/"trade-requests"));
+        }
     }
     const auto event=marketSystemClock().second-3;
     std::ofstream(directory/"trade-response-7.json")<<"[{\"id\":\"4\",\"create_time_ms\":\""<<event*1000
         <<".25\",\"currency_pair\":\"PEARL_USDT\",\"price\":\"2.50\"}]";
     std::ofstream(directory/"trade-response-8.json")<<"{\"error\":[],\"result\":{\"USDTZUSD\":[[\"0.98\",\"1\","
         <<event<<".2499,\"b\",\"m\",\"\",5]],\"last\":\"123\"}}";
-    const auto tickerRequests=directory/"ticker-requests";
     const auto originalTickerBytes=std::filesystem::file_size(tickerRequests);
     launch.hourPermitted=false;
     CHECK(!installedPublicTickerFactory(directory/"synthetic-module",launch));

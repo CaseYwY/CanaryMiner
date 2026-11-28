@@ -102,12 +102,15 @@ def main(cli_path, fixture, enabled, sample_only=False):
 
         ticker = "--allow-public-tickers"
         trades = "--allow-public-trades"
+        hour_only = "--allow-public-hour-only"
         run_help = call("run", "--help")
-        assert run_help.returncode == 0 and trades in run_help.stdout
+        assert run_help.returncode == 0 and trades in run_help.stdout and hour_only in run_help.stdout
         assert any(allow in line and "with either quote flag" in line for line in run_help.stdout.splitlines())
         dashboard_dns = "--market-dns-server"
         dns_required = "--market-dns-server requires --allow-public-tickers at the Dashboard parent"
         dns_usage = "--market-dns-server requires one unicast IPv4 or unscoped IPv6 address for run"
+        hour_only_parent = "--allow-public-hour-only requires the Dashboard parent"
+        hour_only_once = "--allow-public-hour-only is accepted once without a value"
         dashboard_refusals = (
             ([trades, trades], "--allow-public-trades is accepted once, for run only"),
             ([trades + "=true"], "--allow-public-trades takes no value"),
@@ -131,6 +134,14 @@ def main(cli_path, fixture, enabled, sample_only=False):
             ([ticker, dashboard_dns, resolver, dashboard_dns, resolver], dns_usage),
             ([ticker, dashboard_dns, "--worker", "fixture-name", resolver], dns_usage),
             ([ticker, dashboard_dns, resolver, "--worker-child"], dns_required),
+            ([hour_only, hour_only], hour_only_once),
+            ([hour_only + "=true"], hour_only_once),
+            ([hour_only, ticker], hour_only_parent),
+            ([trades, hour_only], hour_only_parent),
+            ([hour_only, allow], hour_only_parent),
+            ([hour_only, "--worker-child"], hour_only_parent),
+            (["--pass", hour_only, dashboard_dns, resolver], dns_required),
+            ([hour_only, dashboard_dns], dns_usage),
         )
         # Native installs only exercise the one-shot command; run refusals use the inert host binary.
         for args, expected in (() if sample_only else dashboard_refusals):
@@ -143,10 +154,13 @@ def main(cli_path, fixture, enabled, sample_only=False):
             positive = call("run", ticker, allow, dashboard_dns, resolver, "--help")
             assert positive.returncode == 0 and dashboard_dns in positive.stdout
             assert resolver not in positive.stdout + positive.stderr
-            for source in (ticker, trades):
+            for flags in ([ticker, allow, fallback, dashboard_dns, resolver],
+                          [trades, allow, fallback, dashboard_dns, resolver],
+                          [hour_only], [fallback, hour_only, dashboard_dns, resolver],
+                          ["--no-market", hour_only]):
                 admitted = subprocess.run([cli, "run", "--algo", "pearl-pow", "--pool", "kryptex",
                                            "--wallet", "prl1" + "q" * 59, "--no-donation",
-                                           source, allow, fallback, dashboard_dns, resolver],
+                                           *flags],
                                           cwd=operator, capture_output=True, text=True, timeout=8)
                 if older_linux:
                     assert admitted.returncode == 3 and "Pre-run preferences unavailable" in admitted.stderr, admitted
@@ -156,6 +170,7 @@ def main(cli_path, fixture, enabled, sample_only=False):
                 assert resolver not in admitted.stdout + admitted.stderr
             for args in (("--allow-public-ticker\uff53", dashboard_dns, resolver),
                          ("--allow-public-trade\uff53", dashboard_dns, resolver),
+                         ("--allow-public-hour-onl\uff59", dashboard_dns, resolver),
                          (ticker, "\u00ad-market-dns-server", resolver),
                          (ticker, "--market-dns-\u017ferver", resolver),
                          (ticker, allow, "--kraken-fallbac\u212a")):
@@ -164,11 +179,16 @@ def main(cli_path, fixture, enabled, sample_only=False):
             for command in ("status", "version", "settings", "list-devices", "selftest"):
                 rejected = call(command, dashboard_dns, resolver)
                 assert rejected.returncode == 2 and "--market-dns-server is for run only" in rejected.stderr
+                rejected = call(command, hour_only)
+                assert rejected.returncode == 2 and f"{hour_only} is for run only" in rejected.stderr
             for alias in ("--version", "--list-devices"):
                 rejected = call(dashboard_dns, resolver, alias)
                 assert rejected.returncode == 2 and "--market-dns-server is for run only" in rejected.stderr
                 rejected = call(alias, dashboard_dns, resolver)
                 assert rejected.returncode == 2 and "--market-dns-server is for run only" in rejected.stderr
+                for args in ((hour_only, alias), (alias, hour_only)):
+                    rejected = call(*args)
+                    assert rejected.returncode == 2 and f"{hour_only} is for run only" in rejected.stderr
             assert not requests.exists() and not (installed / "ticker-requests").exists()
 
         assert not resolver_requests.exists()

@@ -161,6 +161,33 @@ int main() {
     CHECK(!hourPlan.takeEconomicRequest(102000, E + 166));
     hourPlan.stop();
 
+    auto hourOnlyPolicy = hours;
+    hourOnlyPolicy.publicHourOnly = true;
+    auto invalidHourOnly = hourOnlyPolicy;
+    invalidHourOnly.publicHour = false;
+    CHECK(!validMarketPollingPolicy(invalidHourOnly));
+    invalidHourOnly = hourOnlyPolicy;
+    invalidHourOnly.publicTrades = true;
+    CHECK(!validMarketPollingPolicy(invalidHourOnly));
+    invalidHourOnly = hourOnlyPolicy;
+    invalidHourOnly.scheduleEconomicRequests = true;
+    CHECK(!validMarketPollingPolicy(invalidHourOnly));
+    MarketPollingPlan hourOnlyPlan;
+    CHECK(hourOnlyPlan.start(1, 0, E + 64, hourOnlyPolicy, false));
+    for (uint64_t offset : {uint64_t{0}, uint64_t{60000}}) {
+        const uint64_t now = E + 64 + offset / 1000;
+        const uint64_t windowEnd = E + offset / 1000;
+        for (auto feed : {PublicFeed::MexcPearlHour, PublicFeed::CoinbaseUsdtHour}) {
+            ticket = hourOnlyPlan.next(offset, now);
+            CHECK(ticket && ticket->request.feed == feed && ticket->request.fromUtc == windowEnd - 3600 &&
+                  ticket->request.toUtc == windowEnd);
+            CHECK(ticket && hourOnlyPlan.complete(*ticket, okay(), MarketDataStatus::Ok, offset, now));
+        }
+        CHECK(!hourOnlyPlan.takeEconomicRequest(offset, now));
+        CHECK(!hourOnlyPlan.next(offset + 59999, now + 59));
+    }
+    hourOnlyPlan.stop();
+
     auto fallbackPolicy = hours;
     fallbackPolicy.publicHourKrakenFallback = true;
     auto invalidFallback = fallbackPolicy;

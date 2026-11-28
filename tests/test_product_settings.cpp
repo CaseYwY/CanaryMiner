@@ -139,8 +139,8 @@ static void panelTests() {
     const std::array<Feed,5> feeds = {{
         {"Gate PEARL_USDT", "Latest Pearl price", "--allow-public-trades", "Request + flag"},
         {"Kraken USDTUSD", "Latest USD FX", "--allow-public-tickers", "Request + flag"},
-        {"MEXC PEARLUSDT", "1h Pearl closes", "--allow-public-candles", "Latest + candles"},
-        {"Coinbase USDT-USD", "1h USD FX closes", "--allow-public-candles", "Latest + candles"},
+        {"MEXC PEARLUSDT", "1h Pearl closes", "--allow-public-hour-only", "Hour only / paired"},
+        {"Coinbase USDT-USD", "1h USD FX closes", "--allow-public-hour-only", "Hour only / paired"},
         {"Kraken USDTUSD", "1h USD FX fallback", "--kraken-fallback", "Hour + fallback"}
     }};
     for (size_t i = 0; i < feeds.size(); ++i) {

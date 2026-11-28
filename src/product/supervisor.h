@@ -154,6 +154,7 @@ struct SupervisorOptions {
     ManualMarketFactory manualMarketFactory;
     MarketReferenceFactory marketReferenceFactory; // default empty; explicit caller-owned source/consent/qualification
     bool noMarket = false;
+    bool publicHourOnlyRequested = false;
     std::string electricityPreferencesPath;
     SessionEnergyFactory energyFactory;
     EnergyCaptureFactory energyCaptureFactory; // only an independently authorized, privately bound plan may supply this
@@ -704,7 +705,7 @@ class Supervisor {
         return context;
     }
     bool publicReferencesRequested()const{
-        return !opt_.noMarket&&(opt_.runtimeContext.effective.publicTickersRequested||opt_.marketReferenceFactory);
+        return !opt_.noMarket&&(opt_.publicHourOnlyRequested||opt_.runtimeContext.effective.publicTickersRequested||opt_.marketReferenceFactory);
     }
     PreferencesSettingsContext preferencesContext()const{
         PreferencesSettingsContext context;context.runtime=opt_.runtimeContext;context.game=opt_.gameContext;context.game.running=true;
@@ -794,6 +795,8 @@ class Supervisor {
                         if(admitted)marketReferenceStarted_=true;
                         else{if(marketReference_)marketReference_->requestStop();addEvent("Public market references unavailable; no manual fallback, income or mining change.");}
                     }catch(...){if(marketReference_)marketReference_->requestStop();addEvent("Public market reference admission failed; no source fallback or mining change.");}
+                }else if(opt_.publicHourOnlyRequested){
+                    addEvent("Public hour unavailable for this Dashboard session.");
                 }else if(publicReferencesRequested()){
                     addEvent(opt_.runtimeContext.publicTickerRuntimeAvailable
                         ? "Public tickers require an ordinary Dashboard launch with --allow-public-tickers."

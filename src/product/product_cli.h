@@ -256,7 +256,7 @@ inline bool parseProductCli(int argc, const char *const *argv, CliParse *out, st
         r.rest.push_back(text);
         r.restArgIndices.push_back(argvIndex);
     };
-    bool dashboardDnsOption = false;
+    bool dashboardDnsOption = false, dashboardHourOnlyOption = false;
     for (; i < argc; ++i) {
         const std::string a = argv[i];
         std::string v;
@@ -446,11 +446,17 @@ inline bool parseProductCli(int argc, const char *const *argv, CliParse *out, st
             if (a == "--help" || a == "-h") r.help = true;
             if (a == "--market-dns-server" || a.rfind("--market-dns-server=", 0) == 0)
                 dashboardDnsOption = true;
+            if (a == "--allow-public-hour-only" || a.rfind("--allow-public-hour-only=", 0) == 0)
+                dashboardHourOnlyOption = true;
             keep(a, i);  // --help too: the legacy loop in miner.cu calls productHelpText()
         }
     }
     if (dashboardDnsOption && r.command != Command::Run) {
         if (error) *error = "--market-dns-server is for run only";
+        return false;
+    }
+    if (dashboardHourOnlyOption && r.command != Command::Run) {
+        if (error) *error = "--allow-public-hour-only is for run only";
         return false;
     }
     *out = r;
@@ -579,6 +585,7 @@ inline std::string productHelpText() {
         "       --allow-public-tickers        allow a saved public ticker request for this run in an opt-in build\n"
         "       --allow-public-trades         allow timestamped public trades instead of tickers for this run\n"
         "       --allow-public-candles        also allow hourly Dashboard candles with either quote flag\n"
+        "       --allow-public-hour-only      allow hourly Dashboard candles for this launch\n"
         "       --kraken-fallback             also allow Kraken FX candles for an incomplete Coinbase hour\n"
         "       --market-dns-server IP|cloudflare-doh  choose a resolver for this run's authorized Dashboard feeds\n"
         "       --no-energy                   disable optional session energy recording; safety telemetry stays\n"

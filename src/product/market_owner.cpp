@@ -68,6 +68,7 @@ unsigned index(PublicFeed feed) {
 uint64_t utcSeconds(const MarketPollingPolicy &policy,uint64_t utc) { return policy.publicTrades ? utc/1000 : utc; }
 unsigned provider(unsigned feed) { return feed < pearlHourFeed ? feed / 2 : feed - 2; }
 bool fixtureCandles(unsigned feed) { return feed == 1 || feed == 3; }
+bool latestFeed(unsigned feed) { return feed == 0 || feed == 2; }
 bool publicHourFeed(unsigned feed) { return feed == pearlHourFeed || feed == fxHourFeed; }
 unsigned hourBit(unsigned feed) { return 1u << (feed - pearlHourFeed); }
 uint64_t eligibleHourEnd(uint64_t utc, unsigned guard) {
@@ -111,6 +112,7 @@ bool validMarketPollingPolicy(const MarketPollingPolicy &p) {
     };
     return !(p.publicTrades && p.scheduleEconomicRequests) &&
         (!p.publicHourKrakenFallback || (p.publicHour && !p.scheduleEconomicRequests)) &&
+        (!p.publicHourOnly || (p.publicHour && !p.publicTrades && !p.scheduleEconomicRequests)) &&
         validRefreshMs(p.quoteRefreshMs) && validRefreshMs(p.candleRefreshMs) &&
         p.retryBaseMs >= 1000 && p.retryBaseMs <= p.retryMaxMs && p.retryMaxMs <= 3600000 && p.failedCycleCooldownMs >= p.retryMaxMs &&
         p.failedCycleCooldownMs <= 86400000 && p.maxAttempts >= 1 && p.maxAttempts <= 5 && p.economicsMinutes >= 1 && p.economicsMinutes <= 719 &&
@@ -212,9 +214,10 @@ std::optional<MarketFetchTicket> MarketPollingPlan::next(uint64_t ms, uint64_t u
     PublicJsonRequest chosen;
     for (unsigned i = 0; i < health_.size(); ++i) {
         auto &h = health_[i];
+        if (policy_.publicHourOnly && latestFeed(i)) continue;
         if (!due(i)) continue;
         PublicJsonRequest request{static_cast<PublicFeed>(i)};
-        if (policy_.publicTrades && (i==0 || i==2))
+        if (policy_.publicTrades && latestFeed(i))
             request.feed=i==0 ? PublicFeed::GatePearlTrades : PublicFeed::KrakenUsdtTrades;
         if (publicHourFeed(i)) {
             if (!(hourFeeds & hourBit(i))) continue;
@@ -602,7 +605,9 @@ void appendPublicHour(std::vector<std::string> &lines, const MarketSnapshot &s, 
 }  // namespace
 
 std::vector<std::string> marketSnapshotLines(const MarketSnapshot &s, const MarketPollingPolicy &policy, uint64_t utc, uint64_t ms) {
-    auto lines=policy.publicTrades ? dashboardTradeLines(s,utc,ms) : marketTickerLines(s,policy.freshness,utc,ms);
+    std::vector<std::string> lines;
+    if (!policy.publicHourOnly)
+        lines = policy.publicTrades ? dashboardTradeLines(s,utc,ms) : marketTickerLines(s,policy.freshness,utc,ms);
     lines.insert(lines.begin(), std::string("Market references: ") + (s.helperFault ? "helper ownership fault" : s.clockFault ? "clock fault" : s.running ? "active" : "stopped") +
         (s.origin == MarketOrigin::SyntheticFixture ? " | SYNTHETIC FIXTURE - NOT LIVE" : " | public provider observations"));
     if (policy.publicHour) {

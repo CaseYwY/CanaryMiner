@@ -28,15 +28,19 @@ inline bool nativePublicTickerInvocation(const MarketTickerOptions &options, int
 }
 
 inline bool validDashboardMarketArguments(int argc, const char *const *argv, int latestIndex, bool trades, int hourIndex,
-                                          int fallbackIndex, int dnsIndex, std::string_view dnsServer) {
+                                          int fallbackIndex, int dnsIndex, std::string_view dnsServer, int hourOnlyIndex = 0) {
     const char *permission=trades ? "--allow-public-trades" : "--allow-public-tickers";
-    if (hourIndex) {
+    if (hourOnlyIndex) {
+        if (latestIndex || trades || hourIndex ||
+            !nativeMarketArguments(argc, argv, {{hourOnlyIndex, "--allow-public-hour-only"}})) return false;
+    } else if (hourIndex) {
         if (!nativeMarketArgumentPair(argc, argv, latestIndex, permission, hourIndex, "--allow-public-candles"))
             return false;
     } else if (!nativeMarketArguments(argc, argv, {{latestIndex, permission}})) {
         return false;
     }
-    if (fallbackIndex && !nativeMarketArguments(argc, argv, {{fallbackIndex, "--kraken-fallback"}})) return false;
+    if (fallbackIndex && ((!hourIndex && !hourOnlyIndex) ||
+        !nativeMarketArguments(argc, argv, {{fallbackIndex, "--kraken-fallback"}}))) return false;
     return !dnsIndex || (dnsIndex < argc - 1 &&
         nativeMarketArgumentPair(argc, argv, dnsIndex, "--market-dns-server", dnsIndex + 1, dnsServer));
 }
