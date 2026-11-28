@@ -1100,6 +1100,8 @@ struct DeclaredRateUpdate {
     std::vector<JsonValue> revisions;
 };
 
+constexpr auto declaredRateCapacityError = "the declared import schedule has reached its rate revision limit";
+
 bool decodeDeclaredRateUpdate(const std::string &bytes, std::string_view archiveHash, DeclaredRateUpdate &update) {
     JsonValue document;
     if (!parseJsonStrict(bytes, &document, nullptr) || !document.isObject() || document.members.size() != 4)
@@ -1143,6 +1145,8 @@ const char *appendDeclaredRates(JsonValue &root, const DeclaredRateUpdate &updat
         update.confirmedUtc > static_cast<uint64_t>(cutoff / 1000))
         return "new declared rate confirmation is outside the review cutoff";
     auto &revisions = nextTariffField(nextTariffField(root, "plan"), "revisions").items;
+    if (update.revisions.size() > tariffDeclarationMaxRevisions - revisions.size())
+        return "new declared rates exceed the tariff revision limit";
     int64_t cursor = 0;
     if (!instant(revisions.back().find("end_utc_ms"), cursor, true) || cursor < bounds.beginUtcMs)
         return "new declared rate windows must follow the verified supply close";
@@ -1257,8 +1261,11 @@ const char *prepareNextDemandCycle(const ReviewOriginal &original, const MeterRe
             if (!writeOpeningAmount(nextTariffField(lots[i], "amount"), lot.remaining)) return exactError;
         }
     }
+    const auto &revisions = declaration.plan.revisions;
+    if (revisions.back().endUtcMs < next.cycleEndUtcMs &&
+        revisions.size() == tariffDeclarationMaxRevisions) return declaredRateCapacityError;
     draft.missingImportRates = declaration.plan.tiers != TierMode::AllUnits &&
-        declaration.plan.revisions.back().endUtcMs < next.cycleEndUtcMs;
+        revisions.back().endUtcMs < next.cycleEndUtcMs;
     TariffDeclaration validated;
     if (!decodeTariffDeclaration(root, &validated))
         return "saved tariff and carried opening do not cover the next supply cycle";

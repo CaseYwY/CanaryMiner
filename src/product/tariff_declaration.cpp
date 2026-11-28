@@ -992,7 +992,7 @@ bool decodeTariffDeclaration(const JsonValue &root,TariffDeclaration *out,Tariff
         if(!null(*plan.find("minimum_cycle_subtotal")))p.minimumCycleSubtotal=decimal(*plan.find("minimum_cycle_subtotal"),"plan.minimum_cycle_subtotal");
         p.subtotalMultiplier=decimal(*plan.find("subtotal_multiplier"),"plan.subtotal_multiplier");
         size_t index=0;
-        boundedArray(*plan.find("revisions"),"plan.revisions",16,total);
+        boundedArray(*plan.find("revisions"),"plan.revisions",tariffDeclarationMaxRevisions,total);
         for(const auto &row:plan.find("revisions")->items){
             const auto at="plan.revisions["+std::to_string(index++)+"]";TariffRevision r;
             const auto *components=row.find("component_multiplier");

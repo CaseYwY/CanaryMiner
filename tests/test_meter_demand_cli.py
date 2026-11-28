@@ -445,6 +445,25 @@ def main(cli, bundle=None, clock_fixture=None):
             continue_cycle(all_units_seed, next_registers, mar15, "all-units-renewal.cmr",
                            error="all-units tariffs require a single rate revision",
                            extra=("--declared-rates", update_path))
+            at_capacity = copy.deepcopy(expired_policy)
+            at_capacity["plan"]["revisions"] = [
+                dict(old_rate, key=f"synthetic-rate-{number}", begin_utc_ms=jan15 + number * 24 * HOUR,
+                     end_utc_ms=jan15 + (number + 1) * 24 * HOUR if number < 15 else feb15)
+                for number in range(16)
+            ]
+            capacity_seed = root / "expired-schedule-at-capacity.cmr"
+            review(at_capacity, register(monthly_steps[:5]), feb15, archive=capacity_seed.name)
+            capacity_bytes = capacity_seed.read_bytes()
+            write(update_path, dict(update, previous_review_sha256=hashlib.sha256(capacity_bytes).hexdigest()))
+            continue_cycle(capacity_seed, next_registers, mar15, "too-many-rates.cmr",
+                           error="exceed the tariff revision limit", extra=("--declared-rates", update_path))
+            capacity_dir = root / "full rate schedule watch"
+            capacity_dir.mkdir()
+            (capacity_dir / "seed.cmr").write_bytes(capacity_bytes)
+            (capacity_dir / f"cycle-{mar15}.readings.json").write_bytes(meter.read_bytes())
+            run("--roll-forward", "seed.cmr", "--watch-every-seconds", "1", cwd=capacity_dir,
+                error="reached its rate revision limit")
+            assert not (capacity_dir / f"cycle-{mar15}.cmr").exists()
             write(update_path, update)
 
             renewal_workspace = root / "renewal-workspace"

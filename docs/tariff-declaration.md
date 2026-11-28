@@ -549,7 +549,9 @@ Octopus workflow.
 
 If the saved import rate schedule expires, also stage a reviewed
 `cycle-END.declared-rates.json` using the format above. A watcher with complete
-readings can wait for this file. Publish a complete update by renaming it into
+readings and capacity for another revision can wait for this file. At the
+revision limit the watcher reports the exhausted schedule and exits.
+Publish a complete update by renaming it into
 place. The command rechecks the staged rate file before publishing the archive,
 including whether it appeared after the initial read.
 
