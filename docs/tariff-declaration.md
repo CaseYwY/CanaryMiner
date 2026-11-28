@@ -504,7 +504,10 @@ The next run replays the archive chain before processing further readings. Each 
 must reproduce the verified opening from its predecessor and use the same meter format and
 absolute register boundary as the direct review. Missing readings leave the next cycle pending.
 A gap, changed archive, invalid input or uncertain temporary output stops processing. Cycles
-already saved remain available. Publish staged input files only when they are complete.
+already saved remain available. If the final check detects a change to the readings
+or invoice, the command leaves the inputs for a new review. Publish complete files by
+renaming them into place. To include an invoice in the initial review, publish it
+before the readings.
 
 The watcher uses the current clock and holds the workspace lease. Use `--watch-quiet` to
 suppress its progress output. A one-time run uses the cutoff at startup. Use `--as-of-utc-ms`

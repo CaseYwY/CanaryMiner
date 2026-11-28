@@ -1863,12 +1863,24 @@ const char *rollDeclaredCycles(const std::filesystem::path &seed, const std::fil
             if (std::filesystem::current_path() != workspace) return "recurring review workspace moved before archive publication";
             bytes = encodeReviewOriginal(next);
             const char *publicationProblem = nullptr;
+            const auto verifyStagedInputs = [&]() -> const char * {
+                std::string staged;
+                if (readCycleSlot(stem + ".readings.json", maxMeterFileBytes, staged) != LocalFileRead::Ok ||
+                    staged != next.intervals)
+                    return "staged meter readings changed before archive publication";
+                const auto state = readCycleSlot(stem + ".invoice.json", maxInvoiceBytes, staged);
+                if (next.invoice.empty() ? state != LocalFileRead::Missing :
+                                           state != LocalFileRead::Ok || staged != next.invoice)
+                    return "staged invoice changed before archive publication";
+                return nullptr;
+            };
             const auto beforePublish = [&] {
                 try {
                     if (std::filesystem::current_path() != workspace)
                         publicationProblem = "recurring review workspace moved before archive publication";
                     else if (const auto *problem = verifyChain(bounds.endUtcMs, target + ".tmp"))
                         publicationProblem = problem;
+                    else if (const auto *problem = verifyStagedInputs()) publicationProblem = problem;
                     else if (!refreshClock()) publicationProblem = "local clock changed before archive publication";
                     return !publicationProblem && !stopped();
                 } catch (...) {

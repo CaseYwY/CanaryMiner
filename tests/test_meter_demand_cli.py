@@ -470,7 +470,7 @@ def main(cli, bundle=None, clock_fixture=None):
                 run(*roll_args, cwd=clock_workspace,
                     env=dict(clocked, CANARY_TEST_COMPARISON_CLOCK_REGRESSION="1"), error="local clock changed")
                 run(*roll_args, cwd=clock_workspace,
-                    env=dict(clocked, CANARY_TEST_ROLL_CLOCK_ON_FSYNC=str(clocked_temp)),
+                    env=dict(clocked, CANARY_TEST_ARCHIVE_TEMP_ON_FSYNC=str(clocked_temp)),
                     error="local clock changed before archive publication")
                 assert not (clock_workspace / second_archive.name).exists() and not clocked_temp.exists()
 
@@ -502,6 +502,36 @@ def main(cli, bundle=None, clock_fixture=None):
                     error="conflicting successor appeared")
                 assert later.is_file() and not (clock_workspace / second_archive.name).exists()
                 assert not clocked_temp.exists()
+
+                changing_inputs = root / "declared input changes"
+                changing_inputs.mkdir()
+                (changing_inputs / seed.name).write_bytes(seed_bytes)
+                updating_readings = changing_inputs / second_inputs.name
+                arriving_invoice = changing_inputs / staged_invoice.name
+                writing_temp = changing_inputs / clocked_temp.name
+                archive_target = changing_inputs / second_archive.name
+                write(updating_readings, register_seed)
+                fixture = dict(os.environ, LD_PRELOAD=str(clock_fixture),
+                               CANARY_TEST_ARCHIVE_TEMP_ON_FSYNC=str(writing_temp))
+                for staged, replacement, problem in (
+                    (arriving_invoice, late_invoice.read_bytes(), "staged invoice changed"),
+                    (updating_readings, json.dumps(shifted).encode("ascii"), "staged meter readings changed"),
+                ):
+                    (staged.parent / (staged.name + ".held")).write_bytes(replacement)
+                    run(*roll_args, cwd=changing_inputs, error=problem,
+                        env=dict(fixture, CANARY_TEST_REPLACE_STAGED_ON_FSYNC=str(staged)))
+                    assert staged.read_bytes() == replacement
+                    assert not archive_target.exists() and not writing_temp.exists()
+                write(updating_readings, register_seed)
+                arriving_invoice.rename(arriving_invoice.with_suffix(".json.held"))
+                run(*roll_args, cwd=changing_inputs, error="staged invoice changed",
+                    env=dict(fixture, CANARY_TEST_REPLACE_STAGED_ON_FSYNC=str(arriving_invoice),
+                             CANARY_TEST_CHAIN_READ_AFTER_FSYNC=str(changing_inputs / seed.name)))
+                assert arriving_invoice.read_bytes() == late_invoice.read_bytes()
+                assert not archive_target.exists() and not writing_temp.exists()
+                assert "0 verified, 1 saved" in run(*roll_args, cwd=changing_inputs)
+                assert "(match)" in run("--open-review", archive_target, "--previous-cycle", seed.name,
+                                       cwd=changing_inputs)
 
             second_archive.write_bytes(seed_bytes)
             run(*history_args, cwd=workspace, error="previous demand opening and closing readings")
