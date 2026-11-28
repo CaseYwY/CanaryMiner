@@ -367,8 +367,12 @@ inline const char *appendInvoiceComparison(const MeterInvoice &invoice, size_t i
         return "invoice comparison amount exceeds arithmetic capacity";
     if (const auto *annual = std::get_if<AnnualInvoice>(&cycle.charge))
         return appendAnnualReconciliation(invoice, cycle, *annual, rounded, estimate, currency, report, exact, supply);
-    if (const auto *statement = std::get_if<ExportInvoice>(&cycle.charge))
-        return appendExportInvoiceComparison(invoice, cycle.period, *statement, accrual, rounded, currency, report, exact);
+    if (const auto *statement = std::get_if<ExportInvoice>(&cycle.charge)) {
+        if (const auto *problem = appendExportInvoiceComparison(invoice, cycle.period, *statement, accrual, rounded,
+                                                                 currency, report, exact)) return problem;
+        if (supply) *supply = SupplyInvoiceComparison{{rounded, statement->supplyCharge}, invoice.places};
+        return nullptr;
+    }
     const auto &amount = std::get<ExactDecimal>(cycle.charge);
     std::string stated, change;
     ExactDecimal difference;

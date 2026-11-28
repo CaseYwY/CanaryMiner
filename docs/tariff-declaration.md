@@ -514,12 +514,36 @@ suppress its progress output. A one-time run uses the cutoff at startup. Use `--
 to reproduce a historical cutoff. Each check reads at most 120 successors and creates at most
 24 archives. Run again to process more new cycles or resume from a later verified seed to
 continue beyond the replay limit. The command uses rates in the saved declaration and needs complete
-rate coverage for each new period. Account import, public rate capture and separate late
-invoice reconciliation are options of the Octopus workflow.
+rate coverage for each new period. Account import and public rate capture apply to the
+Octopus workflow.
 
 Cycle history replays the chain without saving a file and shows the exact estimated supply
-total across the verified cycles, excluding separate export payments. It marks cycles with
-an archived invoice comparison. To see that comparison, reopen the cycle archive.
+total across the verified cycles. Separate export payments are reported in each invoice review.
+
+#### Compare invoices for saved declared cycles
+
+Stage the reviewed invoice as `cycle-END.invoice.json` in the same workspace and run one of
+these commands. `END` is the original cycle's closing UTC millisecond.
+
+```text
+canary-miner meter-bill --reconcile-invoices SEED.cmr
+canary-miner meter-bill --roll-forward SEED.cmr --watch-every-seconds 60 --watch-invoices
+canary-miner meter-bill --cycle-history SEED.cmr --with-invoices
+```
+
+Reconciliation follows the verified chain and applies each invoice at the original meter
+review's cutoff. It saves a separate `cycle-END.compared.cmr` with the same tariff, readings
+and predecessor link. The original archive and invoice input remain available. The watcher
+checks staged invoices after processing available complete reading sets. An invoice for a
+cycle beyond the verified chain remains staged. The same invoice can be supplied again
+byte for byte. A conflicting replacement, changed comparison or uncertain temporary file
+stops processing so the input can be reviewed.
+
+History with invoices verifies both embedded and separately saved comparisons. It reports
+coverage, exact supply totals at each invoice's precision and the differences in either
+direction. Reopen a single comparison archive to inspect its complete supply and export
+details. Reconciliation holds the workspace lease, so stop the watcher before running the
+one-time command.
 
 ### Use a historical demand floor
 
