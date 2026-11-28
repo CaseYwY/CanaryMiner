@@ -205,7 +205,7 @@ static void publicTickerTests() {
     CHECK(review.find("Polling unavailable")!=std::string::npos);
     const auto narrowReview=root.runtime.render(20,12,ColorLevel::None);
     CHECK(narrowReview.find("Ticker: off -> on")!=std::string::npos && narrowReview.find("Polling unavailable")!=std::string::npos);
-    CHECK(narrowReview.find("Gate PRL/USDT")!=std::string::npos && narrowReview.find("Kraken USDT/USD")!=std::string::npos);
+    CHECK(narrowReview.find("Gate PEARL_USDT")!=std::string::npos && narrowReview.find("Kraken USDT/USD")!=std::string::npos);
     CHECK(narrowReview.find("Manual+public clash")!=std::string::npos);
     CHECK(narrowReview.find("Arrows Enter Esc Q")!=std::string::npos);
     CHECK(std::count(narrowReview.begin(),narrowReview.end(),'\n')<12);

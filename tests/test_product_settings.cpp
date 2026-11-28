@@ -1,5 +1,7 @@
 // Settings/navigation/storage tests: synthetic data only, no GPU or network.
+#include <array>
 #include <fstream>
+#include <sstream>
 #include <string>
 
 #include "../src/product/settings.h"
@@ -131,18 +133,52 @@ static void panelTests() {
     CHECK(p.key('\r', ok) == SettingsResult::OpenManualMarket);
     p.key(kKeyDown, ok);
     CHECK(p.key('\r', ok) == SettingsResult::None && p.marketReadiness.visible);
-    const auto gate = p.render(60,12,ColorLevel::None);
-    CHECK(gate.find("Gate Spot REST | PEARL_USDT") != std::string::npos &&
-          gate.find("candle response shape") != std::string::npos);
-    CHECK(gate.find("Kraken Spot REST") == std::string::npos);
+    CHECK(p.render(60,12,ColorLevel::None).find("HTTPS build off") != std::string::npos);
+    p.marketReadiness.setContext(true, true);
+    struct Feed { const char *pair, *role, *flag, *shortFlag; };
+    const std::array<Feed,5> feeds = {{
+        {"Gate PEARL_USDT", "Latest Pearl price", "--allow-public-trades", "Request + flag"},
+        {"Kraken USDTUSD", "Latest USD FX", "--allow-public-tickers", "Request + flag"},
+        {"MEXC PEARLUSDT", "1h Pearl closes", "--allow-public-candles", "Latest + candles"},
+        {"Coinbase USDT-USD", "1h USD FX closes", "--allow-public-candles", "Latest + candles"},
+        {"Kraken USDTUSD", "1h USD FX fallback", "--kraken-fallback", "Hour + fallback"}
+    }};
+    for (size_t i = 0; i < feeds.size(); ++i) {
+        const auto &feed = feeds[i];
+        const auto wide = p.render(60,12,ColorLevel::None);
+        CHECK(wide.find(feed.pair) != std::string::npos && wide.find(feed.role) != std::string::npos &&
+              wide.find(feed.flag) != std::string::npos);
+        const auto compact = p.render(20,12,ColorLevel::None);
+        CHECK(compact.find("Public feeds " + std::to_string(i + 1) + "/5") != std::string::npos &&
+              compact.find(feed.pair) != std::string::npos && compact.find(feed.role) != std::string::npos &&
+              compact.find(feed.shortFlag) != std::string::npos &&
+              compact.find("HTTPS build on") != std::string::npos &&
+              compact.find("CLI: --no-market") != std::string::npos);
+        for (const auto *frame : {&wide, &compact}) {
+            std::istringstream lines(*frame);
+            std::string row, last;
+            int count = 0;
+            while (std::getline(lines,row)) {
+                CHECK(row.size() < (frame == &wide ? 60u : 20u));
+                last = row;
+                ++count;
+            }
+            CHECK(count <= 12 && last == "Tab/Arrows Esc Q");
+        }
+        p.key('\t', ok);
+    }
+    CHECK(p.render(60,12,ColorLevel::None).find("Public feeds 1/5") != std::string::npos);
+    p.key(kKeyBackTab, ok);
+    const auto fallback = p.render(60,12,ColorLevel::None);
+    CHECK(fallback.find("Public feeds 5/5") != std::string::npos &&
+          fallback.find("verified Coinbase gap") != std::string::npos &&
+          fallback.find("provisional last row") != std::string::npos);
     CHECK(p.render(20,8,ColorLevel::None).find("[Esc] Back [Q] Stop") != std::string::npos);
-    p.key('\t', ok);
-    const auto kraken = p.render(60,12,ColorLevel::None);
-    CHECK(kraken.find("Kraken Spot REST | USDT/USD") != std::string::npos &&
-          kraken.find("provisional") != std::string::npos);
     CHECK(p.key(3, ok) == SettingsResult::Quit);
     p.key(27, ok);
     CHECK(!p.marketReadiness.visible && p.field == 1 && !p.dirty());
+    CHECK(p.key('\r', ok) == SettingsResult::None);
+    CHECK(p.render(60,12,ColorLevel::None).find("Public feeds 1/5") != std::string::npos);
 }
 
 static void storeTests() {

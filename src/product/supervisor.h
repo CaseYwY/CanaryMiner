@@ -770,6 +770,7 @@ class Supervisor {
         // Unknown/back/reopen must not discard an unrelated root draft or the frozen original panel.
         if(preferences_&&preferences_->snapshot().uncertain)settings_.visible=true;
         else settings_.open(ui_);
+        settings_.marketReadiness.setContext(opt_.runtimeContext.publicTickerRuntimeAvailable, opt_.noMarket);
         if(preferencesSettings_){preferencesSettings_->context=preferencesContext();preferencesSettings_->load(PreferencesKind::Ui);}
         else settings_.message="Background preferences unavailable; no synchronous file fallback or Save.";
     }

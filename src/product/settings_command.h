@@ -50,6 +50,7 @@ inline int runSettingsCommand(const std::string &stateDir, volatile sig_atomic_t
     KeyReader keys;
     SettingsPanel panel;
     panel.open(UiPreferences{});
+    panel.marketReadiness.setContext(publicTickerRuntimeAvailable, noMarket);
     panel.creditAccess=std::move(creditAccess);
     panel.energyAccess=std::move(energyAccess);
     panel.energyAuthorizationAccess=std::move(authorizationAccess);

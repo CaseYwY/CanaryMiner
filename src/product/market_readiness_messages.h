@@ -4,20 +4,32 @@
 
 namespace om { namespace i18n {
 enum class MarketReadinessMessageKey {
-    Entry, Title, Resize, Back, Gate, Kraken, Latest, GateHour, KrakenHour, Approval, Reward, Footer,
+    Entry, Title, Resize, Back, Footer, Gate, Kraken, Mexc, Coinbase,
+    PearlLatest, FxLatest, PearlHour, FxHour, FxFallback,
+    LatestTiming, PearlHourTiming, FxHourTiming, FallbackTiming, LatestShort, HourShort, FallbackShort,
+    LatestFlags, HourFlags, FallbackFlags, LatestFlagsShort, HourFlagsShort, FallbackFlagsShort,
+    BuildOn, BuildOff, CliBlocked, Approval, ApprovalShort,
+    Credit, CreditShort,
     Economy, EconomyChange, EconomyChangeCompact, EconomyOff, EconomyOffCompact, EconomySaved
 };
 
 inline LocalizedMessage marketReadinessMessage(std::string_view locale, MarketReadinessMessageKey key) {
     static constexpr std::string_view messages[] = {
-        "Public feed readiness [Enter]", "Public feed readiness", "Resize to 60 x 12", "[Esc] Back [Q] Stop",
-        "Gate Spot REST | PEARL_USDT", "Kraken Spot REST | USDT/USD",
-        "Latest: documented last-trade price. Trade timestamp unavailable from the ticker.",
-        "1 hour: candle response shape and timestamp anchor unresolved.",
-        "1 hour: candle timestamp anchor unresolved. The final REST candle is provisional.",
-        "Public polling requires a capable build and explicit launch permission. Release qualification is pending.",
-        "Reward data: no qualified source.",
-        "[Tab/Arrows] Source [Esc] Back [Q/Ctrl+C] Stop",
+        "Public feed readiness [Enter]", "Public feeds {page}/{total}", "Resize to 20 x 12",
+        "[Esc] Back [Q] Stop", "Tab/Arrows Esc Q",
+        "Gate PEARL_USDT", "Kraken USDTUSD", "MEXC PEARLUSDT", "Coinbase USDT-USD",
+        "Latest Pearl price", "Latest USD FX", "1h Pearl closes", "1h USD FX closes", "1h USD FX fallback",
+        "Ticker uses receipt time. Trades show the latest reported event and receipt times.",
+        "The candidate hour requires 60 Pearl minute closes.",
+        "USD conversion requires all 60 FX closes aligned with Pearl.",
+        "For a verified Coinbase gap with complete Pearl coverage. Excludes Kraken's provisional last row.",
+        "Ticker / trades", "60 aligned minutes", "Coinbase gap only",
+        "Save Public ticker request and launch with --allow-public-tickers or --allow-public-trades.",
+        "Requires a latest-price launch plus --allow-public-candles.",
+        "Requires the public hour launch plus --kraken-fallback.",
+        "Request + flag", "Latest + candles", "Hour + fallback",
+        "HTTPS build on", "HTTPS build off", "CLI: --no-market", "Provider use and deployment approvals pending.",
+        "Approval pending", "Credits are unqualified. Subsidy review is separate.", "Credits unqualified",
         "Economy req [{request}]", "Economic mode request: {before} -> {after}", "Econ req {before} -> {after}",
         "Economic mode is inactive. Requests require qualified price and cost inputs.",
         "Economy inactive", "Request saved. Economic mode is inactive."
