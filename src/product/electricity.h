@@ -279,6 +279,9 @@ enum class DailyFeeAllocation { WholeDay, ProrateByCycleMinutes };
 // Structural/opening/time-data validation only; does not promise dynamic-price or trace coverage.
 ElectricityStatus validateTariffOpening(const TariffPlan &plan, const BillOpening &opening,
                                         DailyFeeAllocation allocation=DailyFeeAllocation::WholeDay);
+// Check import-rate selection over a structurally validated plan without assuming any meter usage.
+ElectricityStatus validateTariffImportWindow(const TariffPlan &plan, int64_t beginUtcMs, int64_t endUtcMs,
+                                             int64_t decisionUtcMs, const std::function<bool()> &stopped);
 // Full coverage only. Horizon stays within one explicitly supplied cycle (<=370 elapsed days).
 // All-units/floor require the remainder through cycle end.
 BillEstimate evaluateBill(const TariffPlan &plan, const BillOpening &opening, const PowerTrace &trace,
