@@ -1,6 +1,7 @@
 // Synthetic frozen public-reference owner adapter. No network, accounts, mining, source or release qualification.
 #include "product/market_reference_runtime.h"
 #include "product/market_ticker_runtime.h"
+#include "product/runtime_preferences.h"
 #include "product_test_util.h"
 #include <chrono>
 #include <condition_variable>
@@ -10,7 +11,7 @@
 using namespace om;
 namespace {
 constexpr uint64_t epoch=1800000000;
-bool waitUntil(const std::function<bool()> &ready){const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+bool waitUntil(const std::function<bool()> &ready,std::chrono::seconds timeout=std::chrono::seconds(3)){const auto until=std::chrono::steady_clock::now()+timeout;
     while(!ready()){if(std::chrono::steady_clock::now()>=until)return false;std::this_thread::sleep_for(std::chrono::milliseconds(2));}return true;}
 std::string joined(const PublicMarketView &view){std::string text=view.heading+'\n';for(const auto &line:view.lines)text+=line+'\n';return text;}
 PublicJsonResponse quote(PublicFeed feed,uint64_t utc){PublicJsonResponse r;r.status=PublicHttpsStatus::Ok;r.httpStatus=200;r.observedUtc=utc;
@@ -73,6 +74,12 @@ void launchPolicy(){
     CHECK(!installedPublicTickerFactory({},enabled));
     auto invalid=enabled;
     invalid.dnsServer="resolver.example";
+    CHECK(!installedPublicTickerFactory(module,invalid));
+    invalid=enabled;
+    invalid.refresh.latestSeconds=0;
+    CHECK(!installedPublicTickerFactory(module,invalid));
+    invalid=enabled;
+    invalid.refresh.hourSeconds=86401;
     CHECK(!installedPublicTickerFactory(module,invalid));
     MarketPollingPolicy policy;
     policy.scheduleEconomicRequests=false;
@@ -348,6 +355,46 @@ int installedPath(const std::filesystem::path &fixture){
         std::ifstream resolvers(resolverRequests);
         std::string first, second, extra;
         CHECK(bool(resolvers>>first>>second) && first==resolver && second==resolver && !(resolvers>>extra));
+    }
+    // Exercise the actual background process factory with independently saved cadences.
+    const auto starts=[&](const std::filesystem::path &file,unsigned feed) {
+        std::ifstream log(file);
+        unsigned count=0;
+        for(std::string line;std::getline(log,line);){
+            const auto separator=line.find(' ');
+            if(line.substr(0,separator)==std::to_string(feed))++count;
+        }
+        return count;
+    };
+    std::ofstream(directory / "candle-scenario") << "full";
+    for(const bool latestFast:{true,false}){
+        RuntimePreferences configured;
+        const auto document=latestFast?
+            R"({"schema_version":1,"public_quote_refresh_seconds":1,"public_hour_refresh_seconds":86400})":
+            R"({"schema_version":1,"public_quote_refresh_seconds":86400,"public_hour_refresh_seconds":1})";
+        CHECK(parseRuntimePreferences(document,&configured,nullptr));
+        PublicTickerLaunch timed{true,true,true,true,false,true};
+        timed.refresh=configured.marketRefresh;
+        const auto timedFactory=installedPublicTickerFactory(directory/"synthetic-module",timed);
+        CHECK(static_cast<bool>(timedFactory));
+        if(!timedFactory)continue;
+        timed.refresh={};  // A later setting must not change the already frozen launch.
+        const auto baseGate=starts(tickerRequests,0),baseKraken=starts(tickerRequests,2);
+        const auto baseMexc=starts(requests,4),baseCoinbase=starts(requests,5);
+        const auto latest=[&]{return std::min(starts(tickerRequests,0)-baseGate,starts(tickerRequests,2)-baseKraken);};
+        const auto hour=[&]{return std::min(starts(requests,4)-baseMexc,starts(requests,5)-baseCoinbase);};
+        auto timedRuntime=timedFactory();
+        const bool started=timedRuntime&&timedRuntime->start(1);
+        CHECK(started);
+        if(!started)continue;
+        CHECK(waitUntil([&]{return latest()>=(latestFast?2u:1u)&&hour()>=(latestFast?1u:2u);},
+                        std::chrono::seconds(8)));
+        timedRuntime->stop();
+        if(latestFast){
+            CHECK(starts(requests,4)-baseMexc==1 && starts(requests,5)-baseCoinbase==1);
+        }else{
+            CHECK(starts(tickerRequests,0)-baseGate==1 && starts(tickerRequests,2)-baseKraken==1);
+        }
     }
     std::error_code ignored;
     std::filesystem::remove_all(directory,ignored); // only the scratch directory created above

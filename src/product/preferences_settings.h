@@ -157,7 +157,7 @@ class PreferencesSettings {
             if(result.status!=PreferencesAdmission::Queued){notice("Preference request unavailable; no operation admitted. Wait for readiness or explicitly reopen after workers stop.");return false;}
             pendingContext_=std::move(frozen);ticket_=result.ticket;inspecting_=inspecting;
             if(kind==PreferencesKind::Runtime&&!inspecting)
-                runtimeSection_=panel_.group==8?RuntimeSettingsSection::History:panel_.group==3?RuntimeSettingsSection::PublicTickers:RuntimeSettingsSection::Controls;
+                runtimeSection_=panel_.runtimeSection();
             receipt_.reset();view_=owner_.snapshot();notice("Preference operation QUEUED; NOT Saved. No duplicate request or automatic retry.");return true;
         }catch(...){notice("Preference admission unavailable; draft retained without confirmed Save.");return false;}
     }

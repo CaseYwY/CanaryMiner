@@ -1,6 +1,7 @@
 // Independent public-data scheduling/ownership. Never selects a pool, starts a miner or changes credit facts.
 #pragma once
 #include "market_data.h"
+#include "market_refresh.h"
 #include "market_trade_data.h"
 #include "market_view.h"
 #include <array>
@@ -11,7 +12,7 @@
 
 namespace om {
 struct MarketPollingPolicy {
-    uint64_t quoteRefreshMs = 60000, candleRefreshMs = 60000;
+    uint64_t quoteRefreshMs = defaultMarketRefreshSeconds * 1000, candleRefreshMs = defaultMarketRefreshSeconds * 1000;
     uint64_t retryBaseMs = 5000, retryMaxMs = 300000, failedCycleCooldownMs = 300000;
     unsigned maxAttempts = 3, economicsMinutes = 480, settlementGuardSeconds = 5;
     uint64_t economicIntervalMs = 3600000;

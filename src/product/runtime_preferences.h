@@ -12,6 +12,7 @@
 #include "../core/platform.h"
 #include "json_dom.h"
 #include "activation_source.h"
+#include "market_refresh.h"
 #if defined(_WIN32)
 #include <windows.h>
 #include <fcntl.h>
@@ -44,9 +45,11 @@ struct RuntimePreferences {
     bool historyEnabled = true;
     bool economicModeRequested = false;
     bool publicTickersRequested = false;
+    MarketRefresh marketRefresh{};
     bool operator==(const RuntimePreferences &other) const {
         return workWaitMs == other.workWaitMs && historyEnabled == other.historyEnabled &&
-               economicModeRequested == other.economicModeRequested && publicTickersRequested == other.publicTickersRequested;
+               economicModeRequested == other.economicModeRequested && publicTickersRequested == other.publicTickersRequested &&
+               marketRefresh == other.marketRefresh;
     }
     bool operator!=(const RuntimePreferences &other) const { return !(*this == other); }
 };
@@ -70,7 +73,11 @@ inline std::string runtimePreferencesJson(const RuntimePreferences &value) {
     return "{\n  \"schema_version\": 1,\n  \"work_wait_ms\": " + std::to_string(value.workWaitMs) +
         ",\n  \"history_enabled\": " + (value.historyEnabled ? "true" : "false") +
         (value.economicModeRequested ? ",\n  \"economic_mode_requested\": true" : "") +
-        (value.publicTickersRequested ? ",\n  \"public_tickers_requested\": true" : "") + "\n}\n";
+        (value.publicTickersRequested ? ",\n  \"public_tickers_requested\": true" : "") +
+        (value.marketRefresh.latestSeconds == defaultMarketRefreshSeconds ? "" :
+            ",\n  \"public_quote_refresh_seconds\": " + std::to_string(value.marketRefresh.latestSeconds)) +
+        (value.marketRefresh.hourSeconds == defaultMarketRefreshSeconds ? "" :
+            ",\n  \"public_hour_refresh_seconds\": " + std::to_string(value.marketRefresh.hourSeconds)) + "\n}\n";
 }
 
 inline bool parseRuntimePreferences(const std::string &text, RuntimePreferences *out, std::string *error) {
@@ -82,7 +89,9 @@ inline bool parseRuntimePreferences(const std::string &text, RuntimePreferences 
     if (!root.isObject() || !schema || !schema->asUint64(&version) || version != 1) return fail("unsupported runtime preferences schema");
     for (const auto &item : root.members)
         if (item.first != "schema_version" && item.first != "work_wait_ms" && item.first != "history_enabled" &&
-            item.first != "economic_mode_requested" && item.first != "public_tickers_requested") return fail("unknown runtime preference");
+            item.first != "economic_mode_requested" && item.first != "public_tickers_requested" &&
+            item.first != "public_quote_refresh_seconds" && item.first != "public_hour_refresh_seconds")
+            return fail("unknown runtime preference");
     RuntimePreferences value;
     if (const auto *wait = root.find("work_wait_ms")) {
         uint64_t number = 0;
@@ -101,6 +110,17 @@ inline bool parseRuntimePreferences(const std::string &text, RuntimePreferences 
         if (!publicTickers->isBool()) return fail("public_tickers_requested must be true or false");
         value.publicTickersRequested = publicTickers->boolean;
     }
+    const auto refresh = [&](const char *key, unsigned &target) {
+        const auto *item = root.find(key);
+        if (!item) return true;
+        uint64_t seconds = 0;
+        if (!item->asUint64(&seconds) || !validMarketRefreshSeconds(seconds)) return false;
+        target = static_cast<unsigned>(seconds);
+        return true;
+    };
+    if (!refresh("public_quote_refresh_seconds", value.marketRefresh.latestSeconds) ||
+        !refresh("public_hour_refresh_seconds", value.marketRefresh.hourSeconds))
+        return fail("public market refresh must be an integer from 1 to 86400 seconds");
     *out = value;
     return true;
 }
@@ -157,7 +177,8 @@ class RuntimePreferencesStore {
         return true;
     }
     bool save(const RuntimePreferences &value, std::string *error) {
-        if (!loaded_ || value.workWaitMs > kMaxWorkWaitMs) return fail(error, "runtime preferences not loaded or invalid; not saved");
+        if (!loaded_ || value.workWaitMs > kMaxWorkWaitMs || !value.marketRefresh.valid())
+            return fail(error, "runtime preferences not loaded or invalid; not saved");
         std::error_code ec;
         if (path_.has_parent_path()) std::filesystem::create_directories(path_.parent_path(), ec);
         if (ec) return fail(error, "cannot create runtime preferences directory");

@@ -6,7 +6,10 @@ enum class MarketTickerSettingsKey {
     Entry, Title, Request, Change, Scope, Conflict, Unavailable, Current, CliBlocked, SaveNotice, NextStart, Footer,
     ReviewFooter, CompactTitle, CompactRequest, CompactReview, CompactChange, CompactScope, CompactConflict,
     CompactUnavailable, CompactCurrent, CompactCliBlocked, CompactNextStart, CompactGate, CompactKraken, CompactFooter, CompactReviewFooter,
-    LaunchPermission, CompactLaunchPermission, Count
+    LaunchPermission, CompactLaunchPermission, RefreshEntry, RefreshTitle, RefreshSaved, RefreshLatest, RefreshHour,
+    RefreshLatestChange, RefreshHourChange, RefreshSession, RefreshPrompt, RefreshInvalid, RefreshFooter,
+    RefreshCompactTitle, RefreshCompactReview, RefreshCompactLatestChange, RefreshCompactHourChange,
+    RefreshCompactSession, RefreshCompactFooter, Count
 };
 
 inline LocalizedMessage marketTickerSettingsMessage(std::string_view locale, MarketTickerSettingsKey key) {
@@ -23,7 +26,15 @@ inline LocalizedMessage marketTickerSettingsMessage(std::string_view locale, Mar
         "Ticker: {before} -> {after}", "Latest refs only", "Manual+public clash", "Polling unavailable",
         "Session req: {request}", "CLI: --no-market", "Next explicit run", "Gate PRL/USDT", "Kraken USDT/USD",
         "Space V Esc Q", "Arrows Enter Esc Q",
-        "Launch with --allow-public-tickers or --allow-public-trades.", "Launch opt-in"
+        "Launch with --allow-public-tickers or --allow-public-trades.", "Launch opt-in",
+        "Market refresh [Enter]", "CanaryMiner / Market refresh", "Intervals saved.",
+        "Latest {seconds} s", "1h feeds {seconds} s",
+        "Latest refresh {before} -> {after} s", "1h refresh {before} -> {after} s",
+        "Session intervals | Latest {latest} s | 1h {hour} s",
+        "Enter 1 to 86400 whole seconds.", "Enter 1 to 86400 s.",
+        "[Arrows] Field [Enter] Edit [V/F2] Review [Esc] Back [Q] Stop",
+        "Market refresh", "Review refresh", "Latest {before}>{after}s", "1h {before}>{after}s",
+        "Run {latest}/{hour}s", "Arrows Enter V Esc Q"
     }};
     const auto index=static_cast<size_t>(key);
     if(index>=messages.size())return {};

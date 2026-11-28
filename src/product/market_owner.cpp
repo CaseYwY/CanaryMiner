@@ -106,8 +106,12 @@ std::pair<uint64_t, uint64_t> marketSystemClock() {
 }
 
 bool validMarketPollingPolicy(const MarketPollingPolicy &p) {
+    const auto validRefreshMs = [](uint64_t ms) {
+        return ms >= minMarketRefreshSeconds * 1000 && ms <= maxMarketRefreshSeconds * 1000;
+    };
     return !(p.publicTrades && p.scheduleEconomicRequests) &&
-        (!p.publicHourKrakenFallback || (p.publicHour && !p.scheduleEconomicRequests)) && p.quoteRefreshMs >= 1000 && p.quoteRefreshMs <= 86400000 && p.candleRefreshMs >= 1000 && p.candleRefreshMs <= 86400000 &&
+        (!p.publicHourKrakenFallback || (p.publicHour && !p.scheduleEconomicRequests)) &&
+        validRefreshMs(p.quoteRefreshMs) && validRefreshMs(p.candleRefreshMs) &&
         p.retryBaseMs >= 1000 && p.retryBaseMs <= p.retryMaxMs && p.retryMaxMs <= 3600000 && p.failedCycleCooldownMs >= p.retryMaxMs &&
         p.failedCycleCooldownMs <= 86400000 && p.maxAttempts >= 1 && p.maxAttempts <= 5 && p.economicsMinutes >= 1 && p.economicsMinutes <= 719 &&
         p.settlementGuardSeconds <= 60 && p.economicIntervalMs >= 1000 && p.economicIntervalMs <= 86400000 &&

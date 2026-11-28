@@ -16,18 +16,20 @@ std::filesystem::path installedPublicTickerHelper(const std::filesystem::path &m
 MarketReferenceFactory installedPublicTickerFactory(const std::filesystem::path &module, PublicTickerLaunch launch) {
     if (!launch.available || !launch.requested || !launch.permitted || !launch.dashboard || launch.suppressed ||
         (launch.krakenHourPermitted && !launch.hourPermitted) ||
+        !launch.refresh.valid() ||
         (!launch.dnsServer.empty() && !validPublicDnsServer(launch.dnsServer))) return {};
     const auto helper = installedPublicTickerHelper(module);
     if (helper.empty()) return {};
-    // A caller may bind a path before startup. Only the owned background worker launches the helper.
-    return [helper, enableHour = launch.hourPermitted, enableTrades = launch.tradesPermitted,
-            enableFallback = launch.krakenHourPermitted, dns = std::move(launch.dnsServer)] {
-        MarketPollingPolicy policy;
-        policy.scheduleEconomicRequests = false;
-        policy.publicHour = enableHour;
-        policy.publicTrades = enableTrades;
-        policy.publicHourKrakenFallback = enableFallback;
-        policy.https.dnsServer = dns;
+    MarketPollingPolicy policy;
+    policy.scheduleEconomicRequests = false;
+    policy.publicHour = launch.hourPermitted;
+    policy.publicTrades = launch.tradesPermitted;
+    policy.publicHourKrakenFallback = launch.krakenHourPermitted;
+    policy.quoteRefreshMs = launch.refresh.latestSeconds * uint64_t{1000};
+    policy.candleRefreshMs = launch.refresh.hourSeconds * uint64_t{1000};
+    policy.https.dnsServer = std::move(launch.dnsServer);
+    // Freeze the policy now. Only the owned background worker launches the helper.
+    return [helper, policy = std::move(policy)] {
         return makeMarketReferenceRuntime(marketProcessFetch(helper), policy);
     };
 }

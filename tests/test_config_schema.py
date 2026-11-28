@@ -161,6 +161,12 @@ class RuntimePreferencesSchemaTests(unittest.TestCase):
             self.assertEqual(validate({'schema_version': 1, 'work_wait_ms': number, 'history_enabled': False}, schema, schema), [])
         self.assertIs(schema['properties']['economic_mode_requested']['default'], False)
         self.assertIs(schema['properties']['public_tickers_requested']['default'], False)
+        for field in ('public_quote_refresh_seconds', 'public_hour_refresh_seconds'):
+            self.assertEqual(schema['properties'][field]['default'], 60)
+            for seconds in (1, 37, 60, 86400):
+                self.assertEqual(validate({'schema_version': 1, field: seconds}, schema, schema), [])
+            for invalid in (0, -1, 86401, 1.2, True, '60', None):
+                self.assertTrue(validate({'schema_version': 1, field: invalid}, schema, schema))
         for requested in (True, False):
             self.assertEqual(validate({'schema_version': 1, 'economic_mode_requested': requested}, schema, schema), [])
             self.assertEqual(validate({'schema_version': 1, 'public_tickers_requested': requested}, schema, schema), [])
