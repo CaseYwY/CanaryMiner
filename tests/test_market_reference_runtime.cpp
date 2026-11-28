@@ -376,7 +376,7 @@ int installedPath(const std::filesystem::path &fixture){
         PublicTickerLaunch timed{true,true,true,true,false,true};
         timed.refresh=configured.marketRefresh;
         const auto timedFactory=installedPublicTickerFactory(directory/"synthetic-module",timed);
-        CHECK(timedFactory);
+        CHECK(static_cast<bool>(timedFactory));
         if(!timedFactory)continue;
         timed.refresh={};  // A later setting must not change the already frozen launch.
         const auto baseGate=starts(tickerRequests,0),baseKraken=starts(tickerRequests,2);
