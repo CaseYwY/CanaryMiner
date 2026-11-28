@@ -1007,6 +1007,23 @@ JsonValue &nextTariffField(JsonValue &object, std::string_view name) {
     throw std::logic_error("validated tariff field missing");
 }
 
+const char *nextDeclaredCycleBounds(const JsonValue &root, int64_t closing, TariffCycleBounds &bounds) {
+    JsonValue through;
+    through.type = JsonValue::Type::Number;
+    through.text = std::to_string(closing);
+    const auto *reset = root.find("reset_policy");
+    if (!reset || !deriveTariffRecurringCycle(*reset, through, bounds) ||
+        bounds.beginUtcMs != closing || bounds.endUtcMs <= closing)
+        return "next billing window unavailable under the saved reset rule";
+    return nullptr;
+}
+
+const char *nextOctopusCycleBounds(const ReviewOriginal &original, int64_t closing, JsonValue &root,
+                                   TariffCycleBounds &bounds) {
+    if (!parseJsonStrict(original.tariff, &root, nullptr)) return "saved tariff declaration unavailable or invalid";
+    return nextDeclaredCycleBounds(root, closing, bounds);
+}
+
 bool writeOpeningAmount(JsonValue &field, const ElectricityAmount &amount) {
     ExactDecimal decimal;
     if (!amount.numerator.divideExact(wattMsPerKwh, &decimal) || decimal.scale() > 18 || decimal.digits() > 38)
@@ -1050,21 +1067,17 @@ const char *prepareNextDemandCycle(const ReviewOriginal &original, const MeterRe
     const auto &declaration = earlier.declaration;
     if (!earlier.ending || earlier.ending->throughUtcMs != earlier.ending->cycleEndUtcMs)
         return "previous review must end at a complete supply cycle";
-    auto next = *earlier.ending;
-    bool chargedDaySplit = false;
-    // The next tariff retains rates confirmed after the historical pricing cutoff.
-    const auto knownThrough = registerOnly ? original.cutoff :
-        (std::max)(original.cutoff, static_cast<int64_t>(declaration.confirmedUtc * 1000));
-    if (advanceTariffOpening(declaration, next, knownThrough, chargedDaySplit) != ElectricityStatus::Ok)
-        return chargedDaySplit ? "a reset splits a tariff day with a daily fee" :
-                                 "next supply cycle unavailable under the saved reset rule";
-    draft.bounds = {next.cycleBeginUtcMs, next.cycleEndUtcMs};
-    const auto begin = std::to_string(next.cycleBeginUtcMs);
+    JsonValue root;
+    if (!parseJsonStrict(original.tariff, &root, nullptr))
+        return "saved tariff declaration unavailable or invalid";
     if (registerOnly) {
+        if (const auto *problem = nextDeclaredCycleBounds(root, earlier.ending->throughUtcMs, draft.bounds))
+            return problem;
         const auto &readings = earlier.readings;
         if (!readings.registerEnd) return "the saved review has no absolute closing meter register";
         draft.bytes = "{\"schema_version\":" + std::to_string(readings.version) +
-            ",\"scope\":" + jsonQuote(next.evidence.scope) + ",\"register_readings\":[{\"utc_ms\":" + begin +
+            ",\"scope\":" + jsonQuote(earlier.ending->evidence.scope) + ",\"register_readings\":[{\"utc_ms\":" +
+            std::to_string(draft.bounds.beginUtcMs) +
             ",\"imported_kwh\":" + jsonQuote(readings.registerEnd->text());
         if (readings.secondaryRegisterEnd)
             draft.bytes += std::string(readings.version == 5 ? ",\"apparent_kvah\":" : ",\"exported_kwh\":") +
@@ -1075,9 +1088,15 @@ const char *prepareNextDemandCycle(const ReviewOriginal &original, const MeterRe
     if (earlier.prepaid || earlier.supplier)
         return "next tariff preparation requires declared rates without a separate prepaid or supplier-rate ledger";
 
-    JsonValue root;
-    if (!parseJsonStrict(original.tariff, &root, nullptr))
-        return "saved tariff declaration unavailable or invalid";
+    auto next = *earlier.ending;
+    bool chargedDaySplit = false;
+    // The next tariff retains rates confirmed after the historical pricing cutoff.
+    const auto knownThrough = (std::max)(original.cutoff, static_cast<int64_t>(declaration.confirmedUtc * 1000));
+    if (advanceTariffOpening(declaration, next, knownThrough, chargedDaySplit) != ElectricityStatus::Ok)
+        return chargedDaySplit ? "a reset splits a tariff day with a daily fee" :
+                                 "next supply cycle unavailable under the saved reset rule";
+    draft.bounds = {next.cycleBeginUtcMs, next.cycleEndUtcMs};
+    const auto begin = std::to_string(next.cycleBeginUtcMs);
     auto &opening = nextTariffField(root, "opening");
     nextTariffField(opening, "key").text = "meter-next-" + archiveSha256;
     nextTariffField(opening, "cycle_begin_utc_ms").text = begin;
@@ -1139,19 +1158,6 @@ const char *prepareNextDemandCycle(const ReviewOriginal &original, const MeterRe
             return "saved scheduled export rates do not cover the next supply cycle";
     }
     draft.bytes = tariffJson(root) + '\n';
-    return nullptr;
-}
-
-const char *nextOctopusCycleBounds(const ReviewOriginal &original, int64_t closing, JsonValue &root,
-                                   TariffCycleBounds &bounds) {
-    if (!parseJsonStrict(original.tariff, &root, nullptr)) return "saved tariff declaration unavailable or invalid";
-    JsonValue through;
-    through.type = JsonValue::Type::Number;
-    through.text = std::to_string(closing);
-    const auto *reset = root.find("reset_policy");
-    if (!reset || !deriveTariffRecurringCycle(*reset, through, bounds) ||
-        bounds.beginUtcMs != closing || bounds.endUtcMs <= closing)
-        return "next billing window unavailable under the saved reset rule";
     return nullptr;
 }
 

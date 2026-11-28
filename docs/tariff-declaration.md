@@ -461,7 +461,8 @@ The saved confirmation time is kept unless the opening includes a newer complete
 In that case the declaration records that month's verified close as the earliest time supporting the history.
 
 The register option writes one opening reading for the new period, with the exact absolute import register
-and the paired kVAh or export register when present. Append the next period's cumulative readings and pass
+and the paired kVAh or export register when present. It verifies the adjacent reset and can save the reading
+even when the next tariff still needs rates or an explicit split-day fee allocation. Append the next period's cumulative readings and pass
 both files to the ordinary `meter-bill --tariff … --intervals …` review. Average-power archives can supply a tariff
 opening without an absolute register. Preparation verifies the source archive, creates only the named output
 and preserves existing files. Use the generated opening with the same meter and review any supplier changes

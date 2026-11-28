@@ -380,6 +380,12 @@ def main(cli, bundle=None):
             prepare("later-fee-prior.cmr", "--save-tariff", "later-fee-next.json", error="reset splits a tariff day")
             assert not (root / "later-fee-next.json").exists()
             assert prepare("later-fee-prior.cmr", "--save-register", "later-fee-register.json") == register(monthly_steps[4:5])
+            split_fee["plan"]["revisions"][1]["published_utc_ms"] = feb15
+            review(split_fee, register(monthly_steps[:5]), feb15, archive="known-fee-prior.cmr")
+            prepare("known-fee-prior.cmr", "--save-tariff", "known-fee-next.json", error="reset splits a tariff day")
+            assert not (root / "known-fee-next.json").exists()
+            known_fee_register = prepare("known-fee-prior.cmr", "--save-register", "known-fee-register.json")
+            assert known_fee_register == register(monthly_steps[4:5])
 
             modeled_prior = modeled((jan15, feb15, "0"))
             review(independent, modeled_prior, feb15, archive="no-register.cmr")
