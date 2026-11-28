@@ -470,7 +470,7 @@ int main(int argc, char **argv) {
     // H-032: a worker child is one GPU of a supervised run (the supervisor passes these; they are not in --help).
     bool workerChild = false, noDashboard = false;
     int publicTickerPermissionArg = 0, publicTradePermissionArg = 0, publicHourPermissionArg = 0, publicDnsArg = 0;
-    int publicKrakenFallbackArg = 0;
+    int publicKrakenFallbackArg = 0, publicHourOnlyArg = 0;
     std::string publicDnsServer;
     bool workerPoolTlsSeen=false;
     std::string workerPoolTlsUrl;
@@ -530,6 +530,13 @@ int main(int argc, char **argv) {
         else if (a.rfind("--allow-public-candles=", 0) == 0) {
             fprintf(stderr, "--allow-public-candles takes no value\n");
             return kExitUsage;
+        }
+        else if (a == "--allow-public-hour-only" || a.rfind("--allow-public-hour-only=", 0) == 0) {
+            if (a != "--allow-public-hour-only" || cli.command != Command::Run || publicHourOnlyArg) {
+                fprintf(stderr, "--allow-public-hour-only is accepted once without a value, for run only\n");
+                return kExitUsage;
+            }
+            publicHourOnlyArg = cli.restArgIndices[i];
         }
         else if (a == "--kraken-fallback" || a.rfind("--kraken-fallback=", 0) == 0) {
             if (a != "--kraken-fallback" || cli.command != Command::Run || publicKrakenFallbackArg) {
@@ -750,6 +757,7 @@ int main(int argc, char **argv) {
                 "  --allow-public-tickers  allow public tickers for a saved Dashboard market request\n"
                 "  --allow-public-trades   allow trade-time references for a saved Dashboard market request\n"
                 "  --allow-public-candles  also allow public hourly candles for this dashboard run\n"
+                "  --allow-public-hour-only  allow hourly candles as the sole public market reference for this run\n"
                 "  --kraken-fallback       allow Kraken FX candles for an incomplete Coinbase hour\n"
                 "  --market-dns-server IP|cloudflare-doh  choose a resolver for authorized Dashboard feeds\n"
                 "  --no-energy       disable optional session board-energy recording this run\n"
@@ -818,20 +826,25 @@ int main(int argc, char **argv) {
         return kExitUsage;
     }
     const int publicLatestArg=publicTradePermissionArg ? publicTradePermissionArg : publicTickerPermissionArg;
+    if (publicHourOnlyArg && (publicLatestArg || publicHourPermissionArg || workerChild)) {
+        fprintf(stderr, "--allow-public-hour-only requires the Dashboard parent and cannot be combined with ticker, trade or combined candle flags\n");
+        return kExitUsage;
+    }
     if (publicHourPermissionArg && !publicLatestArg) {
         fprintf(stderr, "Dashboard candles require --allow-public-tickers as well, or --allow-public-trades\n");
         return kExitUsage;
     }
-    if (publicKrakenFallbackArg && (!publicHourPermissionArg || workerChild)) {
-        fprintf(stderr, "--kraken-fallback requires --allow-public-candles at the Dashboard parent\n");
+    if (publicKrakenFallbackArg && ((!publicHourPermissionArg && !publicHourOnlyArg) || workerChild)) {
+        fprintf(stderr, "--kraken-fallback requires --allow-public-candles at the Dashboard parent, or --allow-public-hour-only\n");
         return kExitUsage;
     }
-    if (publicDnsArg && (!publicLatestArg || workerChild)) {
-        fprintf(stderr, "--market-dns-server requires --allow-public-tickers at the Dashboard parent, or --allow-public-trades\n");
+    if (publicDnsArg && ((!publicLatestArg && !publicHourOnlyArg) || workerChild)) {
+        fprintf(stderr, "--market-dns-server requires --allow-public-tickers at the Dashboard parent, --allow-public-trades, or --allow-public-hour-only\n");
         return kExitUsage;
     }
-    if (publicLatestArg && !market_detail::validDashboardMarketArguments(argc, argv, publicLatestArg,
-            publicTradePermissionArg!=0, publicHourPermissionArg, publicKrakenFallbackArg, publicDnsArg, publicDnsServer)) {
+    if ((publicLatestArg || publicHourOnlyArg) && !market_detail::validDashboardMarketArguments(argc, argv, publicLatestArg,
+            publicTradePermissionArg!=0, publicHourPermissionArg, publicKrakenFallbackArg, publicDnsArg,
+            publicDnsServer, publicHourOnlyArg)) {
         fprintf(stderr, "Dashboard market access requires the exact public-feed arguments\n");
         return kExitUsage;
     }
@@ -1402,7 +1415,8 @@ int main(int argc, char **argv) {
             return kExitRuntime;
         }
         so.userArgs = supervisorUserArguments(argc, argv, cli,
-            {publicLatestArg, publicHourPermissionArg, publicKrakenFallbackArg, publicDnsArg, publicDnsArg ? publicDnsArg + 1 : 0});
+            {publicLatestArg, publicHourPermissionArg, publicHourOnlyArg, publicKrakenFallbackArg, publicDnsArg,
+             publicDnsArg ? publicDnsArg + 1 : 0});
         for (const DeviceIdentity &d : chosenAll) {
             WorkerSeed seed;
             seed.index = d.index;
@@ -1449,11 +1463,14 @@ int main(int argc, char **argv) {
         so.manualMarketPreferencesPath = (std::filesystem::u8path(cfg.stateDir) / "manual-market-preferences.json").u8string();
         so.manualMarketFactory = makeManualMarketProjector;
         so.noMarket = cli.ov.noMarket;
+        so.publicHourOnlyRequested = publicHourOnlyArg != 0;
         if constexpr (kPublicTickerRuntimeBuilt) {
             const PublicTickerLaunch launch{kPublicTickerRuntimeBuilt, so.runtimeContext.effective.publicTickersRequested,
-                publicLatestArg != 0, ordinaryRuntime && so.dashboard && !opt.plain && !opt.autotune, so.noMarket,
-                publicHourPermissionArg != 0, std::move(publicDnsServer), publicTradePermissionArg != 0,
-                publicKrakenFallbackArg != 0, so.runtimeContext.effective.marketRefresh};
+                publicLatestArg != 0 || so.publicHourOnlyRequested,
+                ordinaryRuntime && so.dashboard && !opt.plain && !opt.autotune, so.noMarket,
+                publicHourPermissionArg != 0 || so.publicHourOnlyRequested,
+                std::move(publicDnsServer), publicTradePermissionArg != 0,
+                publicKrakenFallbackArg != 0, so.runtimeContext.effective.marketRefresh, so.publicHourOnlyRequested};
             so.marketReferenceFactory = installedPublicTickerFactory(std::filesystem::u8path(so.exe), launch);
         }
         so.electricityPreferencesPath = (std::filesystem::u8path(cfg.stateDir) / "electricity-preferences.json").u8string();

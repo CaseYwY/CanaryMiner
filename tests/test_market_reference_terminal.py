@@ -24,10 +24,11 @@ def main():
     preference_fixture = Path(sys.argv[3]).resolve()
     checks = 0
 
-    def session(root, work, disabled=False, hour=False, resolver=None, trades=False, fallback_mode=None):
+    def session(root, work, disabled=False, hour=False, resolver=None, trades=False, fallback_mode=None,
+                hour_only=False, hour_unavailable=False):
         nonlocal checks
         executable = fixture
-        if hour:
+        if hour or hour_only:
             installed = root / 'installed'
             installed.mkdir(parents=True)
             executable = Path(shutil.copy2(fixture, installed / fixture.name))
@@ -39,10 +40,12 @@ def main():
             (installed / 'trade-response-8.json').write_bytes(kraken_body(('0.98', f'{now - 4}.25', 4)))
         if fallback_mode:
             (installed / 'candle-scenario').write_text(fallback_mode, encoding='ascii')
-        options = ['--kraken-hour-fixture'] if fallback_mode else ['--trade-hour-fixture'] if trades else (
-            ['--hour-fixture'] if hour else ['--no-market'] if disabled else [])
+        mode = ('--kraken-hour-fixture' if fallback_mode else '--trade-hour-fixture' if trades else
+                '--hour-only-fixture' if hour_only else '--hour-only-unavailable' if hour_unavailable else
+                '--hour-fixture' if hour else '--no-market' if disabled else None)
+        options = [mode] if mode else []
         if resolver:
-            assert hour
+            assert hour or hour_only
             options.append(resolver)
         master, slave = pty.openpty()
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 60, 120, 0, 0))
@@ -133,10 +136,13 @@ def main():
         if libc and tuple(map(int, libc.split()[1].split('.')[:2])) >= (2, 40):
             resolver = '192.168.50.53'
 
-            def public_hour(send, until):
+            def public_hour(send, until, expect_latest=True):
                 nonlocal checks
                 text = until(b'1h mean of minute closes: 3.000000 USDT/PRL | 3.500000 USD/PRL')
-                assert b'Latest PRL/USD reference: 2.45' in text
+                if expect_latest:
+                    assert b'Latest PRL/USD reference: 2.45' in text
+                else:
+                    assert b'Latest PRL/USD reference' not in text and b'PRL/USD trade reference' not in text
                 assert b'PRODUCTION AND REFERENCE VALUATION' not in text and b'Estimated net' not in text
                 assert resolver.encode('ascii') not in text
                 until(b'TWAP approximation | candidate data, finality unverified')
@@ -154,6 +160,17 @@ def main():
             assert (state / 'installed' / 'resolver-requests').read_text().splitlines() == [resolver] * 4
             assert counts['factories'] == counts['starts'] == counts['joins'] == 1 and counts['views'] > 0
             checks += 4
+
+            state = root / 'hour-only'
+            counts = session(state, lambda send, until: public_hour(send, until, False), hour_only=True, resolver=resolver)
+            installed = state / 'installed'
+            payloads = (installed / 'candle-requests').read_text().splitlines()
+            assert len(payloads) == 2 and payloads[0].startswith('4 ') and payloads[1] == '5 ' + payloads[0][2:]
+            assert not (installed / 'ticker-requests').exists() and not (installed / 'trade-requests').exists()
+            assert (installed / 'resolver-requests').read_text().splitlines() == [resolver] * 2
+            assert not (state / 'runtime-preferences.json').exists()
+            assert counts['factories'] == counts['starts'] == counts['joins'] == 1 and counts['views'] > 0
+            checks += 5
 
             def public_fallback(send, until):
                 nonlocal checks
@@ -217,8 +234,9 @@ def main():
             'enabled': True, 'fx_enabled': False, 'prl_usdt': '3', 'prl_as_of_utc': int(time.time()), 'usdt_usd': '', 'fx_as_of_utc': 0,
             'confirmed_utc': int(time.time()), 'validity_seconds': 3600, 'max_fx_skew_seconds': 30,
         }
-        for disabled in (False, True):
-            state = root / ('disabled' if disabled else 'conflict')
+        for name in ('conflict', 'disabled', 'hour-unavailable-conflict'):
+            disabled = name == 'disabled'
+            state = root / name
             state.mkdir()
             file = state / 'manual-market-preferences.json'
             original = json.dumps(manual).encode()
@@ -232,7 +250,7 @@ def main():
                 checks += 2
                 send(b'q')
 
-            counts = session(state, withheld, disabled)
+            counts = session(state, withheld, disabled, hour_unavailable=name == 'hour-unavailable-conflict')
             assert counts['factories'] == counts['starts'] == counts['joins'] == counts['fetches'] == counts['views'] == 0
             assert file.read_bytes() == original
             checks += 2

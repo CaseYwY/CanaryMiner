@@ -14,8 +14,10 @@ std::filesystem::path installedPublicTickerHelper(const std::filesystem::path &m
 }
 
 MarketReferenceFactory installedPublicTickerFactory(const std::filesystem::path &module, PublicTickerLaunch launch) {
-    if (!launch.available || !launch.requested || !launch.permitted || !launch.dashboard || launch.suppressed ||
+    if (!launch.available || (!launch.requested && !launch.hourOnly) || !launch.permitted ||
+        !launch.dashboard || launch.suppressed ||
         (launch.krakenHourPermitted && !launch.hourPermitted) ||
+        (launch.hourOnly && (!launch.hourPermitted || launch.tradesPermitted)) ||
         !launch.refresh.valid() ||
         (!launch.dnsServer.empty() && !validPublicDnsServer(launch.dnsServer))) return {};
     const auto helper = installedPublicTickerHelper(module);
@@ -25,6 +27,7 @@ MarketReferenceFactory installedPublicTickerFactory(const std::filesystem::path 
     policy.publicHour = launch.hourPermitted;
     policy.publicTrades = launch.tradesPermitted;
     policy.publicHourKrakenFallback = launch.krakenHourPermitted;
+    policy.publicHourOnly = launch.hourOnly;
     policy.quoteRefreshMs = launch.refresh.latestSeconds * uint64_t{1000};
     policy.candleRefreshMs = launch.refresh.hourSeconds * uint64_t{1000};
     policy.https.dnsServer = std::move(launch.dnsServer);

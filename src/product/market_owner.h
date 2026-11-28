@@ -20,6 +20,7 @@ struct MarketPollingPolicy {
     PublicHttpsLimits https;
     bool scheduleEconomicRequests = true;
     bool publicHour = false, publicTrades = false, publicHourKrakenFallback = false;
+    bool publicHourOnly = false;
 };
 bool validMarketPollingPolicy(const MarketPollingPolicy &policy);
 struct MarketFetchTicket {

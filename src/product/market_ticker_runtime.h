@@ -15,6 +15,7 @@ struct PublicTickerLaunch {
     bool tradesPermitted = false;
     bool krakenHourPermitted = false;
     MarketRefresh refresh{};
+    bool hourOnly = false;
 };
 std::filesystem::path installedPublicTickerHelper(const std::filesystem::path &module);
 MarketReferenceFactory installedPublicTickerFactory(const std::filesystem::path &module, PublicTickerLaunch launch);

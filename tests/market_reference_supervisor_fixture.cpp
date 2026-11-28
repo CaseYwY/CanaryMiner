@@ -39,7 +39,8 @@ int main(int argc,char **argv){
     const std::string_view mode=argc>=3 ? argv[2] : "";
     const bool trade=mode=="--trade-hour-fixture";
     const bool fallback=mode=="--kraken-hour-fixture";
-    const bool hourly=mode=="--hour-fixture" || trade || fallback;
+    const bool onlyHour=mode=="--hour-only-fixture" || mode=="--hour-only-unavailable";
+    const bool hourly=mode=="--hour-fixture" || mode=="--hour-only-fixture" || trade || fallback;
     if(argc<2||argc>4||(argc==4&&!hourly))return 2;
     const auto dir=std::filesystem::u8path(argv[1]);std::filesystem::create_directories(dir);Counts counts;
     if(!platformInit())return 3;
@@ -50,18 +51,21 @@ int main(int argc,char **argv){
     WorkerSeed seed;seed.index=0;seed.uuid="SYNTHETIC-GPU-0";seed.name="inert fixture";options.seeds={seed};
     options.userArgs={"--fixture-child",(dir/"worker-starts").u8string()};options.workerPortBase=local.port();options.apiEnabled=false;options.dashboard=true;options.stop=&stopped;options.drainMs=1000;
     options.noMarket=argc==3&&std::string(argv[2])=="--no-market";
+    options.publicHourOnlyRequested=onlyHour;
     options.manualMarketPreferencesPath=(dir/"manual-market-preferences.json").u8string();options.manualMarketFactory=makeManualMarketProjector;
     options.uiPreferencesPath=(dir/"ui-preferences.json").u8string();options.runtimePreferencesPath=(dir/"runtime-preferences.json").u8string();
     MarketReferenceFactory installed;
     if(hourly){
         installed=installedPublicTickerFactory(std::filesystem::u8path(options.exe),
-            {true,true,true,true,false,true,argc==4?argv[3]:"",trade,fallback});
+            {true,!onlyHour,true,true,false,true,argc==4?argv[3]:"",trade,fallback,{},onlyHour});
         if(!installed){local.stop();platformShutdown();return 2;}
     }
-    options.marketReferenceFactory=[&]()->std::unique_ptr<MarketReferenceSink>{
-        ++counts.factories;
-        return std::make_unique<Counted>(counts,installed?installed():nullptr);
-    };
+    if(mode!="--hour-only-unavailable"){
+        options.marketReferenceFactory=[&]()->std::unique_ptr<MarketReferenceSink>{
+            ++counts.factories;
+            return std::make_unique<Counted>(counts,installed?installed():nullptr);
+        };
+    }
     Supervisor supervisor(std::move(options));const auto result=supervisor.run();local.stop();platformShutdown();
     std::ofstream(dir/"result.json")<<"{\"factories\":"<<counts.factories<<",\"starts\":"<<counts.starts<<",\"views\":"<<counts.views<<",\"joins\":"<<counts.joins<<",\"fetches\":"<<counts.fetches.load()<<",\"late\":"<<(counts.late?"true":"false")<<"}\n";
     return result;
