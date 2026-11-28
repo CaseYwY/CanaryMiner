@@ -196,7 +196,7 @@ def main():
             def live_trades(send, until):
                 nonlocal checks
                 text = until(b'PRL/USD trade reference: 2.45')
-                assert b'Gate PRL/USDT trade: 2.5' in text and b'Kraken USDT/USD trade: 0.98' in text
+                assert b'Gate PEARL_USDT trade: 2.5' in text and b'Kraken USDT/USD trade: 0.98' in text
                 assert b'Event UTC ' in text and b'Receipt UTC ms ' in text
                 text = until(b'1h mean of minute closes: 3.000000 USDT/PRL | 3.500000 USD/PRL')
                 assert b'Latest PRL/USD reference' not in text and b'Estimated net' not in text

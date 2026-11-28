@@ -15,7 +15,7 @@ enum class MarketTickerSettingsKey {
 inline LocalizedMessage marketTickerSettingsMessage(std::string_view locale, MarketTickerSettingsKey key) {
     static constexpr std::array<std::string_view,static_cast<size_t>(MarketTickerSettingsKey::Count)> messages = {{
         "Public ticker request [Enter]", "CanaryMiner / Public ticker request", "Public tickers [{request}]",
-        "Public tickers: {before} -> {after}", "Latest only: Gate PRL/USDT and Kraken USDT/USD.",
+        "Public tickers: {before} -> {after}", "Latest only: Gate PEARL_USDT and Kraken USDT/USD.",
         "If manual references are enabled too, both sources are withheld.",
         "Polling unavailable. Source-use and deployment approval pending.",
         "Current session request: {request}", "This launch: --no-market withholds both sources.",
@@ -24,7 +24,7 @@ inline LocalizedMessage marketTickerSettingsMessage(std::string_view locale, Mar
         "[Arrows] Scroll [Enter] Save [Esc] Edit [Q] Stop",
         "Public tickers", "Tickers [{request}]", "Review tickers",
         "Ticker: {before} -> {after}", "Latest refs only", "Manual+public clash", "Polling unavailable",
-        "Session req: {request}", "CLI: --no-market", "Next explicit run", "Gate PRL/USDT", "Kraken USDT/USD",
+        "Session req: {request}", "CLI: --no-market", "Next explicit run", "Gate PEARL_USDT", "Kraken USDT/USD",
         "Space V Esc Q", "Arrows Enter Esc Q",
         "Launch with --allow-public-tickers or --allow-public-trades.", "Launch opt-in",
         "Market refresh [Enter]", "CanaryMiner / Market refresh", "Intervals saved.",

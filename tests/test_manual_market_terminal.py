@@ -16,7 +16,11 @@ def main():
     import fcntl
     import pty
     import termios
-    cli, supervisor = [str(Path(p).resolve()) for p in sys.argv[1:3]]
+    if len(sys.argv) != 3:
+        raise SystemExit("usage: test_manual_market_terminal.py CLI SUPERVISOR|--readiness-only")
+    cli = str(Path(sys.argv[1]).resolve(strict=True))
+    version = subprocess.run([cli, "--version"], check=True, capture_output=True, timeout=5).stdout
+    build_status = b"HTTPS build on" if b"public-https=opt-in" in version else b"HTTPS build off"
     checks = 0
     with tempfile.TemporaryDirectory(prefix="canary-manual-market-") as directory:
         root = Path(directory)
@@ -83,16 +87,28 @@ def main():
             nonlocal checks
             until(b"CanaryMiner / Settings")
             send(b"\x1b[C" * 3 + b"\t\x1b[B\r")
-            gate = until(b"Public polling requires", True)
-            assert b"Gate Spot REST | PEARL_USDT" in gate and b"candle response shape" in gate
-            send(b"\t")
-            kraken = until(b"The final REST candle is provisional", True)
-            assert b"Kraken Spot REST | USDT/USD" in kraken and b"Trade timestamp unavailable" in kraken
+            gate = until(b"CLI: --no-market", True)
+            assert b"Gate PEARL_USDT" in gate and b"Ticker uses receipt time." in gate and build_status in gate
+            for pair, role in (
+                (b"Kraken USDTUSD", b"Latest USD FX"),
+                (b"MEXC PEARLUSDT", b"1h Pearl closes"),
+                (b"Coinbase USDT-USD", b"1h USD FX closes"),
+                (b"Kraken USDTUSD", b"1h USD FX fallback"),
+            ):
+                send(b"\t")
+                assert pair in until(role, True)
+                checks += 1
+            send(b"\x1b[Z")
+            assert b"Coinbase USDT-USD" in until(b"1h USD FX closes", True)
             assert not any(path.exists() for path in (file, ui_file, runtime_file, count))
             checks += 3
             send(b"q")
 
         session([cli, "settings", "--no-market", "--config", str(config)], readiness)
+        if sys.argv[2] == "--readiness-only":
+            print(f"Installed public feed readiness: {checks} checks; five roles, CLI suppression, no preference writes")
+            return
+        supervisor = str(Path(sys.argv[2]).resolve(strict=True))
 
         def setup(send, until, _):
             nonlocal checks

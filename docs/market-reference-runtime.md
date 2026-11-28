@@ -41,9 +41,19 @@ nor a supplied public factory, the manual display follows its saved settings.
 
 ## Source qualification is still closed
 
-**Settings → Market and timing → Public feed readiness** shows the two expected public series, their latest-price and
-one-hour evidence separately, and the use/deployment status. The review is read-only and works with `--no-market`.
-The manual reference editor keeps its own entry and save target.
+Open **Settings → Market and timing → Public feed readiness** and use Tab or the arrow keys to inspect each Dashboard feed.
+
+| Source | Dashboard role |
+| --- | --- |
+| Gate `PEARL_USDT` | Latest Pearl ticker or timestamped trade |
+| Kraken `USDTUSD` | Latest USDT/USD ticker or timestamped trade |
+| MEXC `PEARLUSDT` | Primary Pearl one-hour minute closes |
+| Coinbase `USDT-USD` | Primary USDT/USD one-hour minute closes |
+| Kraken `USDTUSD` | Optional one-hour FX fallback for a verified Coinbase gap |
+
+The review shows HTTPS build availability, launch requirements and whether `--no-market` suppresses the current launch.
+Narrow terminals summarize the requirements for each role. At 60 columns and wider the view spells out the flags.
+Opening the review does not start polling or save a request. Provider use and release qualification are pending.
 
 ### Check the provider asset before sampling
 
@@ -57,7 +67,7 @@ New ticker and trade archives (version 2) and public-hour archives (version 5) k
 
 ### Save a public ticker request
 
-**Settings → Market and timing → Public ticker request** configures the request for Gate PRL/USDT and Kraken
+**Settings → Market and timing → Public ticker request** configures the request for Gate `PEARL_USDT` and Kraken
 USDT/USD latest prices. Space changes the draft, V shows its old and proposed values, and Enter confirms the
 save. The default is off, including for existing configurations. Saving off removes the optional
 `public_tickers_requested` field from `runtime-preferences.json`. Use that off setting before downgrading to
@@ -320,7 +330,8 @@ Run `canary-miner market-hour --allow-public-candles` from a public-HTTPS-enable
 
 The report names each source, the UTC window, minute coverage, local receipt times and ages, and exact sums divided by 60. The USDT mean requires every Pearl minute. The USD mean additionally requires a valid FX close for each of those exact minutes. The report labels candle finality as unverified. A missing or malformed response gets a bounded reason, while an independent complete Pearl series can still supply the USDT mean.
 
-Add `--kraken-fallback` to authorize one optional request for Kraken `USDTZUSD` OHLC data.
+Add `--kraken-fallback` to authorize one optional Kraken OHLC request. The request uses the pair `USDTUSD`
+and the response uses the result key `USDTZUSD`.
 The helper makes the request only after a valid, complete MEXC response and a valid Coinbase
 response with fewer than 60 in-window minutes. It uses the same requested hour, DNS selection,
 15-second per-request budget and 64 KiB body limit. Kraken must supply its own 60 aligned minutes.

@@ -541,7 +541,7 @@ std::vector<std::string> dashboardTradeLines(const MarketSnapshot &s,uint64_t ut
         lines.push_back("  Source: "+std::string(marketTradeStatusName(health.data,health.transport))+
                         (trade && !fresh ? " | stale/invalid observation" : ""));
     };
-    add("Gate PRL/USDT trade",pearl,s.health[0],reference.pearlFresh);
+    add("Gate PEARL_USDT trade",pearl,s.health[0],reference.pearlFresh);
     add("Kraken USDT/USD trade",fx,s.health[2],reference.fxFresh);
     lines.push_back("PRL/USD trade reference: "+(reference.usd ? reference.usd->text() :
                     "N/A ("+std::string(reference.unavailable)+")"));
