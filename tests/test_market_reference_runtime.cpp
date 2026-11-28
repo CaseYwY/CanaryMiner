@@ -376,13 +376,17 @@ int installedPath(const std::filesystem::path &fixture){
         PublicTickerLaunch timed{true,true,true,true,false,true};
         timed.refresh=configured.marketRefresh;
         const auto timedFactory=installedPublicTickerFactory(directory/"synthetic-module",timed);
+        CHECK(timedFactory);
+        if(!timedFactory)continue;
         timed.refresh={};  // A later setting must not change the already frozen launch.
         const auto baseGate=starts(tickerRequests,0),baseKraken=starts(tickerRequests,2);
         const auto baseMexc=starts(requests,4),baseCoinbase=starts(requests,5);
         const auto latest=[&]{return std::min(starts(tickerRequests,0)-baseGate,starts(tickerRequests,2)-baseKraken);};
         const auto hour=[&]{return std::min(starts(requests,4)-baseMexc,starts(requests,5)-baseCoinbase);};
         auto timedRuntime=timedFactory();
-        CHECK(timedRuntime&&timedRuntime->start(1));
+        const bool started=timedRuntime&&timedRuntime->start(1);
+        CHECK(started);
+        if(!started)continue;
         CHECK(waitUntil([&]{return latest()>=(latestFast?2u:1u)&&hour()>=(latestFast?1u:2u);},
                         std::chrono::seconds(8)));
         timedRuntime->stop();

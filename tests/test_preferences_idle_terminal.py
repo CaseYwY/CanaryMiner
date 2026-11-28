@@ -73,7 +73,7 @@ def main():
                     wait(lambda: b'Latest refresh 60 -> 37 s' in transcript and b'1h refresh 60 -> 180 s' in transcript)
                     assert not runtime.exists()
                     os.write(master, b'\r')
-                    wait(lambda: b'Refresh intervals saved.' in transcript)
+                    wait(lambda: b'Intervals saved.' in transcript)
                     assert json.loads(runtime.read_text()) == dict(schema_version=1, work_wait_ms=0, history_enabled=True,
                         public_quote_refresh_seconds=37, public_hour_refresh_seconds=180)
                     transcript = b''

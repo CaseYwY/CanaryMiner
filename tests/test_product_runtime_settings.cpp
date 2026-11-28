@@ -281,7 +281,8 @@ static void marketRefreshTests(const std::filesystem::path &directory) {
     CHECK(narrowReview.find("Next explicit run")!=std::string::npos && narrowReview.find("Arrows Enter Esc Q")!=std::string::npos);
     CHECK(std::count(narrowReview.begin(),narrowReview.end(),'\n')<12);
     panel.key('\r',save);
-    CHECK(saves==1 && !panel.dirty() && panel.message=="Refresh intervals saved.");
+    CHECK(saves==1 && !panel.dirty() && panel.message=="Intervals saved.");
+    CHECK(panel.render(20,12,ColorLevel::None).find("Intervals saved.")!=std::string::npos);
     CHECK(panel.context.effective.marketRefresh == MarketRefresh{});
     CHECK(panel.render(80,12,ColorLevel::None).find("Session intervals | Latest 60 s | 1h 60 s")!=std::string::npos);
     RuntimePreferences reloaded;

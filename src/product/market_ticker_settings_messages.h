@@ -27,7 +27,7 @@ inline LocalizedMessage marketTickerSettingsMessage(std::string_view locale, Mar
         "Session req: {request}", "CLI: --no-market", "Next explicit run", "Gate PRL/USDT", "Kraken USDT/USD",
         "Space V Esc Q", "Arrows Enter Esc Q",
         "Launch with --allow-public-tickers or --allow-public-trades.", "Launch opt-in",
-        "Market refresh [Enter]", "CanaryMiner / Market refresh", "Refresh intervals saved.",
+        "Market refresh [Enter]", "CanaryMiner / Market refresh", "Intervals saved.",
         "Latest {seconds} s", "1h feeds {seconds} s",
         "Latest refresh {before} -> {after} s", "1h refresh {before} -> {after} s",
         "Session intervals | Latest {latest} s | 1h {hour} s",
