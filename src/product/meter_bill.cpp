@@ -1574,11 +1574,13 @@ bool sameCycleReviewInputs(const ReviewOriginal &a, const ReviewOriginal &b) {
     if (a.cutoff != b.cutoff || a.tariff != b.tariff || a.intervals != b.intervals ||
         a.supplierRates != b.supplierRates || a.prepaid != b.prepaid ||
         a.previous.has_value() != b.previous.has_value() ||
-        a.previousCycle.has_value() != b.previousCycle.has_value()) return false;
+        a.previousCycle.has_value() != b.previousCycle.has_value() ||
+        a.previousDeclaredCycle.has_value() != b.previousDeclaredCycle.has_value()) return false;
     if (a.previous && (a.previous->cutoff != b.previous->cutoff || a.previous->through != b.previous->through ||
         a.previous->archiveSha256 != b.previous->archiveSha256 || a.previous->prefixSha256 != b.previous->prefixSha256))
         return false;
-    return !a.previousCycle || sameClosingRecord(*a.previousCycle, *b.previousCycle);
+    return (!a.previousCycle || sameClosingRecord(*a.previousCycle, *b.previousCycle)) &&
+        (!a.previousDeclaredCycle || sameClosingRecord(*a.previousDeclaredCycle, *b.previousDeclaredCycle));
 }
 
 const char *readLateCycleInvoice(const ReviewOriginal &original, int64_t closing, int64_t now,
@@ -1615,7 +1617,8 @@ const char *readLateCycleInvoice(const ReviewOriginal &original, int64_t closing
 
 const char *prepareStagedCycleInvoice(const ReviewOriginal &original, int64_t closing, int64_t now,
                                       const char *lateReadingError, const std::function<bool()> &stopped,
-                                      bool &retained, std::string &output, std::string *archiveDigest) {
+                                      bool &retained, std::string &output, std::string *archiveDigest,
+                                      std::string *stagedDigest = nullptr) {
     std::string retainedInvoice;
     if (const auto *problem = readLateCycleInvoice(original, closing, now, lateReadingError, stopped,
                                                    nullptr, &retainedInvoice, archiveDigest)) return problem;
@@ -1626,6 +1629,7 @@ const char *prepareStagedCycleInvoice(const ReviewOriginal &original, int64_t cl
     const auto state = readCycleSlot("cycle-" + std::to_string(closing) + ".invoice.json", maxInvoiceBytes, staged);
     if (state == LocalFileRead::Missing) return nullptr;
     if (state != LocalFileRead::Ok) return "staged invoice is unavailable, empty, oversized or not a regular file";
+    if (stagedDigest) *stagedDigest = sha256Hex(staged);
     if (retained) return staged == savedInvoice ? nullptr : "staged invoice differs from the saved comparison";
 
     auto comparison = original;
@@ -1688,15 +1692,53 @@ const char *appendCycleHistory(const ReviewOriginal &original, const MeterReview
     return nullptr;
 }
 
+const char *appendCycleInvoiceSummary(const CycleInvoiceHistory &history, size_t cycles,
+                                      const std::string &currency, std::string &report) {
+    report += "Invoice reviews available for " + std::to_string(history.reviews) + " of " +
+        std::to_string(cycles) + " verified cycles\n";
+    report += "Supply invoice totals cover " + std::to_string(history.comparableCycles) + " of " +
+        std::to_string(cycles) + " verified cycles\n";
+    if (!history.comparableCycles) return nullptr;
+    std::string calculated, stated, change, above, below;
+    ExactDecimal difference;
+    const auto &totals = history.totals;
+    const auto places = history.places;
+    if (!totals.calculated.formatRatio(1, places, &calculated) ||
+        !totals.stated.formatRatio(1, places, &stated) ||
+        !totals.calculated.subtract(totals.stated, &difference) ||
+        !difference.formatRatio(1, places, &change) ||
+        !history.aboveTotal.formatRatio(1, places, &above) ||
+        !history.belowTotal.formatRatio(1, places, &below))
+        return "cycle invoice totals exceed the display range";
+    report += "  Stated supply charges total " + stated + " " + currency + "\n";
+    report += "  Calculated at each invoice precision " + calculated + " " + currency + "\n";
+    report += "  Total difference (calculated minus invoice) " + change + " " + currency + "\n";
+    const auto matches = history.comparableCycles - history.aboveCycles - history.belowCycles;
+    report += "  Supply invoice matches: " + std::to_string(matches) + " of " +
+        std::to_string(history.comparableCycles) + " compared cycles\n";
+    const auto appendDiscrepancy = [&](const char *label, size_t count, const std::string &amount) {
+        report += label + std::to_string(count) + (count == 1 ? " cycle, " : " cycles, ") +
+            amount + " " + currency + " total\n";
+    };
+    appendDiscrepancy("  Calculated above invoice: ", history.aboveCycles, above);
+    appendDiscrepancy("  Calculated below invoice: ", history.belowCycles, below);
+    return nullptr;
+}
+
 constexpr size_t maxRecurringHistory = 120, maxRecurringNew = 24;
 
 const char *rollDeclaredCycles(const std::filesystem::path &seed, const std::filesystem::path &workspace,
                                ReviewOriginal previous, MeterReview prior, std::string previousDigest,
                                int64_t requestedCutoff, int64_t &now, const std::function<bool()> &refreshClock,
                                const std::function<bool()> &stopped, RecurringCycleWatch *watch,
-                               bool history, std::vector<CompletedSupplyCycle> periods,
+                               RecurringMode mode, bool withInvoices, bool watchInvoices,
+                               std::vector<CompletedSupplyCycle> periods, InvoiceReviewDetails invoiceDetails,
                                RecurringCycleProgress &progress, std::string &report) {
     constexpr auto lateReadingError = "interval ends after the review cutoff";
+    const bool history = mode == RecurringMode::History;
+    const bool reconciling = mode == RecurringMode::ReconcileInvoices;
+    const bool compareInvoices = reconciling || watchInvoices;
+    const bool inspectInvoices = compareInvoices || withInvoices;
     using FileType = std::filesystem::file_type;
     const auto &opening = prior.declaration.opening;
     if (!prior.declaration.resetSchedule || prior.prepaid || prior.supplier || !prior.ending ||
@@ -1709,11 +1751,13 @@ const char *rollDeclaredCycles(const std::filesystem::path &seed, const std::fil
     const auto namedClosing = recurringCycleClosingFromName(std::string(name.begin(), name.end()));
     if (namedClosing && namedClosing != seedClosing) return "seed filename differs from its verified closing time";
     const auto intakeCutoff = requestedCutoff ? requestedCutoff : now;
-    const auto cutoffAt = [&] { return watch || history ? now : intakeCutoff; };
+    const auto cutoffAt = [&] { return watch || history || reconciling ? now : intakeCutoff; };
 
     std::map<int64_t, std::pair<std::filesystem::path, std::string>> verified{
         {seedClosing, {seed, previousDigest}},
     };
+    std::map<int64_t, std::string> observedComparisons = watchInvoices ? watch->comparedDigests :
+                                                                      std::map<int64_t, std::string>{};
     const auto verifyChain = [&](int64_t pending = 0, std::string_view ownOutput = {}) -> const char * {
         std::string original;
         for (const auto &record : verified) {
@@ -1721,6 +1765,13 @@ const char *rollDeclaredCycles(const std::filesystem::path &seed, const std::fil
             if (stopped()) return "review cancelled";
             if (!readLocalReviewInput(path, maxArchiveBytes, original) || sha256Hex(original) != digest)
                 return "a verified recurring archive changed or disappeared during review";
+        }
+        for (const auto &[closing, digest] : observedComparisons) {
+            if (stopped()) return "review cancelled";
+            const auto state = readCycleSlot(cycleComparisonName(closing), maxArchiveBytes, original);
+            if (digest.empty() ? state != LocalFileRead::Missing :
+                                 state != LocalFileRead::Ok || sha256Hex(original) != digest)
+                return "a verified invoice comparison changed or appeared during review";
         }
         std::error_code inspectionError;
         for (std::filesystem::directory_iterator entry(workspace, inspectionError), end;
@@ -1731,12 +1782,23 @@ const char *rollDeclaredCycles(const std::filesystem::path &seed, const std::fil
             std::string_view basename(spelling);
             const bool temporary = basename.size() > 4 && recurringNameMatches(".tmp", basename.substr(basename.size() - 4));
             if (temporary) basename.remove_suffix(4);
+            if (inspectInvoices) {
+                const auto comparedClosing = recurringComparisonClosingFromName(basename);
+                if (comparedClosing && verified.count(comparedClosing)) {
+                    if (temporary && spelling != ownOutput) return "late invoice review has uncertain temporary output";
+                    if (basename != cycleComparisonName(comparedClosing))
+                        return "use the lowercase recurring comparison name";
+                    continue;
+                }
+                if (watchInvoices && pending && comparedClosing == pending && !verified.count(pending))
+                    return "invoice comparison has no verified cycle";
+            }
             const auto closing = recurringCycleClosingFromName(basename);
             if (pending && closing == pending && temporary) {
                 if (spelling != ownOutput) return "recurring review successor has uncertain temporary output";
                 continue;
             }
-            if (!ownOutput.empty() && !temporary && closing >= pending)
+            if (pending && !ownOutput.empty() && !temporary && closing >= pending)
                 return "a conflicting successor appeared before archive publication";
             const auto found = verified.find(closing);
             if (found == verified.end()) continue;
@@ -1761,9 +1823,17 @@ const char *rollDeclaredCycles(const std::filesystem::path &seed, const std::fil
         const auto cutoff = cutoffAt();
         if (previous.cutoff > cutoff) return "new review cutoff precedes the saved cutoff";
         const auto link = bindPreviousDeclaredCycle(previous, prior, previousDigest);
+        if (withInvoices) {
+            progress.closing = link.closedAt;
+            auto &digest = observedComparisons[link.closedAt];
+            if (const auto *problem = readLateCycleInvoice(previous, link.closedAt, now, lateReadingError, stopped,
+                                                            &invoiceDetails, nullptr, &digest)) return problem;
+            progress.closing = 0;
+        }
         if (history)
             if (const auto *problem = appendCycleHistory(previous, prior, periods, historyTotal,
-                                                         nullptr, archivedInvoices, historyRows)) return problem;
+                                                         withInvoices ? &invoiceDetails : nullptr,
+                                                         archivedInvoices, historyRows)) return problem;
         if (existing + progress.saved >= maxRecurringHistory) {
             progress.historyLimit = true;
             waiting = "archive replay limit reached; use the latest verified archive as the next seed";
@@ -1807,7 +1877,7 @@ const char *rollDeclaredCycles(const std::filesystem::path &seed, const std::fil
         ReviewOriginal next;
         MeterReview nextReview;
         if (state == LocalFileRead::Missing) {
-            if (history) {
+            if (history || reconciling) {
                 waiting = "End of verified archive chain";
                 break;
             }
@@ -1846,8 +1916,10 @@ const char *rollDeclaredCycles(const std::filesystem::path &seed, const std::fil
             if (next.cutoff > cutoffAt())
                 return "successor archive is newer than the requested cutoff";
             periods.clear();
+            invoiceDetails = {};
             if (const auto *problem = replaySavedReview(next, now, lateReadingError, stopped, nextReview,
-                                                         nullptr, history ? &periods : nullptr))
+                                                         nullptr, history ? &periods : nullptr,
+                                                         withInvoices ? &invoiceDetails : nullptr))
                 return problem;
             ++existing;
         } else {
@@ -1907,12 +1979,98 @@ const char *rollDeclaredCycles(const std::filesystem::path &seed, const std::fil
     if (!sawWatchedHead) return "could not recheck the latest verified recurring archive while watching";
     if (const auto *problem = verifyChain(progress.closing)) return problem;
     if (!refreshClock()) return "local clock changed during the billing review";
+    const auto nextClosing = progress.closing;
+    size_t retainedInvoices = 0, missingInvoices = 0;
+    if (compareInvoices) {
+        std::map<int64_t, std::string> observedStagedInvoices;
+        const auto stagedInvoicesUnchanged = [&] {
+            std::string current;
+            for (const auto &[closing, digest] : observedStagedInvoices) {
+                if (stopped()) return false;
+                const auto state = readCycleSlot("cycle-" + std::to_string(closing) + ".invoice.json",
+                                                 maxInvoiceBytes, current);
+                if (digest.empty() ? state != LocalFileRead::Missing :
+                                     state != LocalFileRead::Ok || sha256Hex(current) != digest) return false;
+            }
+            return true;
+        };
+        for (const auto &[closing, file] : verified) {
+            progress.closing = closing;
+            if (stopped()) return "review cancelled";
+            if (!refreshClock()) return "local clock changed during invoice reconciliation";
+            const auto &[path, digest] = file;
+            ReviewOriginal original;
+            std::string bytes;
+            if (!readLocalReviewInput(path, maxArchiveBytes, bytes) || sha256Hex(bytes) != digest ||
+                !decodeReviewOriginal(bytes, original))
+                return "a verified recurring archive changed or disappeared during review";
+            bool retained = false;
+            std::string output, comparisonDigest, stagedDigest;
+            if (const auto *problem = prepareStagedCycleInvoice(original, closing, now, lateReadingError, stopped,
+                                                               retained, output, &comparisonDigest, &stagedDigest))
+                return problem;
+            observedStagedInvoices.emplace(closing, std::move(stagedDigest));
+            if (const auto prior = observedComparisons.find(closing); prior != observedComparisons.end() &&
+                prior->second != comparisonDigest) return watchedComparisonChanged;
+            observedComparisons[closing] = std::move(comparisonDigest);
+            if (output.empty()) {
+                if (retained) ++retainedInvoices;
+                else ++missingInvoices;
+                continue;
+            }
+            if (std::filesystem::current_path() != workspace)
+                return "recurring review workspace moved before invoice publication";
+            const auto target = cycleComparisonName(closing);
+            const char *publicationProblem = nullptr;
+            const auto beforePublish = [&] {
+                try {
+                    if (std::filesystem::current_path() != workspace)
+                        publicationProblem = "recurring review workspace moved before invoice publication";
+                    else if (const auto *problem = verifyChain(nextClosing, target + ".tmp"))
+                        publicationProblem = problem;
+                    else if (!stagedInvoicesUnchanged())
+                        publicationProblem = "staged invoice changed before comparison publication";
+                    else if (!refreshClock()) publicationProblem = "local clock changed before invoice publication";
+                    return !publicationProblem && !stopped();
+                } catch (...) {
+                    publicationProblem = "could not recheck the invoice comparison before publication";
+                    return false;
+                }
+            };
+            const auto saved = local_review_archive::saveWhileActive(target, ".cmr", output, maxArchiveBytes,
+                                                                    stopped, beforePublish);
+            if (saved == local_review_archive::ReviewSave::Stopped)
+                return publicationProblem ? publicationProblem : "review cancelled";
+            if (saved == local_review_archive::ReviewSave::Uncertain)
+                return "invoice comparison publication or cleanup is uncertain";
+            if (saved != local_review_archive::ReviewSave::Written)
+                return "could not create an invoice comparison; existing archives were preserved";
+            observedComparisons[closing] = sha256Hex(output);
+            ++progress.invoicesSaved;
+        }
+        progress.closing = nextClosing;
+        if (const auto *problem = verifyChain(nextClosing)) return problem;
+        if (!stagedInvoicesUnchanged()) return "staged invoice changed during reconciliation";
+        if (!refreshClock()) return "local clock changed during invoice reconciliation";
+    }
+    const auto invoiceSummary = [&] {
+        return "Declared supply invoice reconciliation: " + std::to_string(progress.invoicesSaved) + " saved, " +
+            std::to_string(retainedInvoices) + " already compared, " +
+            std::to_string(missingInvoices) + " without a staged invoice\n";
+    };
+    if (reconciling) {
+        report = invoiceSummary() + std::string(waiting) + "\n";
+        return nullptr;
+    }
     if (history) {
         std::string total;
         if (!historyTotal.format(6, &total)) return "cycle history amount exceeds the display range";
         report = "Declared supply estimates from the selected seed (" + std::to_string(existing + 1) +
             (existing ? " verified cycles)\n" : " verified cycle)\n") + historyRows +
             "Estimated total " + total + " " + prior.declaration.plan.currency + "\n";
+        if (withInvoices)
+            if (const auto *problem = appendCycleInvoiceSummary(archivedInvoices, existing + 1,
+                                                                prior.declaration.plan.currency, report)) return problem;
     } else {
         report = "Recurring declared supply review: " + std::to_string(existing) + " verified, " +
             std::to_string(progress.saved) + " saved\nLast verified closing " +
@@ -1920,6 +2078,12 @@ const char *rollDeclaredCycles(const std::filesystem::path &seed, const std::fil
     }
     report += std::string(waiting) + "\n";
     if (!history && progress.closing) report += "Next closing " + std::to_string(progress.closing) + " UTC ms\n";
+    if (watchInvoices) {
+        report += invoiceSummary();
+        watch->comparedDigests.clear();
+        for (auto &[closing, digest] : observedComparisons)
+            if (!digest.empty()) watch->comparedDigests.try_emplace(closing, std::move(digest));
+    }
     if (watch && !latestName.empty()) {
         watch->latestName = std::move(latestName);
         watch->latestDigest = std::move(previousDigest);
@@ -2020,8 +2184,7 @@ const char *rollMeterCycles(const std::filesystem::path &seed, const std::filesy
 
     const bool declared = priorReview.declaration.plan.demandReset.has_value();
     if (declared) {
-        if (confirmImport || source || withInvoices || watchInvoices ||
-            (mode != RecurringMode::None && mode != RecurringMode::History))
+        if (confirmImport || source || mode == RecurringMode::NextReadings || mode == RecurringMode::ScheduledReadings)
             return "this recurring review option requires an Octopus cycle";
         std::error_code error;
         const auto parent = std::filesystem::absolute(seed, error).parent_path();
@@ -2042,7 +2205,8 @@ const char *rollMeterCycles(const std::filesystem::path &seed, const std::filesy
     };
     if (declared)
         return rollDeclaredCycles(seed, workspace, std::move(previous), std::move(priorReview), std::move(previousDigest),
-                                  requestedCutoff, now, refreshClock, stopped, watch, history, std::move(periods),
+                                  requestedCutoff, now, refreshClock, stopped, watch, mode, withInvoices, watchInvoices,
+                                  std::move(periods), std::move(invoiceDetails),
                                   progress, report);
     size_t existing = 0, captures = 0;
     size_t retainedInvoices = 0, missingInvoices = 0;
@@ -2330,38 +2494,9 @@ const char *rollMeterCycles(const std::filesystem::path &seed, const std::filesy
         report = "Octopus supply estimates from the selected seed (" + std::to_string(existing + 1) +
             (existing ? " verified cycles)\n" : " verified cycle)\n") + historyRows +
             "Estimated total " + total + " " + priorReview.declaration.plan.currency + "\n";
-        if (withInvoices) {
-            report += "Invoice reviews available for " + std::to_string(invoiceHistory.reviews) + " of " +
-                std::to_string(existing + 1) + " verified cycles\n";
-            report += "Supply invoice totals cover " + std::to_string(invoiceHistory.comparableCycles) + " of " +
-                std::to_string(existing + 1) + " verified cycles\n";
-            if (invoiceHistory.comparableCycles) {
-                std::string calculated, stated, change, above, below;
-                ExactDecimal difference;
-                const auto &totals = invoiceHistory.totals;
-                const auto places = invoiceHistory.places;
-                if (!totals.calculated.formatRatio(1, places, &calculated) ||
-                    !totals.stated.formatRatio(1, places, &stated) ||
-                    !totals.calculated.subtract(totals.stated, &difference) ||
-                    !difference.formatRatio(1, places, &change) ||
-                    !invoiceHistory.aboveTotal.formatRatio(1, places, &above) ||
-                    !invoiceHistory.belowTotal.formatRatio(1, places, &below))
-                    return "cycle invoice totals exceed the display range";
-                const auto &currency = priorReview.declaration.plan.currency;
-                report += "  Stated supply charges total " + stated + " " + currency + "\n";
-                report += "  Calculated at each invoice precision " + calculated + " " + currency + "\n";
-                report += "  Total difference (calculated minus invoice) " + change + " " + currency + "\n";
-                const auto matches = invoiceHistory.comparableCycles - invoiceHistory.aboveCycles - invoiceHistory.belowCycles;
-                report += "  Supply invoice matches: " + std::to_string(matches) + " of " +
-                    std::to_string(invoiceHistory.comparableCycles) + " compared cycles\n";
-                const auto appendDiscrepancy = [&](const char *label, size_t cycles, const std::string &amount) {
-                    report += label + std::to_string(cycles) + (cycles == 1 ? " cycle, " : " cycles, ") +
-                        amount + " " + currency + " total\n";
-                };
-                appendDiscrepancy("  Calculated above invoice: ", invoiceHistory.aboveCycles, above);
-                appendDiscrepancy("  Calculated below invoice: ", invoiceHistory.belowCycles, below);
-            }
-        }
+        if (withInvoices)
+            if (const auto *problem = appendCycleInvoiceSummary(invoiceHistory, existing + 1,
+                                                                priorReview.declaration.plan.currency, report)) return problem;
         report += std::string(waiting) + "\n";
         return nullptr;
     }

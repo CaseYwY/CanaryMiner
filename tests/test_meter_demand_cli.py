@@ -385,7 +385,7 @@ def main(cli, bundle=None, clock_fixture=None):
             # A history read, including an empty successor chain, never takes a write lease.
             assert "1 verified cycle)" in run(*history_args, cwd=workspace)
             assert sorted(item.name for item in workspace.iterdir()) == ["seed.cmr"]
-            run(*history_args, "--with-invoices", cwd=workspace, error="requires an Octopus cycle")
+            assert "Invoice reviews available for 0 of 1" in run(*history_args, "--with-invoices", cwd=workspace)
             run(*roll_args, "--confirm-electricity-import", cwd=workspace, error="requires an Octopus cycle")
             run("--roll-forward", seed, error="in the seed archive's workspace")
             assert not (root / "meter-billing.lock").exists()
@@ -418,6 +418,91 @@ def main(cli, bundle=None, clock_fixture=None):
             assert f"[{feb15}, {mar15}) UTC ms: 44.000000 USD (archived invoice comparison)" in history
             assert "Estimated total 100.000000 USD" in history
             assert "2 verified, 0 saved" in run(*roll_args, cwd=workspace)
+
+            invoice_history_args = (*history_args, "--with-invoices")
+            reconcile = ("--reconcile-invoices", seed.name)
+            seed_invoice_doc = dict(schema_version=1, scope=SCOPE, currency="USD", decimal_places=2,
+                                    rounding="half_even", cycles=[dict(begin_utc_ms=jan15, end_utc_ms=feb15,
+                                                                        supply_charge="35")])
+            third_invoice_doc = dict(seed_invoice_doc, cycles=[dict(begin_utc_ms=mar15, end_utc_ms=apr15,
+                                                                      supply_charge="21")])
+            seed_invoice_staged = workspace / f"cycle-{feb15}.invoice.json"
+            third_invoice_staged = workspace / (third_stem + ".invoice.json")
+            seed_comparison = workspace / f"cycle-{feb15}.compared.cmr"
+            third_comparison = workspace / (third_stem + ".compared.cmr")
+            staged_future = workspace / f"cycle-{may15}.invoice.json"
+            write(seed_invoice_staged, seed_invoice_doc)
+            write(third_invoice_staged, {})
+            write(staged_future, third_invoice_doc)
+            read_only = run(*invoice_history_args, cwd=workspace)
+            assert "Invoice reviews available for 1 of 3" in read_only
+            assert not seed_comparison.exists()
+            third_bytes = third_archive.read_bytes()
+            run(*reconcile, cwd=workspace, error="invoice")
+            assert seed_comparison.is_file() and not third_comparison.exists()
+            write(third_invoice_staged, third_invoice_doc)
+            assert "1 saved, 2 already compared, 0 without a staged invoice" in run(*reconcile, cwd=workspace)
+            assert "0 saved, 3 already compared" in run(*reconcile, cwd=workspace)
+            assert seed.read_bytes() == seed_bytes and second_archive.read_bytes() == second_bytes
+            assert third_archive.read_bytes() == third_bytes
+            assert not (workspace / (second_stem + ".compared.cmr")).exists()
+            assert staged_future.exists() and not (workspace / f"cycle-{may15}.compared.cmr").exists()
+            staged_future.unlink()
+            assert "Previous declared supply cycle closed" in run(
+                "--open-review", third_comparison, "--previous-cycle", second_archive, cwd=workspace)
+            with_invoices = run(*invoice_history_args, cwd=workspace)
+            assert "Invoice reviews available for 3 of 3" in with_invoices
+            assert "Supply invoice totals cover 3 of 3" in with_invoices
+            assert "Stated supply charges total 100.00 USD" in with_invoices
+            assert "Total difference (calculated minus invoice) 0.00 USD" in with_invoices
+            assert "Calculated above invoice: 1 cycle, 1.00 USD total" in with_invoices
+            assert "Calculated below invoice: 1 cycle, 1.00 USD total" in with_invoices
+            assert "(late invoice comparison)" in with_invoices
+            write(third_invoice_staged, seed_invoice_doc)
+            run(*reconcile, cwd=workspace, error="staged invoice differs")
+            write(third_invoice_staged, third_invoice_doc)
+
+            # The altered comparison has valid quantities and checksum, but a different predecessor cutoff.
+            comparison_bytes = third_comparison.read_bytes()
+            record = f"{apr15}\n{mar15}\n{hashlib.sha256(second_bytes).hexdigest()}\n".encode("ascii")
+            changed_record = f"{apr15 - 1}\n{mar15}\n{hashlib.sha256(second_bytes).hexdigest()}\n".encode("ascii")
+            assert comparison_bytes.count(record) == 1
+            body = comparison_bytes[:-65].replace(record, changed_record)
+            third_comparison.write_bytes(body + hashlib.sha256(body).hexdigest().encode("ascii") + b"\n")
+            run("--open-review", third_comparison, cwd=workspace)
+            run(*invoice_history_args, cwd=workspace, error="does not match the original cycle inputs")
+            run(*reconcile, cwd=workspace, error="does not match the original cycle inputs")
+            third_comparison.write_bytes(comparison_bytes)
+            tmp_comparison = third_comparison.with_suffix(".cmr.tmp")
+            tmp_comparison.write_bytes(comparison_bytes)
+            run(*invoice_history_args, cwd=workspace, error="invoice review has uncertain temporary output")
+            run(*reconcile, cwd=workspace, error="invoice review has uncertain temporary output")
+            assert tmp_comparison.read_bytes() == comparison_bytes
+            tmp_comparison.unlink()
+
+            if clock_fixture:
+                batching = root / "declared invoice batch"
+                batching.mkdir()
+                for archive, data in ((seed, seed_bytes), (second_archive, second_bytes), (third_archive, third_bytes),
+                                      (seed_comparison, seed_comparison.read_bytes())):
+                    (batching / archive.name).write_bytes(data)
+                first_input = batching / seed_invoice_staged.name
+                last_input = batching / third_invoice_staged.name
+                output = batching / third_comparison.name
+                temporary = output.with_suffix(".cmr.tmp")
+                replacement = json.dumps(third_invoice_doc).encode("ascii")
+                write(last_input, third_invoice_doc)
+                env = dict(os.environ, LD_PRELOAD=str(clock_fixture),
+                           CANARY_TEST_ARCHIVE_TEMP_ON_FSYNC=str(temporary),
+                           CANARY_TEST_REPLACE_STAGED_ON_FSYNC=str(first_input))
+                write(first_input, seed_invoice_doc)
+                for _ in range(2):
+                    first_input.with_suffix(".json.held").write_bytes(replacement)
+                    run(*reconcile, cwd=batching, env=env, error="staged invoice changed before comparison publication")
+                    assert first_input.read_bytes() == replacement
+                    assert not output.exists() and not temporary.exists()
+                    assert (batching / seed_comparison.name).read_bytes() == seed_comparison.read_bytes()
+                    first_input.unlink()
 
             concurrent_temp = second_archive.with_suffix(".cmr.tmp")
             concurrent_temp.write_bytes(second_bytes)
@@ -543,6 +628,14 @@ def main(cli, bundle=None, clock_fixture=None):
             run(*history_args, cwd=workspace, error="uncertain temporary output")
             run(*roll_args, cwd=workspace, error="uncertain temporary output")
 
+            def await_watch(watcher, log, fragment):
+                deadline = time.monotonic() + 12
+                while time.monotonic() < deadline and watcher.poll() is None:
+                    if fragment in log.read_text(encoding="ascii", errors="replace"):
+                        return
+                    time.sleep(0.05)
+                raise AssertionError(log.read_text(encoding="ascii", errors="replace"))
+
             watch_workspace = root / "declared watch"
             watch_workspace.mkdir()
             (watch_workspace / seed.name).write_bytes(seed_bytes)
@@ -552,26 +645,56 @@ def main(cli, bundle=None, clock_fixture=None):
                 watcher = subprocess.Popen([cli, "meter-bill", *roll_args, "--watch-every-seconds", "1"],
                                            cwd=watch_workspace, stdout=output, stderr=subprocess.STDOUT)
                 try:
-                    def await_watch(fragment):
-                        deadline = time.monotonic() + 12
-                        while time.monotonic() < deadline and watcher.poll() is None:
-                            if fragment in watch_log.read_text(encoding="ascii", errors="replace"):
-                                return
-                            time.sleep(0.05)
-                        assert False, watch_log.read_text(encoding="ascii", errors="replace")
-
-                    await_watch("waiting for complete meter readings")
+                    await_watch(watcher, watch_log, "waiting for complete meter readings")
                     run(*roll_args, cwd=watch_workspace, error="workspace is busy")
                     staged = watch_workspace / "ready.json"
                     write(staged, register_seed)
                     staged.rename(watch_workspace / second_inputs.name)
-                    await_watch("0 verified, 1 saved")
+                    await_watch(watcher, watch_log, "0 verified, 1 saved")
                     changed = watch_workspace / "changed.cmr"
                     changed.write_bytes(seed_bytes)
                     changed.replace(watched_archive)
                     assert watcher.wait(12) == 3
                     assert "latest verified recurring archive changed" in watch_log.read_text(encoding="ascii")
                     assert not (watch_workspace / third_archive.name).exists()
+                finally:
+                    if watcher.poll() is None:
+                        watcher.kill()
+                        watcher.wait(5)
+
+            invoice_workspace = root / "declared invoice watch"
+            invoice_workspace.mkdir()
+            (invoice_workspace / seed.name).write_bytes(seed_bytes)
+            invoice_log = invoice_workspace / "watch.log"
+            invoice_slot = invoice_workspace / seed_invoice_staged.name
+            comparison_slot = invoice_workspace / seed_comparison.name
+            if clock_fixture:
+                write(invoice_slot, seed_invoice_doc)
+                replacement = json.dumps(third_invoice_doc).encode("ascii")
+                invoice_slot.with_suffix(".json.held").write_bytes(replacement)
+                env = dict(os.environ, LD_PRELOAD=str(clock_fixture),
+                           CANARY_TEST_ARCHIVE_TEMP_ON_FSYNC=str(comparison_slot.with_suffix(".cmr.tmp")),
+                           CANARY_TEST_REPLACE_STAGED_ON_FSYNC=str(invoice_slot))
+                run(*reconcile, cwd=invoice_workspace, env=env, error="staged invoice changed before comparison publication")
+                assert not comparison_slot.exists() and not comparison_slot.with_suffix(".cmr.tmp").exists()
+                assert invoice_slot.read_bytes() == replacement
+                invoice_slot.unlink()
+            with invoice_log.open("wb") as output:
+                watcher = subprocess.Popen([cli, "meter-bill", *roll_args, "--watch-every-seconds", "1", "--watch-invoices"],
+                                           cwd=invoice_workspace, stdout=output, stderr=subprocess.STDOUT)
+                try:
+                    await_watch(watcher, invoice_log, "1 without a staged invoice")
+                    run(*reconcile, cwd=invoice_workspace, error="workspace is busy")
+                    staged = invoice_workspace / "ready.json"
+                    write(staged, seed_invoice_doc)
+                    staged.rename(invoice_slot)
+                    await_watch(watcher, invoice_log, "Declared supply invoice reconciliation: 1 saved")
+                    assert "Invoice reviews available for 1 of 1" in run(*invoice_history_args, cwd=invoice_workspace)
+                    comparison_slot.unlink()
+                    assert watcher.wait(12) == 3
+                    assert "previously verified invoice comparison changed or disappeared" in invoice_log.read_text(
+                        encoding="ascii")
+                    assert not comparison_slot.exists()
                 finally:
                     if watcher.poll() is None:
                         watcher.kill()
@@ -773,6 +896,31 @@ def main(cli, bundle=None, clock_fixture=None):
             for point in shifted_export["register_readings"]:
                 point["exported_kwh"] = "5"
             absent("opening registers differ", shifted_export, source="export-prior.cmr")
+
+            export_workspace = root / "declared export statements"
+            export_workspace.mkdir()
+            prior_export = export_workspace / "export-prior.cmr"
+            shutil.copyfile(root / prior_export.name, prior_export)
+            export_seed = prior_export.read_bytes()
+            write(export_workspace / (second_stem + ".readings.json"), next_export_register)
+            embedded_export = dict(third_invoice_doc, schema_version=3, cycles=[
+                dict(begin_utc_ms=feb15, end_utc_ms=mar15, supply_charge="44", export_payment="1"),
+            ])
+            write(export_workspace / (second_stem + ".invoice.json"), embedded_export)
+            run("--roll-forward", prior_export.name, "--as-of-utc-ms", mar15, cwd=export_workspace)
+            late_export = dict(embedded_export, cycles=[
+                dict(begin_utc_ms=jan15, end_utc_ms=feb15, supply_charge="36", export_payment="3"),
+            ])
+            write(export_workspace / f"cycle-{feb15}.invoice.json", late_export)
+            assert "1 saved, 1 already compared" in run("--reconcile-invoices", prior_export.name, cwd=export_workspace)
+            export_history = run("--cycle-history", prior_export.name, "--with-invoices", cwd=export_workspace)
+            assert "Invoice reviews available for 2 of 2" in export_history
+            assert "Supply invoice totals cover 2 of 2" in export_history
+            assert "Stated supply charges total 80.00 USD" in export_history
+            assert "Calculated at each invoice precision 80.00 USD" in export_history
+            assert "Supply invoice matches: 2 of 2" in export_history
+            assert export_history.count("export payment") >= 2 and prior_export.read_bytes() == export_seed
+
             exporting["plan"]["export_payment"] = dict(dynamic=[
                 dict(begin_utc_ms=jan15, end_utc_ms=feb15, published_utc_ms=jan15, rate_per_kwh="1"),
             ])
