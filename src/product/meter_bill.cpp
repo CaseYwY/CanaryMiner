@@ -32,7 +32,7 @@ constexpr size_t maxAnnualMeterIntervals = 18432;
 using MeterSeries = std::variant<std::vector<PowerInterval>, std::vector<MeterImportInterval>>;
 struct MeterReadings {
     MeterSeries series;
-    std::optional<ExactDecimal> registerStart, registerEnd, secondaryRegisterStart;
+    std::optional<ExactDecimal> registerStart, registerEnd, secondaryRegisterStart, secondaryRegisterEnd;
     std::vector<std::string> apparentSources;
     int64_t octopusObserved = 0;
     uint64_t version = 0;
@@ -171,7 +171,7 @@ const char *decodeIntervals(const JsonValue &intervals, const BillOpening &openi
 
 const char *decodeRegister(const JsonValue &rows, const BillOpening &opening, int64_t cutoff,
                            std::vector<MeterImportInterval> &readings, ExactDecimal &start, ExactDecimal &end,
-                           ExactDecimal *secondaryStart, bool apparent) {
+                           ExactDecimal *secondaryStart, ExactDecimal *secondaryEnd, bool apparent) {
     std::optional<int64_t> previousUtc;
     ExactDecimal previous, previousSecondary;
     const auto *secondaryField=apparent?"apparent_kvah":"exported_kwh";
@@ -215,6 +215,7 @@ const char *decodeRegister(const JsonValue &rows, const BillOpening &opening, in
         previousUtc = utc;
     }
     end = std::move(previous);
+    if (secondaryEnd) *secondaryEnd = std::move(previousSecondary);
     return nullptr;
 }
 
@@ -257,9 +258,12 @@ const char *decodeMeterReadings(const std::string &text, const TariffDeclaration
                                apparent, exported,
                                readings.series.emplace<std::vector<PowerInterval>>(), readings.apparentSources);
     auto &imports = readings.series.emplace<std::vector<MeterImportInterval>>();
-    if (isRegister)
+    if (isRegister) {
+        const bool paired = apparent || exported;
         return decodeRegister(*rows, opening, cutoff, imports, readings.registerStart.emplace(),
-                              readings.registerEnd.emplace(), apparent || exported ? &readings.secondaryRegisterStart.emplace() : nullptr, apparent);
+                              readings.registerEnd.emplace(), paired ? &readings.secondaryRegisterStart.emplace() : nullptr,
+                              paired ? &readings.secondaryRegisterEnd.emplace() : nullptr, apparent);
+    }
 
     int64_t end = 0;
     if (!instant(root.find("end_utc_ms"), end) || !instant(root.find("observed_utc_ms"), readings.octopusObserved) ||
@@ -528,7 +532,8 @@ const char *reviewReadings(const std::vector<Interval> &readings, const TariffDe
                            const MeterInvoice *invoice, std::string *exactInvoice,
                            std::string *meterOnlyExact = nullptr,
                            std::vector<CompletedSupplyCycle> *completedSupply = nullptr,
-                           InvoiceReviewDetails *invoiceDetails = nullptr) {
+                           InvoiceReviewDetails *invoiceDetails = nullptr,
+                           std::optional<BillOpening> *ending = nullptr) {
     constexpr bool isRegister = std::is_same_v<Interval, MeterImportInterval>;
     using Trace = std::conditional_t<isRegister, MeterImportTrace, PowerTrace>;
     auto opening = declaration.opening;
@@ -578,12 +583,12 @@ const char *reviewReadings(const std::vector<Interval> &readings, const TariffDe
             if (invoiceDetails) invoiceDetails->report.append(report, start);
         }
         if (next < readings.size()) {
-            opening = *accrual.ending;
+            opening = std::move(*accrual.ending);
             bool chargedDaySplit = false;
             if (advanceTariffOpening(declaration, opening, cutoff, chargedDaySplit) != ElectricityStatus::Ok)
                 return chargedDaySplit ? "a reset splits a tariff day with a daily fee" :
                                          "next cycle unavailable under the saved reset rule";
-        }
+        } else if (ending) *ending = std::move(accrual.ending);
     }
     if (invoice && cycle - 1 != invoice->cycles.size())
         return "invoice must list one charge for each reviewed cycle";
@@ -665,6 +670,7 @@ struct MeterReview {
     MeterReadings readings;
     std::optional<PrepaidReviewInput> prepaid;
     std::optional<OctopusRateImport> supplier;
+    std::optional<BillOpening> ending;
     std::string report, exact;
 };
 
@@ -792,7 +798,7 @@ const char *calculateMeterReview(const ReviewOriginal &original, bool includeInv
         auto *exactInvoice = includeInvoiceInExact ? &review.exact : nullptr;
         const auto *problem=reviewReadings(series, review.declaration, original.cutoff, stopped, review.report, review.exact,
                                            invoice && !independent ? &*invoice : nullptr, exactInvoice, meterOnlyExact,
-                                           completed, invoiceDetails);
+                                           completed, invoiceDetails, &review.ending);
         if (problem) return problem;
         if (independent) {
             const auto start = review.report.size();
@@ -988,7 +994,7 @@ const char *verifyPreviousCycleArchive(const std::filesystem::path &path, const 
     return nullptr;
 }
 
-struct PreparedOctopusCycle {
+struct PreparedMeterCycle {
     TariffCycleBounds bounds;
     std::string bytes;
     bool publicCapture = false;
@@ -1001,9 +1007,7 @@ JsonValue &nextTariffField(JsonValue &object, std::string_view name) {
     throw std::logic_error("validated tariff field missing");
 }
 
-const char *nextOctopusCycleBounds(const ReviewOriginal &original, int64_t closing, JsonValue &root,
-                                   TariffCycleBounds &bounds) {
-    if (!parseJsonStrict(original.tariff, &root, nullptr)) return "saved tariff declaration unavailable or invalid";
+const char *nextDeclaredCycleBounds(const JsonValue &root, int64_t closing, TariffCycleBounds &bounds) {
     JsonValue through;
     through.type = JsonValue::Type::Number;
     through.text = std::to_string(closing);
@@ -1014,8 +1018,151 @@ const char *nextOctopusCycleBounds(const ReviewOriginal &original, int64_t closi
     return nullptr;
 }
 
+const char *nextOctopusCycleBounds(const ReviewOriginal &original, int64_t closing, JsonValue &root,
+                                   TariffCycleBounds &bounds) {
+    if (!parseJsonStrict(original.tariff, &root, nullptr)) return "saved tariff declaration unavailable or invalid";
+    return nextDeclaredCycleBounds(root, closing, bounds);
+}
+
+bool writeOpeningAmount(JsonValue &field, const ElectricityAmount &amount) {
+    ExactDecimal decimal;
+    if (!amount.numerator.divideExact(wattMsPerKwh, &decimal) || decimal.scale() > 18 || decimal.digits() > 38)
+        return false;
+    field.text = decimal.text();
+    return true;
+}
+
+bool writeDemandOpening(JsonValue &row, const char *peakField, const ElectricityAmount &peak,
+                        const char *historyField, const std::vector<ElectricityAmount> &history,
+                        const DemandChargeRule &rule, const DemandResetSchedule &reset, int64_t boundary) {
+    if (!writeOpeningAmount(nextTariffField(row, peakField), peak)) return false;
+    if (history.empty()) return true;
+    auto &items = nextTariffField(row, historyField).items;
+    if (items.size() != history.size()) return false;
+    const auto *historyPeak = rule.apparent() ? "peak_kva" : "peak_kw";
+    for (size_t i = history.size(); i > 0; --i) {
+        auto &item = items[i - 1];
+        nextTariffField(item, "cycle_end_utc_ms").text = std::to_string(boundary);
+        if (!writeOpeningAmount(nextTariffField(item, historyPeak), history[i - 1])) return false;
+        const auto month = civilMonthCycleAt(reset.clock, reset.day, boundary - 1);
+        if (month.status != CivilStatus::Ok || month.endUtcMs != boundary) return false;
+        boundary = month.beginUtcMs;
+    }
+    return true;
+}
+
+bool coversRateWindow(const std::vector<DynamicRate> &rates, int64_t cursor, int64_t end) {
+    for (const auto &rate : rates) {
+        if (rate.endUtcMs <= cursor) continue;
+        if (rate.beginUtcMs > cursor) return false;
+        cursor = rate.endUtcMs;
+        if (cursor >= end) return true;
+    }
+    return cursor >= end;
+}
+
+const char *prepareNextDemandCycle(const ReviewOriginal &original, const MeterReview &earlier,
+                                 const std::string &archiveSha256, bool registerOnly,
+                                 const std::function<bool()> &stopped, PreparedMeterCycle &draft) {
+    const auto &declaration = earlier.declaration;
+    if (!earlier.ending || earlier.ending->throughUtcMs != earlier.ending->cycleEndUtcMs)
+        return "previous review must end at a complete supply cycle";
+    JsonValue root;
+    if (!parseJsonStrict(original.tariff, &root, nullptr))
+        return "saved tariff declaration unavailable or invalid";
+    if (registerOnly) {
+        if (const auto *problem = nextDeclaredCycleBounds(root, earlier.ending->throughUtcMs, draft.bounds))
+            return problem;
+        const auto &readings = earlier.readings;
+        if (!readings.registerEnd) return "the saved review has no absolute closing meter register";
+        draft.bytes = "{\"schema_version\":" + std::to_string(readings.version) +
+            ",\"scope\":" + jsonQuote(earlier.ending->evidence.scope) + ",\"register_readings\":[{\"utc_ms\":" +
+            std::to_string(draft.bounds.beginUtcMs) +
+            ",\"imported_kwh\":" + jsonQuote(readings.registerEnd->text());
+        if (readings.secondaryRegisterEnd)
+            draft.bytes += std::string(readings.version == 5 ? ",\"apparent_kvah\":" : ",\"exported_kwh\":") +
+                jsonQuote(readings.secondaryRegisterEnd->text());
+        draft.bytes += "}]}\n";
+        return nullptr;
+    }
+    if (earlier.prepaid || earlier.supplier)
+        return "next tariff preparation requires declared rates without a separate prepaid or supplier-rate ledger";
+
+    auto next = *earlier.ending;
+    bool chargedDaySplit = false;
+    // The next tariff retains rates confirmed after the historical pricing cutoff.
+    const auto knownThrough = (std::max)(original.cutoff, static_cast<int64_t>(declaration.confirmedUtc * 1000));
+    if (advanceTariffOpening(declaration, next, knownThrough, chargedDaySplit) != ElectricityStatus::Ok)
+        return chargedDaySplit ? "a reset splits a tariff day with a daily fee" :
+                                 "next supply cycle unavailable under the saved reset rule";
+    draft.bounds = {next.cycleBeginUtcMs, next.cycleEndUtcMs};
+    const auto begin = std::to_string(next.cycleBeginUtcMs);
+    auto &opening = nextTariffField(root, "opening");
+    nextTariffField(opening, "key").text = "meter-next-" + archiveSha256;
+    nextTariffField(opening, "cycle_begin_utc_ms").text = begin;
+    nextTariffField(opening, "cycle_end_utc_ms").text = std::to_string(next.cycleEndUtcMs);
+    nextTariffField(opening, "through_utc_ms").text = begin;
+    nextTariffField(opening, "imported_kwh").text = "0";
+    nextTariffField(opening, "accrued_subtotal").text = "0";
+    const auto &reset = *declaration.plan.demandReset;
+    const auto month = civilMonthCycleAt(reset.clock, reset.day, next.throughUtcMs);
+    if (month.status != CivilStatus::Ok) return "open demand month unavailable in the saved clock";
+    // Only a newly completed history row can require later confirmation of the derived opening.
+    if (declaration.plan.hasDemandHistory() && month.beginUtcMs > static_cast<int64_t>(declaration.confirmedUtc * 1000))
+        nextTariffField(root, "confirmed_utc").text = std::to_string(month.beginUtcMs / 1000);
+    auto &billing = nextTariffField(opening, "demand_billing");
+    constexpr auto exactError = "carried balance or demand cannot be represented exactly in a tariff declaration";
+    if (!writeOpeningAmount(nextTariffField(billing, "imported_kwh"), next.monthlyDemand->importedKwh)) return exactError;
+    nextTariffField(billing, "posted_subtotal").text = "0";
+    if (const auto &rule = declaration.plan.demandCharge) {
+        const auto *peak = rule->apparent() ? "peak_demand_kva" : "peak_demand_kw";
+        if (!writeDemandOpening(opening, peak, *next.peakDemand, "demand_history", next.demandHistory,
+                                *rule, reset, month.beginUtcMs)) return exactError;
+    } else {
+        auto &rows = nextTariffField(opening, "demand_peaks").items;
+        for (size_t i = 0; i < next.demandOpenings.size(); ++i) {
+            const auto &state = next.demandOpenings[i];
+            const auto found = std::find_if(rows.begin(), rows.end(), [&](const auto &row) {
+                return row.find("key")->text == state.key;
+            });
+            if (found == rows.end() || !writeDemandOpening(*found, "peak", state.peak, "history", state.history,
+                    declaration.plan.demandCharges[i].rule, reset, month.beginUtcMs)) return exactError;
+        }
+    }
+    if (next.exports) {
+        nextTariffField(opening, "exported_kwh").text = "0";
+        nextTariffField(opening, "accrued_export_payment").text = "0";
+    }
+    if (next.tax)
+        for (auto &field : nextTariffField(opening, "tax_bases").members) field.second.text = "0";
+    if (next.taxSegments) nextTariffField(opening, "tax_segments").items.clear();
+    if (next.restrictedCredit) {
+        auto &credit = nextTariffField(root, "restricted_credit");
+        nextTariffField(credit, "accrued_import_subtotal").text = "0";
+        auto &lots = nextTariffField(credit, "lots").items;
+        lots.resize(next.restrictedCredit->lots.size());
+        for (size_t i = 0; i < lots.size(); ++i) {
+            const auto &lot = next.restrictedCredit->lots[i];
+            nextTariffField(lots[i], "expires_utc_ms").text = std::to_string(lot.expiresUtcMs);
+            if (!writeOpeningAmount(nextTariffField(lots[i], "amount"), lot.remaining)) return exactError;
+        }
+    }
+    TariffDeclaration validated;
+    if (!decodeTariffDeclaration(root, &validated))
+        return "saved tariff and carried opening do not cover the next supply cycle";
+    const auto prices = validateTariffImportWindow(validated.plan, next.cycleBeginUtcMs, next.cycleEndUtcMs,
+                                                   knownThrough, stopped);
+    if (prices != ElectricityStatus::Ok) return electricityStatusName(prices);
+    if (const auto &rule = validated.plan.exportPayment) {
+        if (!rule->dynamic.empty() && !coversRateWindow(rule->dynamic, next.cycleBeginUtcMs, next.cycleEndUtcMs))
+            return "saved scheduled export rates do not cover the next supply cycle";
+    }
+    draft.bytes = tariffJson(root) + '\n';
+    return nullptr;
+}
+
 const char *prepareNextOctopusCycle(const ReviewOriginal &original, const MeterReview &earlier,
-                                    const PreviousMeterCycle &link, bool registerOnly, PreparedOctopusCycle &draft) {
+                                    const PreviousMeterCycle &link, bool registerOnly, PreparedMeterCycle &draft) {
     JsonValue root;
     if (const auto *problem = nextOctopusCycleBounds(original, link.closedAt, root, draft.bounds))
         return problem;
@@ -1486,7 +1633,7 @@ const char *appendCycleHistory(const ReviewOriginal &original, const MeterReview
     return nullptr;
 }
 
-const char *describeOctopusReadingsPlan(const MeterReview &prior, const PreparedOctopusCycle &draft,
+const char *describeOctopusReadingsPlan(const MeterReview &prior, const PreparedMeterCycle &draft,
                                       const std::string &previousDigest, const std::string &seedDigest,
                                       RecurringMode mode, bool available,
                                       std::string &report) {
@@ -1677,7 +1824,7 @@ const char *rollOctopusCycles(const std::filesystem::path &seed, const std::file
             break;
         }
 
-        PreparedOctopusCycle draft;
+        PreparedMeterCycle draft;
         if (closedOnly) {
             JsonValue tariff;
             if (const auto *problem = nextOctopusCycleBounds(previous, link->closedAt, tariff, draft.bounds)) {
@@ -1971,7 +2118,8 @@ int commandMeterBill(const MeterBillOptions &options, int argc, const char *cons
                   "With demand, finer readings are grouped. Add a reading wherever either grid splits nonzero import.\n"
                   "Demand requires complete aligned windows. Add a register reading wherever a demand boundary splits nonzero import.\n"
                   "Use --octopus-rates to apply captured public Agile or Go prices to a compatible tariff declaration.\n"
-                  "Use --prepare-next-cycle to write a tariff declaration or a starting register from a verified Octopus review.\n"
+                  "Use --prepare-next-cycle to write the next tariff or starting register from a verified recurring review.\n"
+                  "Supports Octopus reviews and declared tariffs with a separate monthly demand reset.\n"
                   "Use --next-cycle-review for a complete adjacent Octopus billing cycle with a new rate capture.\n"
                   "Omit --tariff to derive it from the archive. Live capture requires --allow-public-rates.\n"
                   "Roll forward uses cycle-END.readings.json, cycle-END.rates.json and optional cycle-END.invoice.json.\n"
@@ -2166,12 +2314,19 @@ int commandMeterBill(const MeterBillOptions &options, int argc, const char *cons
                 MeterReview earlier;
                 if (const auto *problem = replaySavedReview(original, now, lateReadingError, stopped, earlier))
                     return fail(problem);
-                const auto link = bindPreviousCycle(original, earlier, sha256Hex(bytes));
-                if (!link) return fail("previous review must be a complete recurring Octopus cycle and matching rate window");
                 const bool registerOnly = options.saveRegisterArg != 0;
-                PreparedOctopusCycle draft;
-                if (const auto *problem = prepareNextOctopusCycle(original, earlier, *link, registerOnly, draft))
-                    return fail(problem);
+                const bool independentDemand = earlier.declaration.plan.demandReset.has_value();
+                const auto archiveSha256 = sha256Hex(bytes);
+                PreparedMeterCycle draft;
+                if (independentDemand) {
+                    if (const auto *problem = prepareNextDemandCycle(original, earlier, archiveSha256, registerOnly, stopped, draft))
+                        return fail(problem);
+                } else {
+                    const auto link = bindPreviousCycle(original, earlier, archiveSha256);
+                    if (!link) return fail("previous review must be a complete recurring Octopus cycle and matching rate window");
+                    if (const auto *problem = prepareNextOctopusCycle(original, earlier, *link, registerOnly, draft))
+                        return fail(problem);
+                }
                 const auto saved = local_review_archive::save(options.outputName, ".json", draft.bytes,
                                                               tariffDeclarationMaxBytes, stop);
                 if (saved == local_review_archive::ReviewSave::Stopped) return stopResult();
@@ -2180,9 +2335,12 @@ int commandMeterBill(const MeterBillOptions &options, int argc, const char *cons
                 if (saved != local_review_archive::ReviewSave::Written)
                     return refuse("could not create the next-cycle file; any existing file was preserved");
 
-                std::string report = "Prepared next Octopus cycle [" + std::to_string(draft.bounds.beginUtcMs) +
+                std::string report = independentDemand ? "Prepared next supply cycle [" : "Prepared next Octopus cycle [";
+                report += std::to_string(draft.bounds.beginUtcMs) +
                     ", " + std::to_string(draft.bounds.endUtcMs) + ") UTC ms\n";
                 if (registerOnly) report += "Saved the opening register. Append the next cycle's cumulative readings.\n";
+                else if (independentDemand)
+                    report += "Saved a tariff declaration with the verified demand opening and previously declared rates.\n";
                 else {
                     report += "Saved a tariff declaration. Payment method " + earlier.supplier->paymentMethod + "\n";
                     if (!draft.publicCapture) report += "The window exceeds the installed public rate capture bounds.\n";
@@ -2207,7 +2365,7 @@ int commandMeterBill(const MeterBillOptions &options, int argc, const char *cons
                 if (nextCycle) {
                     auto link = bindPreviousCycle(original, earlier, sha256Hex(bytes));
                     if (!link) return fail("previous review must be a complete recurring Octopus cycle and matching rate window");
-                    PreparedOctopusCycle draft;
+                    PreparedMeterCycle draft;
                     if (!options.tariffArg) {
                         if (const auto *problem = prepareNextOctopusCycle(original, earlier, *link, false, draft))
                             return fail(problem);

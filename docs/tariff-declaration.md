@@ -439,6 +439,35 @@ amounts. This is a declared review model with the existing meter-file
 bounds. Supplier-specific monthly rate revisions and settlement
 qualification require separate evidence.
 
+#### Prepare the adjacent supply cycle
+
+When a saved review with an independent demand reset ends at a recurring supply close, replay it
+and prepare the next opening as a new local file.
+
+```text
+canary-miner meter-bill --prepare-next-cycle OLD.cmr --save-tariff NEXT.json
+canary-miner meter-bill --prepare-next-cycle OLD.cmr --save-register NEXT-READINGS.json
+```
+
+The tariff keeps the declared rates, scope and clocks. Its new opening carries the open demand month's
+import, measured peaks and completed-month histories. Supply usage, posted demand fees and current-cycle
+tax and export amounts start at zero. Any unused, unexpired restricted credit keeps its original expiry.
+The opening key contains the verified review's SHA-256. The declared import rates and any scheduled export
+rates must cover the next supply cycle without gaps. Calendar rates must also resolve without conflicts
+under the saved clock. A carried quantity with no exact decimal representation in the declaration format
+prevents publication.
+Separate prepaid purchases and external supplier-rate snapshots require their own continuation workflow.
+The saved confirmation time is kept unless the opening includes a newer completed month for a demand floor.
+In that case the declaration records that month's verified close as the earliest time supporting the history.
+
+The register option writes one opening reading for the new period, with the exact absolute import register
+and the paired kVAh or export register when present. It verifies the adjacent reset and can save the reading
+even when the next tariff still needs rates or an explicit split-day fee allocation. Append the next period's cumulative readings and pass
+both files to the ordinary `meter-bill --tariff … --intervals …` review. Average-power archives can supply a tariff
+opening without an absolute register. Preparation verifies the source archive, creates only the named output
+and preserves existing files. Use the generated opening with the same meter and review any supplier changes
+before collecting charges for the new period.
+
 ### Use a historical demand floor
 
 Set a monthly reset and add a demand charge. In Settings, select `demand_charge` and press **R**.

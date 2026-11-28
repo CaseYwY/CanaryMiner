@@ -1082,6 +1082,29 @@ ElectricityStatus validateTaxEnergy(const TariffPlan &plan, const BillOpening &o
 
 }  // namespace
 
+ElectricityStatus validateTariffImportWindow(const TariffPlan &plan, int64_t begin, int64_t end,
+                                             int64_t decision, const std::function<bool()> &stopped) {
+    if (!instant(begin) || !instant(end) || !instant(decision) || end <= begin || end - begin > 370 * dayMs)
+        return ElectricityStatus::Invalid;
+    auto cursor = begin;
+    for (const auto &revision : plan.revisions) {
+        if (revision.endUtcMs <= cursor) continue;
+        if (revision.beginUtcMs > cursor) return ElectricityStatus::Unavailable;
+        const auto limit = (std::min)(revision.endUtcMs, end);
+        while (cursor < limit) {
+            if (stopped && stopped()) return ElectricityStatus::Unavailable;
+            auto next = limit;
+            ExactDecimal rate;
+            CivilStamp stamp;
+            const auto status = timeRate(plan, revision, cursor, decision, rate, next, stamp);
+            if (status != ElectricityStatus::Ok) return status;
+            cursor = next;
+        }
+        if (cursor == end) return ElectricityStatus::Ok;
+    }
+    return ElectricityStatus::Unavailable;
+}
+
 const char *electricityStatusName(ElectricityStatus s) {
     switch (s) {
         case ElectricityStatus::Ok: return "declared arithmetic available (not supplier-certified)";
