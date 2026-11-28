@@ -1,6 +1,7 @@
 // Native runtime-default editor. Pure state/rendering; persistence is an injected action.
 #pragma once
 
+#include <charconv>
 #include <functional>
 #include "dashboard.h"
 #include "runtime_preferences.h"
@@ -13,8 +14,8 @@
 namespace om {
 
 enum class RuntimeSettingsResult { None, Close, Quit };
-enum class RuntimeSettingsPage { Browse, EditWait, Review, Leave };
-enum class RuntimeSettingsSection { Controls, History, PublicTickers };
+enum class RuntimeSettingsPage { Browse, EditWait, Review, Leave, EditRefresh };
+enum class RuntimeSettingsSection { Controls, History, PublicTickers, MarketRefresh };
 
 class RuntimeSettingsPanel {
    public:
@@ -29,7 +30,7 @@ class RuntimeSettingsPanel {
     bool replaceInput = true;
     void open(RuntimePreferences value, RuntimeContext current, RuntimeSettingsSection section=RuntimeSettingsSection::Controls) {
         active = draft = value; context = current; visible = true;
-        publicTickers_ = section == RuntimeSettingsSection::PublicTickers;
+        section_ = section;
         page = RuntimeSettingsPage::Browse; field = section == RuntimeSettingsSection::History ? 1 : 0;
         reviewOffset = 0; message.clear();
     }
@@ -38,18 +39,28 @@ class RuntimeSettingsPanel {
         const bool economyChanged = active.economicModeRequested != value.economicModeRequested;
         active = draft = value;
         page = RuntimeSettingsPage::Browse;
-        message = publicTickers_ ? i18n::marketTickerSettingsEnglish(i18n::MarketTickerSettingsKey::SaveNotice) :
+        using TickerKey=i18n::MarketTickerSettingsKey;
+        message = section_ == RuntimeSettingsSection::MarketRefresh ? i18n::marketTickerSettingsEnglish(TickerKey::RefreshSaved) :
+            section_ == RuntimeSettingsSection::PublicTickers ? i18n::marketTickerSettingsEnglish(TickerKey::SaveNotice) :
             economyChanged ? i18n::marketReadinessEnglish(i18n::MarketReadinessMessageKey::EconomySaved) :
             i18n::runtimePanelEnglish(i18n::RuntimePanelMessageKey::Saved);
     }
     RuntimeSettingsResult key(int key, const Save &save) {
         if (key == 3) return RuntimeSettingsResult::Quit;
-        if (page == RuntimeSettingsPage::EditWait) {
+        if (page == RuntimeSettingsPage::EditWait || page == RuntimeSettingsPage::EditRefresh) {
+            const bool refresh = page == RuntimeSettingsPage::EditRefresh;
             if (key == 27) { page = RuntimeSettingsPage::Browse; message.clear(); }
             else if (key == '\r' || key == '\n') {
                 unsigned value = 0;
-                if (!parseWorkWaitMs(input, &value)) message = i18n::runtimePanelEnglish(i18n::RuntimePanelMessageKey::InvalidWait);
-                else { draft.workWaitMs = value; page = RuntimeSettingsPage::Browse; message.clear(); }
+                if (!(refresh ? parseRefresh(input, value) : parseWorkWaitMs(input, &value))) {
+                    message = refresh ? i18n::marketTickerSettingsEnglish(i18n::MarketTickerSettingsKey::RefreshInvalid) :
+                        i18n::runtimePanelEnglish(i18n::RuntimePanelMessageKey::InvalidWait);
+                } else {
+                    if (refresh) selectedRefresh() = value;
+                    else draft.workWaitMs = value;
+                    page = RuntimeSettingsPage::Browse;
+                    message.clear();
+                }
             } else if (key == 8 || key == 127) {
                 if (replaceInput) input.clear(); else if (!input.empty()) input.pop_back();
                 replaceInput = false;
@@ -57,6 +68,10 @@ class RuntimeSettingsPanel {
                 if (replaceInput) input.clear();
                 replaceInput = false;
                 if (input.size() < 16) input += static_cast<char>(key);
+            } else if (refresh && key >= 128 && key <= 255) {
+                if (replaceInput) input.clear();
+                replaceInput = false;
+                if (input.size() < 16) input += '?';
             }
             return RuntimeSettingsResult::None;  // Q/D/L/S are text here, not global shortcuts
         }
@@ -78,9 +93,17 @@ class RuntimeSettingsPanel {
             if (dirty()) page = RuntimeSettingsPage::Leave;
             else { visible = false; return RuntimeSettingsResult::Close; }
         } else if (key == 'v' || key == 'V' || key == kKeyF2) { page = RuntimeSettingsPage::Review; reviewOffset = 0; }
-        else if (publicTickers_) {
+        else if (section_ == RuntimeSettingsSection::PublicTickers) {
             if (key == ' ' || key == '\r' || key == '\n') {
                 draft.publicTickersRequested = !draft.publicTickersRequested;
+                message.clear();
+            }
+        } else if (section_ == RuntimeSettingsSection::MarketRefresh) {
+            if (key == kKeyUp || key == kKeyDown || key == '\t' || key == kKeyBackTab) field = field ? 0 : 1;
+            else if (key == ' ' || key == '\r' || key == '\n') {
+                input = std::to_string(selectedRefresh());
+                replaceInput = true;
+                page = RuntimeSettingsPage::EditRefresh;
                 message.clear();
             }
         }
@@ -105,9 +128,13 @@ class RuntimeSettingsPanel {
         const size_t width = static_cast<size_t>(std::max(20, columns) - 1);
         if (rows > 0 && rows < 12) return i18n::runtimePanelEnglish(PanelKey::ShortTitle)+"\n"+i18n::runtimePanelEnglish(PanelKey::ShortResize)+"\n"+i18n::runtimePanelEnglish(PanelKey::ShortKeys)+"\n";
         const bool compact = width < 50 || (rows > 0 && rows < 20);
-        const bool narrowTickers=publicTickers_&&width<50;
+        const bool publicTickers=section_==RuntimeSettingsSection::PublicTickers;
+        const bool refresh=section_==RuntimeSettingsSection::MarketRefresh;
+        const bool narrowTickers=publicTickers&&width<50;
+        const bool narrowRefresh=refresh&&width<50;
         const auto tickerTitle=narrowTickers?(page==RuntimeSettingsPage::Review?TickerKey::CompactReview:TickerKey::CompactTitle):TickerKey::Title;
-        const auto title=publicTickers_?marketTickerSettingsEnglish(tickerTitle):
+        const auto refreshTitle=narrowRefresh?(page==RuntimeSettingsPage::Review?TickerKey::RefreshCompactReview:TickerKey::RefreshCompactTitle):TickerKey::RefreshTitle;
+        const auto title=refresh?marketTickerSettingsEnglish(refreshTitle):publicTickers?marketTickerSettingsEnglish(tickerTitle):
             i18n::runtimePanelEnglish(compact?PanelKey::TitleCompact:PanelKey::TitleFull);
         std::vector<std::string> body = {title + (dirty()?i18n::runtimePanelEnglish(PanelKey::UnsavedSuffix):std::string{})};
         auto line = [&](const std::string &text) { body.push_back(text); };
@@ -115,9 +142,37 @@ class RuntimeSettingsPanel {
             line(i18n::runtimePanelEnglish(PanelKey::EditPrompt)); line(i18n::runtimePanelEnglishInput(input));
             line(i18n::runtimePanelEnglish(PanelKey::EditExplanation));
             line(i18n::runtimePanelEnglish(PanelKey::EditKeys));
+        } else if (page == RuntimeSettingsPage::EditRefresh) {
+            line(marketTickerSettingsEnglish(field==0?TickerKey::RefreshLatest:TickerKey::RefreshHour,
+                {{"seconds",std::to_string(field==0?draft.marketRefresh.latestSeconds:draft.marketRefresh.hourSeconds)}}));
+            line(i18n::runtimePanelEnglishInput(input));
+            line(marketTickerSettingsEnglish(TickerKey::RefreshPrompt));
+            line(i18n::runtimePanelEnglish(PanelKey::EditKeys));
         } else if (page == RuntimeSettingsPage::Leave) {
             line(i18n::runtimePanelEnglish(PanelKey::LeaveTitle)); line(i18n::runtimePanelEnglish(PanelKey::LeaveKeys));
-        } else if (publicTickers_) {
+        } else if (refresh) {
+            const auto &configured=draft.marketRefresh;
+            if(page==RuntimeSettingsPage::Review){
+                if(!narrowRefresh)line(i18n::runtimePanelEnglish(PanelKey::ReviewHeading));
+                if(configured==active.marketRefresh) line(i18n::runtimePanelEnglish(PanelKey::NoChanges));
+                if(configured.latestSeconds!=active.marketRefresh.latestSeconds)
+                    line(marketTickerSettingsEnglish(narrowRefresh?TickerKey::RefreshCompactLatestChange:TickerKey::RefreshLatestChange,
+                        {{"before",std::to_string(active.marketRefresh.latestSeconds)},{"after",std::to_string(configured.latestSeconds)}}));
+                if(configured.hourSeconds!=active.marketRefresh.hourSeconds)
+                    line(marketTickerSettingsEnglish(narrowRefresh?TickerKey::RefreshCompactHourChange:TickerKey::RefreshHourChange,
+                        {{"before",std::to_string(active.marketRefresh.hourSeconds)},{"after",std::to_string(configured.hourSeconds)}}));
+            }else{
+                line(std::string(field==0?"> ":"  ")+marketTickerSettingsEnglish(TickerKey::RefreshLatest,{{"seconds",std::to_string(configured.latestSeconds)}}));
+                line(std::string(field==1?"> ":"  ")+marketTickerSettingsEnglish(TickerKey::RefreshHour,{{"seconds",std::to_string(configured.hourSeconds)}}));
+                if(context.running){
+                    const auto &current=context.effective.marketRefresh;
+                    line(marketTickerSettingsEnglish(narrowRefresh?TickerKey::RefreshCompactSession:TickerKey::RefreshSession,
+                        {{"latest",std::to_string(current.latestSeconds)},{"hour",std::to_string(current.hourSeconds)}}));
+                }
+            }
+            if(context.cliNoMarket)line(marketTickerSettingsEnglish(width<50?TickerKey::CompactCliBlocked:TickerKey::CliBlocked));
+            line(marketTickerSettingsEnglish(width<50?TickerKey::CompactNextStart:TickerKey::NextStart));
+        } else if (publicTickers) {
             if (page == RuntimeSettingsPage::Review) {
                 if(!narrowTickers)line(i18n::runtimePanelEnglish(PanelKey::ReviewHeading));
                 if (dirty()) line(marketTickerSettingsEnglish(narrowTickers?TickerKey::CompactChange:TickerKey::Change,
@@ -181,11 +236,14 @@ class RuntimeSettingsPanel {
             line(i18n::runtimePanelEnglish(PanelKey::CollectionOff));
             line(i18n::runtimePanelEnglish(PanelKey::CollectionOn));
         }
-        std::string footer=i18n::runtimePanelEnglish(page==RuntimeSettingsPage::EditWait?PanelKey::FooterEdit:page==RuntimeSettingsPage::Review?PanelKey::FooterReview:PanelKey::FooterBrowse);
-        if(publicTickers_&&page==RuntimeSettingsPage::Browse)
+        const bool editing=page==RuntimeSettingsPage::EditWait||page==RuntimeSettingsPage::EditRefresh;
+        std::string footer=i18n::runtimePanelEnglish(editing?PanelKey::FooterEdit:page==RuntimeSettingsPage::Review?PanelKey::FooterReview:PanelKey::FooterBrowse);
+        if(refresh&&page==RuntimeSettingsPage::Browse)
+            footer=marketTickerSettingsEnglish(narrowRefresh?TickerKey::RefreshCompactFooter:TickerKey::RefreshFooter);
+        if(publicTickers&&page==RuntimeSettingsPage::Browse)
             footer=marketTickerSettingsEnglish(narrowTickers?TickerKey::CompactFooter:TickerKey::Footer);
-        if(publicTickers_&&page==RuntimeSettingsPage::Review)
-            footer=marketTickerSettingsEnglish(narrowTickers?TickerKey::CompactReviewFooter:TickerKey::ReviewFooter);
+        if((publicTickers||refresh)&&page==RuntimeSettingsPage::Review)
+            footer=marketTickerSettingsEnglish(narrowTickers||narrowRefresh?TickerKey::CompactReviewFooter:TickerKey::ReviewFooter);
         const auto footerRows = wrapText(footer, width);
         const size_t budget = rows > 0 ? static_cast<size_t>(std::max(1, rows - static_cast<int>(footerRows.size()) - 2)) : 1000;
         std::vector<std::string> wrapped;
@@ -202,7 +260,13 @@ class RuntimeSettingsPanel {
         return text;
     }
    private:
-    bool publicTickers_=false;
+    RuntimeSettingsSection section_=RuntimeSettingsSection::Controls;
+    unsigned &selectedRefresh() { return field==0?draft.marketRefresh.latestSeconds:draft.marketRefresh.hourSeconds; }
+    static bool parseRefresh(const std::string &text, unsigned &seconds) {
+        const auto end=text.data()+text.size();
+        const auto parsed=std::from_chars(text.data(),end,seconds);
+        return parsed.ec==std::errc{}&&parsed.ptr==end&&validMarketRefreshSeconds(seconds)&&text.size()<=5;
+    }
     static std::string on(bool value) { return i18n::uiFieldEnglish(value?i18n::UiFieldMessageKey::On:i18n::UiFieldMessageKey::Off); }
 };
 

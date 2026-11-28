@@ -1,6 +1,7 @@
 // Application wiring for installed read-only public market feeds.
 #pragma once
 #include "market_reference_sink.h"
+#include "market_refresh.h"
 #include <csignal>
 #include <filesystem>
 #include <string>
@@ -13,6 +14,7 @@ struct PublicTickerLaunch {
     std::string dnsServer{};
     bool tradesPermitted = false;
     bool krakenHourPermitted = false;
+    MarketRefresh refresh{};
 };
 std::filesystem::path installedPublicTickerHelper(const std::filesystem::path &module);
 MarketReferenceFactory installedPublicTickerFactory(const std::filesystem::path &module, PublicTickerLaunch launch);

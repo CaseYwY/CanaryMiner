@@ -100,13 +100,18 @@ static void storeTests(const std::filesystem::path &directory) {
     std::string error;
     CHECK(parseRuntimePreferences(runtimePreferencesJson(value), &value, &error));
     CHECK(parseRuntimePreferences("{\"schema_version\":1}", &value, &error) && value.workWaitMs == 0 && value.historyEnabled &&
-          !value.economicModeRequested && !value.publicTickersRequested);
+          !value.economicModeRequested && !value.publicTickersRequested && value.marketRefresh == MarketRefresh{});
     for (const auto &text : {"{}", "[]", "{\"schema_version\":2}", "{\"schema_version\":1,\"work_wait_ms\":1001}",
             "{\"schema_version\":1,\"work_wait_ms\":-1}", "{\"schema_version\":1,\"work_wait_ms\":1.5}",
             "{\"schema_version\":1,\"history_enabled\":1}", "{\"schema_version\":1,\"schema_version\":1}",
             "{\"schema_version\":1,\"economic_mode_requested\":1}",
             "{\"schema_version\":1,\"public_tickers_requested\":\"on\"}",
             "{\"schema_version\":1,\"public_tickers_requested\":true,\"public_tickers_requested\":false}",
+            "{\"schema_version\":1,\"public_quote_refresh_seconds\":0}",
+            "{\"schema_version\":1,\"public_quote_refresh_seconds\":1.5}",
+            "{\"schema_version\":1,\"public_hour_refresh_seconds\":true}",
+            "{\"schema_version\":1,\"public_hour_refresh_seconds\":86401}",
+            "{\"schema_version\":1,\"public_hour_refresh_seconds\":18446744073709551615}",
             "{\"schema_version\":1,\"unknown\":true}"}) {
         const auto prior = value;
         CHECK(!parseRuntimePreferences(text, &value, &error));
@@ -129,7 +134,11 @@ static void storeTests(const std::filesystem::path &directory) {
     value.historyEnabled = false;
     value.economicModeRequested = true;
     value.publicTickersRequested = true;
+    value.marketRefresh = {1, 86400};
     CHECK(store.save(value, &error));
+    auto invalidRefresh = value;
+    invalidRefresh.marketRefresh.hourSeconds = 0;
+    CHECK(!store.save(invalidRefresh, &error));
     RuntimePreferencesStore second(path);
     RuntimePreferences loaded;
     CHECK(second.load(&loaded, &error) && loaded == value);
@@ -137,11 +146,14 @@ static void storeTests(const std::filesystem::path &directory) {
     value.workWaitMs = 50;
     value.economicModeRequested = false;
     value.publicTickersRequested = false;
+    value.marketRefresh = {};
     CHECK(store.save(value, &error));
     CHECK(!second.save(loaded, &error) && error.find("externally") != std::string::npos);
     CHECK(second.load(&loaded, &error) && loaded == value);
     CHECK(runtimePreferencesJson(loaded).find("economic_mode_requested") == std::string::npos);
     CHECK(runtimePreferencesJson(loaded).find("public_tickers_requested") == std::string::npos);
+    CHECK(runtimePreferencesJson(loaded).find("public_quote_refresh_seconds") == std::string::npos);
+    CHECK(runtimePreferencesJson(loaded).find("public_hour_refresh_seconds") == std::string::npos);
     auto lockPath = path; lockPath += ".lock";
     {
         RuntimePreferencesLease lease;
@@ -165,7 +177,8 @@ static void publicTickerTests() {
     root.group=3;
     root.groupsFocused=false;
     root.field=2;
-    CHECK(root.fields()==3 && root.key('\r',{})==SettingsResult::OpenRuntime);
+    CHECK(root.fields()==4 && root.key('\r',{})==SettingsResult::OpenRuntime);
+    CHECK(root.runtimeSection()==RuntimeSettingsSection::PublicTickers);
     RuntimeContext context;
     context.running=true;
     context.cliNoMarket=true;
@@ -212,6 +225,72 @@ static void publicTickerTests() {
     CHECK(root.runtime.render(20,12,ColorLevel::None).find("Launch opt-in")!=std::string::npos);
 }
 
+static void marketRefreshTests(const std::filesystem::path &directory) {
+    SettingsPanel root;
+    root.open({});
+    root.group=3;
+    root.groupsFocused=false;
+    root.field=3;
+    CHECK(root.render(80,16,ColorLevel::None).find("> Market refresh [Enter]")!=std::string::npos);
+    CHECK(root.key('\r',{})==SettingsResult::OpenRuntime);
+    CHECK(root.runtimeSection()==RuntimeSettingsSection::MarketRefresh);
+    RuntimeContext context;
+    context.running=true;
+    context.cliNoMarket=true;
+    const auto path=directory/"market-refresh-runtime.json";
+    RuntimePreferencesStore store(path);
+    openRuntimeControls(&root,&store,context);
+    auto &panel=root.runtime;
+    unsigned saves=0;
+    const auto save=[&](const RuntimePreferences &value,std::string *error){
+        ++saves;
+        return store.save(value,error);
+    };
+    for(const auto &invalid : {"0","-1","1.5","86401","86400000000000000","one"}){
+        panel.key('\r',save);
+        for(unsigned char key : std::string(invalid)) panel.key(key,save);
+        panel.key('\r',save);
+        CHECK(panel.page==RuntimeSettingsPage::EditRefresh&&!panel.dirty()&&panel.message=="Enter 1 to 86400 s.");
+        panel.key(27,save);
+    }
+    panel.key('\r',save);
+    panel.key('1',save);
+    panel.key(0xE4,save);
+    panel.key('\r',save);
+    CHECK(panel.page==RuntimeSettingsPage::EditRefresh&&!panel.dirty());
+    panel.key(27,save);
+    const auto enter = [&](const std::string &digits){
+        panel.key('\r',save);
+        for(unsigned char key : digits) panel.key(key,save);
+        panel.key('\r',save);
+    };
+    enter("37");
+    panel.key('\t',save);
+    enter("86400");
+    const auto narrowBrowse=panel.render(20,12,ColorLevel::None);
+    CHECK(narrowBrowse.find("> 1h feeds 86400 s")!=std::string::npos);
+    CHECK(narrowBrowse.find("Run 60/60s")!=std::string::npos && narrowBrowse.find("CLI: --no-market")!=std::string::npos);
+    CHECK(narrowBrowse.find("Next explicit run")!=std::string::npos);
+    panel.key('v',save);
+    const auto review=panel.render(80,16,ColorLevel::None);
+    CHECK(review.find("Latest refresh 60 -> 37 s")!=std::string::npos &&
+          review.find("1h refresh 60 -> 86400 s")!=std::string::npos);
+    CHECK(review.find("--no-market")!=std::string::npos && saves==0 && !std::filesystem::exists(path));
+    const auto narrowReview=panel.render(20,12,ColorLevel::None);
+    CHECK(narrowReview.find("Latest 60>37s")!=std::string::npos && narrowReview.find("1h 60>86400s")!=std::string::npos);
+    CHECK(narrowReview.find("Next explicit run")!=std::string::npos && narrowReview.find("Arrows Enter Esc Q")!=std::string::npos);
+    CHECK(std::count(narrowReview.begin(),narrowReview.end(),'\n')<12);
+    panel.key('\r',save);
+    CHECK(saves==1 && !panel.dirty() && panel.message=="Refresh intervals saved.");
+    CHECK(panel.context.effective.marketRefresh == MarketRefresh{});
+    CHECK(panel.render(80,12,ColorLevel::None).find("Session intervals | Latest 60 s | 1h 60 s")!=std::string::npos);
+    RuntimePreferences reloaded;
+    CHECK(store.load(&reloaded,nullptr) && reloaded==panel.active);
+    CHECK(reloaded.marketRefresh.latestSeconds==37 && reloaded.marketRefresh.hourSeconds==86400);
+    CHECK(!reloaded.economicModeRequested && !reloaded.publicTickersRequested);
+    CHECK(effectiveRuntimePreferences(reloaded,context).marketRefresh==reloaded.marketRefresh);
+}
+
 static void independentTargets(const std::filesystem::path &directory) {
     SettingsPanel panel;
     panel.open({});
@@ -238,6 +317,7 @@ int main() {
     panelTests();
     publicTickerTests();
     storeTests(directory);
+    marketRefreshTests(directory);
     independentTargets(directory);
     std::error_code ignored;
     std::filesystem::remove_all(directory, ignored);  // only this test's newly created synthetic directory

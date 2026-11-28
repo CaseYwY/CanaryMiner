@@ -70,6 +70,25 @@ applies on the next start. `--no-market` suppresses both sources for its launch.
 The request covers latest display references. One-hour coverage, reward data and economic-mode activation each
 have separate qualifications. Economic mode defaults off.
 
+### Set the market refresh intervals
+
+Open **Settings → Market and timing → Market refresh**. Set **Latest** for the
+ticker or trade feeds and **1h feeds** for the candle sources. Each accepts 1 to
+86,400 whole seconds and defaults to 60 seconds. Use V to review the values and
+Enter to save them. A running Dashboard shows the intervals frozen for that
+session. The new values take effect on the next explicit Dashboard launch
+with the existing public feed permissions.
+
+The intervals govern request timing. They preserve the 60-minute averaging
+window, the existing quote and hour expiry checks, provider pacing, backoff,
+and the separate launch permission for hourly data. With an interval longer
+than the freshness limit, a reference can expire before the next update.
+The settings are optional `public_quote_refresh_seconds` and
+`public_hour_refresh_seconds` in `runtime-preferences.json`. Set both to
+60 seconds and save before opening the file with an older strict decoder.
+The market refresh screen does not request permission or turn on economic
+mode.
+
 ### Run the opt-in latest ticker path
 
 A build with `CANARY_ENABLE_PUBLIC_HTTPS=ON` can serve a saved request when an ordinary Dashboard launch includes
@@ -118,7 +137,7 @@ In an opt-in build, save the public ticker request and launch the ordinary Dashb
 MEXC `PEARLUSDT` and Coinbase `USDT-USD` minute candles. A ticker-only launch keeps its existing request set.
 Plain output, automatic tuning, `--no-market`, and a conflicting manual request suppress the public Dashboard path.
 
-The background owner refreshes candles about once a minute. When both sources are ready, it requests the same
+By default the background owner refreshes candles about once a minute. When both sources are ready, it requests the same
 fixed UTC window from each. Each source shows its own elapsed-minute coverage, receipt age and latest request status.
 The one-hour mean is a TWAP approximation using equally weighted minute closes. USDT per PRL requires all 60 Pearl minutes. USD per PRL also
 requires 60 FX closes for the exact same minutes. The display labels the exact UTC bounds and marks a previous

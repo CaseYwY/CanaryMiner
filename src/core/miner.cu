@@ -1453,7 +1453,7 @@ int main(int argc, char **argv) {
             const PublicTickerLaunch launch{kPublicTickerRuntimeBuilt, so.runtimeContext.effective.publicTickersRequested,
                 publicLatestArg != 0, ordinaryRuntime && so.dashboard && !opt.plain && !opt.autotune, so.noMarket,
                 publicHourPermissionArg != 0, std::move(publicDnsServer), publicTradePermissionArg != 0,
-                publicKrakenFallbackArg != 0};
+                publicKrakenFallbackArg != 0, so.runtimeContext.effective.marketRefresh};
             so.marketReferenceFactory = installedPublicTickerFactory(std::filesystem::u8path(so.exe), launch);
         }
         so.electricityPreferencesPath = (std::filesystem::u8path(cfg.stateDir) / "electricity-preferences.json").u8string();
