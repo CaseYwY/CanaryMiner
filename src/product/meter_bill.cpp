@@ -939,8 +939,44 @@ std::optional<PreviousMeterCycle> bindPreviousCycle(const ReviewOriginal &origin
                               std::move(*binding), std::move(registerEnd)};
 }
 
+std::string demandCycleOpeningKey(const std::string &archiveSha256) {
+    return "meter-next-" + archiveSha256;
+}
+
+std::string meterBoundaryDigest(uint64_t version, const std::optional<ExactDecimal> &imported,
+                               const std::optional<ExactDecimal> &paired) {
+    return sha256Hex("CANARY-METER-BOUNDARY-1\n" + std::to_string(version) + '\n' +
+                     (imported ? imported->text() : "-") + '\n' +
+                     (paired ? paired->text() : "-") + '\n');
+}
+
+PreviousDeclaredCycle bindPreviousDeclaredCycle(const ReviewOriginal &original, const MeterReview &earlier,
+                                                const std::string &archiveSha256) {
+    const auto &readings = earlier.readings;
+    return {original.cutoff, earlier.ending->throughUtcMs, archiveSha256,
+            meterBoundaryDigest(readings.version, readings.registerEnd, readings.secondaryRegisterEnd)};
+}
+
 const char *verifyCycleLink(const ReviewOriginal &original, const MeterReview &review,
                             const std::string *expectedPayment = nullptr) {
+    if (original.previousDeclaredCycle) {
+        const auto &previous = *original.previousDeclaredCycle;
+        const auto &declaration = review.declaration;
+        const auto &opening = declaration.opening;
+        const auto &readings = review.readings;
+        if (!declaration.plan.demandReset || review.prepaid || review.supplier ||
+            declaration.openingKey != demandCycleOpeningKey(previous.archiveSha256))
+            return "saved tariff does not match the declared supply cycle link";
+        if (opening.cycleBeginUtcMs != previous.closedAt || opening.throughUtcMs != previous.closedAt)
+            return "the new supply cycle does not start at the previous closing time";
+        if (meterBoundaryDigest(readings.version, readings.registerStart, readings.secondaryRegisterStart) !=
+            previous.meterBoundarySha256)
+            return "the new meter format or opening registers differ from the previous closing readings";
+        const auto through = std::visit([](const auto &series) { return series.back().endUtcMs; }, readings.series);
+        if (through != opening.cycleEndUtcMs)
+            return "next-cycle review requires complete readings for exactly one adjacent supply cycle";
+        return nullptr;
+    }
     if (!original.previousCycle) return nullptr;
     const auto &previous = *original.previousCycle;
     const auto *payment = review.supplier ? &review.supplier->paymentMethod : expectedPayment;
@@ -973,25 +1009,6 @@ const char *replaySavedReview(const ReviewOriginal &original, int64_t now, const
 bool sameClosingRecord(const PreviousMeterCycle &a, const PreviousMeterCycle &b) {
     return a.closedAt == b.closedAt && a.cutoff == b.cutoff && a.archiveSha256 == b.archiveSha256 &&
         a.bindingSha256 == b.bindingSha256 && a.registerEnd == b.registerEnd;
-}
-
-const char *verifyPreviousCycleArchive(const std::filesystem::path &path, const ReviewOriginal &original,
-                                       int64_t now, const char *lateReadingError,
-                                       const std::function<bool()> &stopped) {
-    if (!original.previousCycle) return "saved review has no previous cycle link";
-    const auto &link = *original.previousCycle;
-    std::string bytes;
-    ReviewOriginal predecessor;
-    if (!readLocalReviewInput(path, maxArchiveBytes, bytes) || !decodeReviewOriginal(bytes, predecessor))
-        return "previous cycle archive unavailable or invalid";
-    const auto hash = sha256Hex(bytes);
-    if (hash != link.archiveSha256) return "previous cycle archive checksum differs from the saved link";
-    MeterReview earlier;
-    if (const auto *problem = replaySavedReview(predecessor, now, lateReadingError, stopped, earlier)) return problem;
-    const auto derived = bindPreviousCycle(predecessor, earlier, hash);
-    if (!derived || !sameClosingRecord(*derived, link))
-        return "previous cycle archive does not match the saved closing record";
-    return nullptr;
 }
 
 struct PreparedMeterCycle {
@@ -1098,7 +1115,7 @@ const char *prepareNextDemandCycle(const ReviewOriginal &original, const MeterRe
     draft.bounds = {next.cycleBeginUtcMs, next.cycleEndUtcMs};
     const auto begin = std::to_string(next.cycleBeginUtcMs);
     auto &opening = nextTariffField(root, "opening");
-    nextTariffField(opening, "key").text = "meter-next-" + archiveSha256;
+    nextTariffField(opening, "key").text = demandCycleOpeningKey(archiveSha256);
     nextTariffField(opening, "cycle_begin_utc_ms").text = begin;
     nextTariffField(opening, "cycle_end_utc_ms").text = std::to_string(next.cycleEndUtcMs);
     nextTariffField(opening, "through_utc_ms").text = begin;
@@ -1158,6 +1175,40 @@ const char *prepareNextDemandCycle(const ReviewOriginal &original, const MeterRe
             return "saved scheduled export rates do not cover the next supply cycle";
     }
     draft.bytes = tariffJson(root) + '\n';
+    if (draft.bytes.size() > tariffDeclarationMaxBytes)
+        return "next tariff declaration exceeds the file size limit";
+    return nullptr;
+}
+
+const char *verifyPreviousCycleArchive(const std::filesystem::path &path, const ReviewOriginal &original,
+                                       int64_t now, const char *lateReadingError,
+                                       const std::function<bool()> &stopped) {
+    if (!original.previousCycle && !original.previousDeclaredCycle) return "saved review has no previous cycle link";
+    const auto &expectedHash = original.previousDeclaredCycle ? original.previousDeclaredCycle->archiveSha256 :
+                                                               original.previousCycle->archiveSha256;
+    std::string bytes;
+    ReviewOriginal predecessor;
+    if (!readLocalReviewInput(path, maxArchiveBytes, bytes) || !decodeReviewOriginal(bytes, predecessor))
+        return "previous cycle archive unavailable or invalid";
+    const auto hash = sha256Hex(bytes);
+    if (hash != expectedHash) return "previous cycle archive checksum differs from the saved link";
+    MeterReview earlier;
+    if (const auto *problem = replaySavedReview(predecessor, now, lateReadingError, stopped, earlier)) return problem;
+    if (original.previousDeclaredCycle) {
+        const auto &link = *original.previousDeclaredCycle;
+        if (!earlier.declaration.plan.demandReset) return "previous cycle archive has no independent demand reset";
+        PreparedMeterCycle draft;
+        if (const auto *problem = prepareNextDemandCycle(predecessor, earlier, hash, false, stopped, draft))
+            return problem;
+        const auto derived = bindPreviousDeclaredCycle(predecessor, earlier, hash);
+        if (derived.cutoff != link.cutoff || derived.closedAt != link.closedAt ||
+            derived.meterBoundarySha256 != link.meterBoundarySha256 || draft.bytes != original.tariff)
+            return "previous cycle archive does not match the saved demand opening and closing readings";
+        return nullptr;
+    }
+    const auto derived = bindPreviousCycle(predecessor, earlier, hash);
+    if (!derived || !sameClosingRecord(*derived, *original.previousCycle))
+        return "previous cycle archive does not match the saved closing record";
     return nullptr;
 }
 
@@ -2094,6 +2145,8 @@ int commandMeterBill(const MeterBillOptions &options, int argc, const char *cons
                   "canary-miner meter-bill --open-review FILE [--invoice FILE [--save-review NAME.cmr]] [--previous-cycle ARCHIVE]\n"
                   "canary-miner meter-bill --prepare-next-cycle ARCHIVE (--save-tariff NAME.json | --save-register NAME.json)\n"
                   "canary-miner meter-bill --next-cycle-review ARCHIVE --intervals FILE --save-review NAME.cmr\n"
+                  "    [--as-of-utc-ms MS] [--invoice FILE] (declared rates with a separate monthly demand reset)\n"
+                  "canary-miner meter-bill --next-cycle-review ARCHIVE --intervals FILE --save-review NAME.cmr\n"
                   "    --octopus-rates FILE [--tariff FILE] [--as-of-utc-ms MS] [--invoice FILE]\n"
                   "canary-miner meter-bill --next-cycle-review ARCHIVE --intervals FILE --save-review NAME.cmr\n"
                   "    --allow-public-rates [--dns-server IP|cloudflare-doh] [--invoice FILE]\n"
@@ -2120,8 +2173,8 @@ int commandMeterBill(const MeterBillOptions &options, int argc, const char *cons
                   "Use --octopus-rates to apply captured public Agile or Go prices to a compatible tariff declaration.\n"
                   "Use --prepare-next-cycle to write the next tariff or starting register from a verified recurring review.\n"
                   "Supports Octopus reviews and declared tariffs with a separate monthly demand reset.\n"
-                  "Use --next-cycle-review for a complete adjacent Octopus billing cycle with a new rate capture.\n"
-                  "Omit --tariff to derive it from the archive. Live capture requires --allow-public-rates.\n"
+                  "Use --next-cycle-review for a complete adjacent supply cycle. Declared rates must cover that cycle.\n"
+                  "Octopus next-cycle review requires a new rate capture. Live capture requires --allow-public-rates.\n"
                   "Roll forward uses cycle-END.readings.json, cycle-END.rates.json and optional cycle-END.invoice.json.\n"
                   "END is the cycle closing UTC millisecond. Each verified cycle commits to cycle-END.cmr.\n"
                   "Use --next-readings-plan in the seed's workspace to identify the next closed cycle that needs readings.\n"
@@ -2354,6 +2407,8 @@ int commandMeterBill(const MeterBillOptions &options, int argc, const char *cons
             if (extending || nextCycle) {
                 if (extending && original.previousCycle)
                     return fail("use next-cycle review to continue a closed Octopus cycle");
+                if (extending && original.previousDeclaredCycle)
+                    return fail("use next-cycle review to continue a closed declared supply cycle");
                 if (extending && static_cast<bool>(options.prepaidArg) != !original.prepaid.empty())
                     return fail("prepaid continuation requires the same review format and complete purchase history");
                 if (cutoff < original.cutoff) return fail("new review cutoff precedes the saved cutoff");
@@ -2362,8 +2417,22 @@ int commandMeterBill(const MeterBillOptions &options, int argc, const char *cons
                 if (const auto *problem = replaySavedReview(original, now, lateReadingError, stopped, earlier,
                                                              extending ? &meterExact : nullptr))
                     return fail(problem);
-                if (nextCycle) {
+                if (nextCycle && earlier.declaration.plan.demandReset) {
+                    if (options.ratesArg || live)
+                        return fail("declared demand continuation uses the rates in the saved declaration");
+                    PreparedMeterCycle draft;
+                    const auto hash = sha256Hex(bytes);
+                    if (const auto *problem = prepareNextDemandCycle(original, earlier, hash, false, stopped, draft))
+                        return fail(problem);
+                    auto link = bindPreviousDeclaredCycle(original, earlier, hash);
+                    original = {};
+                    original.tariff = std::move(draft.bytes);
+                    original.previousDeclaredCycle = std::move(link);
+                } else if (nextCycle) {
                     auto link = bindPreviousCycle(original, earlier, sha256Hex(bytes));
+                    if (!options.ratesArg && !live)
+                        return fail(link ? "Octopus next-cycle review requires a new rate capture" :
+                            "next-cycle review requires a complete Octopus cycle or a separate monthly demand reset");
                     if (!link) return fail("previous review must be a complete recurring Octopus cycle and matching rate window");
                     PreparedMeterCycle draft;
                     if (!options.tariffArg) {
@@ -2432,6 +2501,10 @@ int commandMeterBill(const MeterBillOptions &options, int argc, const char *cons
         if (original.previousCycle)
             review.report += "Previous Octopus cycle closed at " + std::to_string(original.previousCycle->closedAt) +
                              " UTC ms (archive SHA-256 " + original.previousCycle->archiveSha256 + ")\n";
+        if (original.previousDeclaredCycle)
+            review.report += "Previous declared supply cycle closed at " +
+                             std::to_string(original.previousDeclaredCycle->closedAt) +
+                             " UTC ms (archive SHA-256 " + original.previousDeclaredCycle->archiveSha256 + ")\n";
         const bool retainedInvoice = !live && !original.invoice.empty();
         if (options.invoiceArg && !live) {
             if (retainedInvoice) return fail("saved review already contains an invoice comparison");

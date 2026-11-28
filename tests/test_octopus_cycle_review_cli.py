@@ -157,7 +157,8 @@ def main(cli, bundle, clock_fixture=None):
         refused(old, april + HOUR - 1, 'precedes the saved cutoff')
         refused(old, may + HOUR - 1, 'rates observed after')
         next_review = ('--next-cycle-review', old, '--intervals', readings, '--save-review', 'x.cmr')
-        for flags in (next_review, (*next_review, '--tariff', tariff),
+        run(*next_review, code=3, reason='Octopus next-cycle review requires a new rate capture')
+        for flags in ((*next_review, '--tariff', tariff),
                       (*next_review, '--allow-public-rates', '--allow-public-rates'),
                       (*next_review, '--allow-public-rates', '--tariff', tariff),
                       (*next_review, '--allow-public-rates', '--octopus-rates', rates),

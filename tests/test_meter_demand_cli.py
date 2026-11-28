@@ -88,6 +88,11 @@ def main(cli, bundle=None):
             result = run("--prepare-next-cycle", source, option, output, error=error)
             return result if error else json.loads((root / output).read_text(encoding="ascii"))
 
+        def continue_cycle(source, readings, cutoff, output, error=None, extra=()):
+            write(meter, readings)
+            return run("--next-cycle-review", source, "--intervals", meter, "--as-of-utc-ms", cutoff,
+                       "--save-review", output, *extra, error=error)
+
         if bundle:
             # Repeated local 01:00 hours remain distinct UTC demand windows, with one cycle-wide peak.
             begin = utc("2024-11-03T04:00:00")
@@ -158,6 +163,10 @@ def main(cli, bundle=None):
             assert daylight_next["opening"]["demand_history"] == [dict(cycle_end_utc_ms=nov_begin, peak_kw="3")]
             report = review(daylight_next, register([(november, "2"), (dec_begin, "2"), (december, "2")]), december)
             assert "Cycle estimate at closing 10.000000 USD" in report and f"Open demand month [{dec_begin}, " in report
+            direct = continue_cycle("named-prior.cmr", register([(november, "2"), (dec_begin, "2"),
+                                                                 (december, "2")]), december, "named-following.cmr")
+            assert direct[direct.index("\nCycle 1 "):] == report[report.index("\nCycle 1 "):]
+            assert run("--open-review", "named-following.cmr", "--previous-cycle", "named-prior.cmr") == direct
         else:
             begin = utc("2024-01-01")
             cut, end = begin + 5 * MINUTE, begin + 15 * MINUTE
@@ -319,6 +328,59 @@ def main(cli, bundle=None):
             first_next_cycle = report[report.index("\nCycle 2 "):].replace("\nCycle 2 ", "\nCycle 1 ", 1)
             assert second[second.index("\nCycle 1 "):] == first_next_cycle
             assert run("--open-review", "independent-second.cmr") == second
+
+            direct_output = "direct-next.cmr"
+            direct = continue_cycle(first, register_seed, mar15, direct_output)
+            assert direct[direct.index("\nCycle 1 "):] == first_next_cycle
+            assert f"Previous declared supply cycle closed at {feb15}" in direct
+            assert hashlib.sha256(first_bytes).hexdigest() in direct
+            assert run("--open-review", direct_output) == direct
+            assert run("--open-review", direct_output, "--previous-cycle", first) == direct
+            run("--open-review", direct_output, "--previous-cycle", "independent-prefix.cmr",
+                error="checksum differs")
+            saved = (root / direct_output).read_bytes()
+            assert saved.startswith(b"CANARY-METER-REVIEW-7\n")
+            continue_cycle(first, register_seed, mar15, direct_output, error="existing archive was preserved")
+            assert (root / direct_output).read_bytes() == saved
+
+            late_invoice = root / "late-invoice.json"
+            write(late_invoice, dict(schema_version=1, scope=SCOPE, currency="USD", decimal_places=2,
+                                     rounding="half_even", cycles=[dict(begin_utc_ms=feb15, end_utc_ms=mar15,
+                                                                         supply_charge="44")]))
+            invoiced = run("--open-review", direct_output, "--invoice", late_invoice,
+                           "--save-review", "direct-invoice.cmr", "--previous-cycle", first)
+            assert "(match)" in invoiced
+            assert run("--open-review", "direct-invoice.cmr", "--previous-cycle", first) == invoiced
+            assert (root / direct_output).read_bytes() == saved
+
+            # A shift preserves every interval difference. Recompute the archive checksum
+            # to exercise the predecessor boundary check rather than the checksum guard.
+            shifted = register([(at, "9") for at, _ in monthly_steps[4:]])
+            position = saved.index(b"\n", saved.index(b"\n") + 1) + 1
+            end_of_length = saved.index(b"\n", position)
+            position = end_of_length + 1 + int(saved[position:end_of_length])
+            end_of_length = saved.index(b"\n", position)
+            end_of_readings = end_of_length + 1 + int(saved[position:end_of_length])
+            shifted_bytes = json.dumps(shifted).encode("ascii")
+            rewritten = (saved[:position] + str(len(shifted_bytes)).encode("ascii") + b"\n" +
+                         shifted_bytes + saved[end_of_readings:-65])
+            (root / "shifted-review.cmr").write_bytes(rewritten + hashlib.sha256(rewritten).hexdigest().encode() + b"\n")
+            run("--open-review", "shifted-review.cmr", error="opening registers differ")
+
+            def absent(problem, readings=register_seed, source=first, cutoff=mar15, extra=()):
+                output = "refused-next.cmr"
+                continue_cycle(source, readings, cutoff, output, error=problem, extra=extra)
+                assert not (root / output).exists() and not (root / (output + ".tmp")).exists()
+
+            absent("opening registers differ", shifted)
+            absent("meter format", modeled((feb15, mar15, "0")))
+            absent("complete readings for exactly one", register(monthly_steps[4:6]))
+            absent("complete readings for exactly one", register(monthly_steps[4:] + [(mar15 + HOUR, "8")]),
+                   cutoff=mar15 + HOUR)
+            absent("cutoff precedes the saved cutoff", cutoff=feb15 - MINUTE)
+            absent("complete supply cycle", source="independent-prefix.cmr")
+            absent("requires a complete Octopus cycle or a separate monthly demand reset", source="demand.cmr")
+            absent("rates in the saved declaration", extra=("--octopus-rates", "missing-rates.json"))
             old_tariff = (root / tariff_name).read_bytes()
             prepare(first, "--save-tariff", tariff_name, error="existing file was preserved")
             assert (root / tariff_name).read_bytes() == old_tariff
@@ -331,11 +393,13 @@ def main(cli, bundle=None):
             (root / "damaged-prior.cmr").write_bytes(damaged)
             prepare("damaged-prior.cmr", "--save-tariff", "damaged-next.json", error="archive unavailable or invalid")
             assert not (root / "damaged-next.json").exists()
+            absent("archive unavailable or invalid", source="damaged-prior.cmr")
 
             expired = copy.deepcopy(independent)
             expired["plan"]["revisions"][0]["end_utc_ms"] = feb15
             review(expired, register(monthly_steps[:5]), feb15, archive="last-priced.cmr")
             prepare("last-priced.cmr", "--save-tariff", "no-next-rates.json", error="cover the next supply cycle")
+            absent("cover the next supply cycle", source="last-priced.cmr")
             assert not (root / "no-next-rates.json").exists()
             assert prepare("last-priced.cmr", "--save-register", "next-unpriced-register.json") == register(monthly_steps[4:5])
 
@@ -344,12 +408,49 @@ def main(cli, bundle=None):
             dynamic["plan"]["revisions"][0].update(time_mode="dynamic", base_rate_per_kwh="0", dynamic=dynamic_rows)
             review(dynamic, register(monthly_steps[:5]), feb15, archive="dynamic-prior.cmr")
             prepare("dynamic-prior.cmr", "--save-tariff", "dynamic-no-next.json", error="dynamic price gap")
+            absent("dynamic price gap", source="dynamic-prior.cmr")
             assert not (root / "dynamic-no-next.json").exists()
             dynamic_rows.append(dict(begin_utc_ms=feb15, end_utc_ms=mar15, published_utc_ms=jan15, rate_per_kwh="2"))
             review(dynamic, register(monthly_steps[:5]), feb15, archive="dynamic-complete.cmr")
             dynamic_next = prepare("dynamic-complete.cmr", "--save-tariff", "dynamic-next.json")
             assert dynamic_next["plan"] == dynamic["plan"]
             assert "Cycle estimate at closing 44.000000 USD" in review(dynamic_next, register(monthly_steps[4:]), mar15)
+
+            # The archive reader bounds the tariff part, including the LF added by preparation.
+            bounded = declaration(jan15, feb15, reset=dict(monthly_day=15, clock=UTC), rates_end=mar15, minutes=30)
+            bounded.update(schema_version=20, demand_reset_policy=dict(monthly_day=1, clock=UTC), source_reference="A")
+            bounded["opening"].update(key="k", demand_billing=dict(
+                imported_kwh="0", posted_subtotal="0", time_database_version="explicit-fixed-clock"))
+            revision = bounded["plan"]["revisions"][0]
+            revision.update(time_mode="dynamic", base_rate_per_kwh="0", dynamic=[
+                dict(begin_utc_ms=jan15, end_utc_ms=mar15, published_utc_ms=jan15, rate_per_kwh="1"),
+            ])
+            for index in range(2):
+                start = mar15 + index * 250 * HOUR
+                periods = [
+                    dict(begin_utc_ms=start + n * HOUR, end_utc_ms=start + (n + 1) * HOUR,
+                         published_utc_ms=jan15, rate_per_kwh="1" if index == 0 and n < 29 else "1." + "2" * 17)
+                    for n in range(250)
+                ]
+                bounded["plan"]["revisions"].append(dict(revision, key=f"extra-{index}", begin_utc_ms=start,
+                                                         end_utc_ms=start + 250 * HOUR, dynamic=periods))
+            growth = len("meter-next-" + "a" * 64) - len("k") + 1
+            padding = 65536 - growth - len(json.dumps(bounded, separators=(",", ":")))
+            assert 0 <= padding < 127
+            bounded["source_reference"] += "X" * padding
+            zero_first = register([(jan15, "0"), (feb15, "0")])
+            zero_next = register([(feb15, "0"), (mar15, "0")])
+            for source in ("largest-prior.cmr", "too-wide-prior.cmr"):
+                tariff.write_text(json.dumps(bounded, separators=(",", ":")), encoding="ascii")
+                write(meter, zero_first)
+                run("--tariff", tariff, "--intervals", meter, "--as-of-utc-ms", feb15, "--save-review", source)
+                bounded["source_reference"] += "X"
+            largest = continue_cycle("largest-prior.cmr", zero_next, mar15, "largest-next.cmr")
+            assert run("--open-review", "largest-next.cmr", "--previous-cycle", "largest-prior.cmr") == largest
+            absent("tariff declaration exceeds the file size limit", zero_next, source="too-wide-prior.cmr")
+            prepare("too-wide-prior.cmr", "--save-tariff", "too-wide-next.json",
+                    error="tariff declaration exceeds the file size limit")
+            assert not (root / "too-wide-next.json").exists()
 
             conflicting = copy.deepcopy(independent)
             row = dict(key="local-event-one", begin_minute=60, end_minute=120, weekday_mask=127,
@@ -455,6 +556,13 @@ def main(cli, bundle=None):
             next_export_register["register_readings"].extend(
                 dict(utc_ms=at, imported_kwh=kwh, exported_kwh="4") for at, kwh in monthly_steps[5:])
             assert "Export payment to date 0.000000 USD" in review(next_export, next_export_register, mar15)
+            direct_export = continue_cycle("export-prior.cmr", next_export_register, mar15, "direct-export.cmr")
+            assert "Export payment to date 0.000000 USD" in direct_export
+            assert run("--open-review", "direct-export.cmr", "--previous-cycle", "export-prior.cmr") == direct_export
+            shifted_export = copy.deepcopy(next_export_register)
+            for point in shifted_export["register_readings"]:
+                point["exported_kwh"] = "5"
+            absent("opening registers differ", shifted_export, source="export-prior.cmr")
             exporting["plan"]["export_payment"] = dict(dynamic=[
                 dict(begin_utc_ms=jan15, end_utc_ms=feb15, published_utc_ms=jan15, rate_per_kwh="1"),
             ])
@@ -538,6 +646,13 @@ def main(cli, bundle=None):
             next_pair_register["register_readings"].extend(
                 dict(utc_ms=at, imported_kwh=kwh, apparent_kvah="10") for at, kwh in monthly_steps[5:])
             assert "Cycle estimate at closing 104.000000 USD" in review(next_paired, next_pair_register, mar15)
+            direct_paired = continue_cycle("paired-prior.cmr", next_pair_register, mar15, "direct-paired.cmr")
+            assert "Cycle estimate at closing 104.000000 USD" in direct_paired
+            assert run("--open-review", "direct-paired.cmr", "--previous-cycle", "paired-prior.cmr") == direct_paired
+            shifted_paired = copy.deepcopy(next_pair_register)
+            for point in shifted_paired["register_readings"]:
+                point["apparent_kvah"] = str(int(point["apparent_kvah"]) + 1)
+            absent("opening registers differ", shifted_paired, source="paired-prior.cmr")
 
             # A v9 source can resolve demand and energy on different grids.
             quarter_hour = declaration(begin, rounded_end)

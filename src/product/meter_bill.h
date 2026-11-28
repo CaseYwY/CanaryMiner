@@ -144,7 +144,7 @@ inline bool parseMeterBillCli(int argc, const char *const *argv, int begin, Mete
         } else if (options.previousCycleArg) return false;
         else if (options.nextCycleArg) {
             if (options.extendArg || options.prepaidArg || !options.intervalsArg || !options.saveArg ||
-                (!options.ratesArg && !options.allowPublicRatesArg)) return false;
+                (options.tariffArg && !options.ratesArg)) return false;
         } else if (options.extendArg) {
             if (options.tariffArg || options.ratesArg || !options.intervalsArg || !options.saveArg) return false;
         } else if (!options.tariffArg || !options.intervalsArg) return false;

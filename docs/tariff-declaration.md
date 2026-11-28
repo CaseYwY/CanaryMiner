@@ -468,6 +468,23 @@ opening without an absolute register. Preparation verifies the source archive, c
 and preserves existing files. Use the generated opening with the same meter and review any supplier changes
 before collecting charges for the new period.
 
+To review the complete next cycle in one command, supply the next period's readings and a new archive name.
+
+```text
+canary-miner meter-bill --next-cycle-review OLD.cmr --intervals NEXT-READINGS.json --save-review NEXT.cmr
+canary-miner meter-bill --open-review NEXT.cmr --previous-cycle OLD.cmr
+```
+
+This applies to recurring supply tariffs with a separate monthly demand reset. It derives
+the same opening and declared rates as `--prepare-next-cycle --save-tariff`. Readings must span
+exactly the next supply cycle, in the same meter format as the previous review. Cumulative
+readings must start at the previous absolute closing register, including the paired kVAh or
+export register. Opening the new archive recalculates the bill and checks that saved boundary.
+With `--previous-cycle`, it also replays the previous archive and derives the tariff and
+boundary again. You can include `--as-of-utc-ms` for a historical review and `--invoice` for
+a local comparison. The command preserves both archives and rejects a missing next-cycle rate.
+Use the separate Octopus workflow for captured supplier prices.
+
 ### Use a historical demand floor
 
 Set a monthly reset and add a demand charge. In Settings, select `demand_charge` and press **R**.
