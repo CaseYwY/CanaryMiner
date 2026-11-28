@@ -2,11 +2,13 @@
 import copy
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+import time
 
 from test_meter_bill_named_cli import BUNDLE, HOUR, SCOPE, named, plan, register, utc
 
@@ -46,7 +48,7 @@ def concurrent(value, second_rule):
     ]
     return value
 
-def main(cli, bundle=None):
+def main(cli, bundle=None, clock_fixture=None):
     with TemporaryDirectory(prefix="canary-demand-meter-") as directory:
         root = Path(directory)
         if bundle:
@@ -60,10 +62,10 @@ def main(cli, bundle=None):
         def write(path, doc):
             path.write_text(json.dumps(doc), encoding="ascii")
 
-        def run(*args, error=None):
+        def run(*args, error=None, cwd=root, env=None):
             nonlocal checks
-            result = subprocess.run([cli, "meter-bill", *map(str, args)], cwd=root,
-                                    capture_output=True, text=True, timeout=20)
+            result = subprocess.run([cli, "meter-bill", *map(str, args)], cwd=cwd,
+                                    capture_output=True, text=True, timeout=20, env=env)
             assert all(x not in result.stdout + result.stderr for x in (SCOPE, tariff.name, meter.name))
             if error:
                 assert result.returncode == 3 and not result.stdout and error in result.stderr, result
@@ -366,6 +368,214 @@ def main(cli, bundle=None):
                          shifted_bytes + saved[end_of_readings:-65])
             (root / "shifted-review.cmr").write_bytes(rewritten + hashlib.sha256(rewritten).hexdigest().encode() + b"\n")
             run("--open-review", "shifted-review.cmr", error="opening registers differ")
+
+            workspace = root / "declared workspace"
+            workspace.mkdir()
+            apr15, may15 = utc("2024-04-15"), utc("2024-05-15")
+            recurring = copy.deepcopy(independent)
+            recurring["plan"]["revisions"][0]["end_utc_ms"] = may15
+            write(tariff, recurring)
+            write(meter, register(monthly_steps[:5]))
+            run("--tariff", tariff, "--intervals", meter, "--as-of-utc-ms", feb15,
+                "--save-review", "seed.cmr", cwd=workspace)
+            seed = workspace / "seed.cmr"
+            seed_bytes = seed.read_bytes()
+            history_args = ("--cycle-history", seed.name)
+            roll_args = ("--roll-forward", seed.name)
+            # A history read, including an empty successor chain, never takes a write lease.
+            assert "1 verified cycle)" in run(*history_args, cwd=workspace)
+            assert sorted(item.name for item in workspace.iterdir()) == ["seed.cmr"]
+            run(*history_args, "--with-invoices", cwd=workspace, error="requires an Octopus cycle")
+            run(*roll_args, "--confirm-electricity-import", cwd=workspace, error="requires an Octopus cycle")
+            run("--roll-forward", seed, error="in the seed archive's workspace")
+            assert not (root / "meter-billing.lock").exists()
+            assert "waiting for the cycle to close" in run(*roll_args, "--as-of-utc-ms", feb15, cwd=workspace)
+            assert f"Next closing {mar15} UTC ms" in run(*roll_args, cwd=workspace)
+            second_stem, third_stem = (f"cycle-{date}" for date in (mar15, apr15))
+            second_archive = workspace / (second_stem + ".cmr")
+            third_archive = workspace / (third_stem + ".cmr")
+            second_inputs = workspace / (second_stem + ".readings.json")
+            third_inputs = workspace / (third_stem + ".readings.json")
+            write(second_inputs, shifted)
+            run(*roll_args, cwd=workspace, error="opening registers differ")
+            assert not second_archive.exists()
+            write(second_inputs, register_seed)
+            shutil.copyfile(late_invoice, workspace / (second_stem + ".invoice.json"))
+            write(third_inputs, register([(mar15, "8"), (apr15 - HOUR, "8")]))
+            run(*roll_args, "--as-of-utc-ms", apr15, cwd=workspace, error="complete readings for exactly one")
+            assert second_archive.is_file() and not third_archive.exists()
+            second_bytes = second_archive.read_bytes()
+            invoiced = run("--open-review", second_archive, "--previous-cycle", seed, cwd=workspace)
+            assert "(match)" in invoiced
+            write(third_inputs, register([(mar15, "8"), (apr15, "8")]))
+            resumed = run(*roll_args, "--as-of-utc-ms", apr15, cwd=workspace)
+            assert "1 verified, 1 saved" in resumed
+            assert run("--open-review", third_archive, "--previous-cycle", second_archive,
+                       cwd=workspace).count("Cycle estimate at closing 20.000000 USD") == 1
+            assert seed.read_bytes() == seed_bytes and second_archive.read_bytes() == second_bytes
+            history = run(*history_args, cwd=workspace)
+            assert "3 verified cycles)" in history
+            assert f"[{feb15}, {mar15}) UTC ms: 44.000000 USD (archived invoice comparison)" in history
+            assert "Estimated total 100.000000 USD" in history
+            assert "2 verified, 0 saved" in run(*roll_args, cwd=workspace)
+
+            concurrent_temp = second_archive.with_suffix(".cmr.tmp")
+            concurrent_temp.write_bytes(second_bytes)
+            run(*history_args, cwd=workspace, error="uncertain temporary output")
+            run(*roll_args, cwd=workspace, error="uncertain temporary output")
+            assert concurrent_temp.read_bytes() == second_bytes
+            concurrent_temp.unlink()
+            alias = second_archive.with_name(second_archive.name.upper())
+            if not alias.exists():
+                alias.write_bytes(seed_bytes)
+                run(*history_args, cwd=workspace, error="conflicts with the verified chain")
+                run(*roll_args, cwd=workspace, error="conflicts with the verified chain")
+                alias.unlink()
+
+                pending_workspace = root / "declared pending alias"
+                pending_workspace.mkdir()
+                (pending_workspace / seed.name).write_bytes(seed_bytes)
+                write(pending_workspace / second_inputs.name, register_seed)
+                aliased_temp = pending_workspace / concurrent_temp.name.upper()
+                aliased_temp.write_bytes(second_bytes)
+                run(*history_args, cwd=pending_workspace, error="uncertain temporary output")
+                run(*roll_args, cwd=pending_workspace, error="uncertain temporary output")
+                assert aliased_temp.read_bytes() == second_bytes
+                assert not (pending_workspace / second_archive.name).exists()
+
+            if clock_fixture:
+                next_stem = f"cycle-{may15}"
+                next_readings = workspace / (next_stem + ".readings.json")
+                write(next_readings, register([(apr15, "8"), (may15, "8")]))
+                dropping_middle = dict(os.environ, LD_PRELOAD=str(clock_fixture),
+                                       CANARY_TEST_REMOVE_COMPARISON_ON_READINGS=str(next_readings),
+                                       CANARY_TEST_COMPARISON_TO_REMOVE=str(second_archive))
+                run(*roll_args, cwd=workspace, env=dropping_middle, error="changed or disappeared during review")
+                assert not (workspace / (next_stem + ".cmr")).exists()
+                assert not (workspace / (next_stem + ".cmr.tmp")).exists()
+                second_archive.with_suffix(".cmr.held").rename(second_archive)
+                next_readings.unlink()
+
+                clock_workspace = root / "declared cutoff"
+                clock_workspace.mkdir()
+                (clock_workspace / seed.name).write_bytes(seed_bytes)
+                write(clock_workspace / second_inputs.name, register_seed)
+                clocked_temp = clock_workspace / concurrent_temp.name
+                clocked = dict(os.environ, LD_PRELOAD=str(clock_fixture),
+                               CANARY_TEST_SUCCESSOR_CUTOFF_MS=str(mar15 + 10000))
+                just_before = dict(clocked, CANARY_TEST_SUCCESSOR_CUTOFF_MS=str(mar15),
+                                   CANARY_TEST_SUCCESSOR_CLOCK_ADVANCE="1")
+                assert "waiting for the cycle to close" in run(*roll_args, cwd=clock_workspace, env=just_before)
+                assert not (clock_workspace / second_archive.name).exists()
+                run(*roll_args, cwd=clock_workspace,
+                    env=dict(clocked, CANARY_TEST_COMPARISON_CLOCK_REGRESSION="1"), error="local clock changed")
+                run(*roll_args, cwd=clock_workspace,
+                    env=dict(clocked, CANARY_TEST_ARCHIVE_TEMP_ON_FSYNC=str(clocked_temp)),
+                    error="local clock changed before archive publication")
+                assert not (clock_workspace / second_archive.name).exists() and not clocked_temp.exists()
+
+                staged_invoice = clock_workspace / (second_stem + ".invoice.json")
+                shutil.copyfile(late_invoice, staged_invoice)
+                canonical_seed = clock_workspace / f"cycle-{feb15}.cmr"
+                canonical_seed.with_suffix(".cmr.held").write_bytes(second_bytes)
+                run(*roll_args, cwd=clock_workspace,
+                    env=dict(clocked, CANARY_TEST_PUBLISH_ON_INVOICE_INPUT=str(staged_invoice),
+                             CANARY_TEST_PUBLISH_SUCCESSOR_ON_INVOICE=str(canonical_seed)),
+                    error="conflicts with the verified chain")
+                assert canonical_seed.read_bytes() == second_bytes
+                assert not (clock_workspace / second_archive.name).exists() and not clocked_temp.exists()
+                canonical_seed.unlink()
+                other_case = clock_workspace / second_archive.name.upper()
+                other_case.with_suffix(other_case.suffix + ".held").write_bytes(second_bytes)
+                run(*roll_args, cwd=clock_workspace,
+                    env=dict(clocked, CANARY_TEST_PUBLISH_ON_INVOICE_INPUT=str(staged_invoice),
+                             CANARY_TEST_PUBLISH_SUCCESSOR_ON_INVOICE=str(other_case)),
+                    error="conflicting successor appeared")
+                assert other_case.read_bytes() == second_bytes
+                assert not (clock_workspace / second_archive.name).exists() and not clocked_temp.exists()
+                other_case.unlink()
+                later = clock_workspace / third_archive.name
+                later.with_suffix(".cmr.held").write_bytes(third_archive.read_bytes())
+                run(*roll_args, cwd=clock_workspace,
+                    env=dict(clocked, CANARY_TEST_PUBLISH_ON_INVOICE_INPUT=str(staged_invoice),
+                             CANARY_TEST_PUBLISH_SUCCESSOR_ON_INVOICE=str(later)),
+                    error="conflicting successor appeared")
+                assert later.is_file() and not (clock_workspace / second_archive.name).exists()
+                assert not clocked_temp.exists()
+
+                changing_inputs = root / "declared input changes"
+                changing_inputs.mkdir()
+                (changing_inputs / seed.name).write_bytes(seed_bytes)
+                updating_readings = changing_inputs / second_inputs.name
+                arriving_invoice = changing_inputs / staged_invoice.name
+                writing_temp = changing_inputs / clocked_temp.name
+                archive_target = changing_inputs / second_archive.name
+                write(updating_readings, register_seed)
+                fixture = dict(os.environ, LD_PRELOAD=str(clock_fixture),
+                               CANARY_TEST_ARCHIVE_TEMP_ON_FSYNC=str(writing_temp))
+                for staged, replacement, problem in (
+                    (arriving_invoice, late_invoice.read_bytes(), "staged invoice changed"),
+                    (updating_readings, json.dumps(shifted).encode("ascii"), "staged meter readings changed"),
+                ):
+                    (staged.parent / (staged.name + ".held")).write_bytes(replacement)
+                    run(*roll_args, cwd=changing_inputs, error=problem,
+                        env=dict(fixture, CANARY_TEST_REPLACE_STAGED_ON_FSYNC=str(staged)))
+                    assert staged.read_bytes() == replacement
+                    assert not archive_target.exists() and not writing_temp.exists()
+                write(updating_readings, register_seed)
+                arriving_invoice.rename(arriving_invoice.with_suffix(".json.held"))
+                run(*roll_args, cwd=changing_inputs, error="staged invoice changed",
+                    env=dict(fixture, CANARY_TEST_REPLACE_STAGED_ON_FSYNC=str(arriving_invoice),
+                             CANARY_TEST_CHAIN_READ_AFTER_FSYNC=str(changing_inputs / seed.name)))
+                assert arriving_invoice.read_bytes() == late_invoice.read_bytes()
+                assert not archive_target.exists() and not writing_temp.exists()
+                assert "0 verified, 1 saved" in run(*roll_args, cwd=changing_inputs)
+                assert "(match)" in run("--open-review", archive_target, "--previous-cycle", seed.name,
+                                       cwd=changing_inputs)
+
+            second_archive.write_bytes(seed_bytes)
+            run(*history_args, cwd=workspace, error="previous demand opening and closing readings")
+            second_archive.unlink()
+            run(*history_args, cwd=workspace, error="archive gap")
+            run(*roll_args, cwd=workspace, error="archive gap")
+            second_archive.write_bytes(second_bytes)
+            third_archive.rename(workspace / (third_stem + ".cmr.tmp"))
+            run(*history_args, cwd=workspace, error="uncertain temporary output")
+            run(*roll_args, cwd=workspace, error="uncertain temporary output")
+
+            watch_workspace = root / "declared watch"
+            watch_workspace.mkdir()
+            (watch_workspace / seed.name).write_bytes(seed_bytes)
+            watch_log = watch_workspace / "watch.log"
+            watched_archive = watch_workspace / second_archive.name
+            with watch_log.open("wb") as output:
+                watcher = subprocess.Popen([cli, "meter-bill", *roll_args, "--watch-every-seconds", "1"],
+                                           cwd=watch_workspace, stdout=output, stderr=subprocess.STDOUT)
+                try:
+                    def await_watch(fragment):
+                        deadline = time.monotonic() + 12
+                        while time.monotonic() < deadline and watcher.poll() is None:
+                            if fragment in watch_log.read_text(encoding="ascii", errors="replace"):
+                                return
+                            time.sleep(0.05)
+                        assert False, watch_log.read_text(encoding="ascii", errors="replace")
+
+                    await_watch("waiting for complete meter readings")
+                    run(*roll_args, cwd=watch_workspace, error="workspace is busy")
+                    staged = watch_workspace / "ready.json"
+                    write(staged, register_seed)
+                    staged.rename(watch_workspace / second_inputs.name)
+                    await_watch("0 verified, 1 saved")
+                    changed = watch_workspace / "changed.cmr"
+                    changed.write_bytes(seed_bytes)
+                    changed.replace(watched_archive)
+                    assert watcher.wait(12) == 3
+                    assert "latest verified recurring archive changed" in watch_log.read_text(encoding="ascii")
+                    assert not (watch_workspace / third_archive.name).exists()
+                finally:
+                    if watcher.poll() is None:
+                        watcher.kill()
+                        watcher.wait(5)
 
             def absent(problem, readings=register_seed, source=first, cutoff=mar15, extra=()):
                 output = "refused-next.cmr"
@@ -903,4 +1113,8 @@ def main(cli, bundle=None):
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve() if len(sys.argv) > 2 else None)
+    cli = Path(sys.argv[1]).resolve()
+    if len(sys.argv) == 4 and sys.argv[2] == "--clock-fixture":
+        main(cli, clock_fixture=Path(sys.argv[3]).resolve(strict=True))
+    else:
+        main(cli, Path(sys.argv[2]).resolve() if len(sys.argv) > 2 else None)

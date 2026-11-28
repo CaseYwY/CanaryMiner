@@ -6,6 +6,7 @@
 #include <charconv>
 #include <csignal>
 #include <cstdint>
+#include <functional>
 
 namespace om::local_review_archive {
 
@@ -36,7 +37,8 @@ enum class ReviewSave { Written, Unavailable, Stopped, Uncertain };
 // A synced sibling is published exclusively. The CLI requires a trusted local working directory.
 template<class Stopped>
 inline ReviewSave saveWhileActive(const std::string &name, std::string_view extension, const std::string &bytes,
-                                  size_t maxBytes, const Stopped &stopped) {
+                                  size_t maxBytes, const Stopped &stopped,
+                                  const std::function<bool()> &beforePublish = {}) {
     if (!localExportName(name, extension) || bytes.size() > maxBytes)
         return ReviewSave::Unavailable;
     if (stopped()) return ReviewSave::Stopped;
@@ -54,7 +56,7 @@ inline ReviewSave saveWhileActive(const std::string &name, std::string_view exte
               WriteFile(file, bytes.data(), static_cast<DWORD>(bytes.size()), &written, nullptr) &&
               written == bytes.size() && FlushFileBuffers(file);
     if (!CloseHandle(file)) ok = false;
-    const bool cancelled = stopped();
+    const bool cancelled = stopped() || (ok && beforePublish && !beforePublish());
     if (ok && !cancelled && MoveFileExW(temporary.c_str(), path->c_str(), MOVEFILE_WRITE_THROUGH))
         return ReviewSave::Written;
     if (!DeleteFileW(temporary.c_str())) return ReviewSave::Uncertain;
@@ -78,7 +80,7 @@ inline ReviewSave saveWhileActive(const std::string &name, std::string_view exte
     }
     const bool complete = offset == bytes.size() && fsync(file) == 0;
     const bool closed = ::close(file) == 0;
-    const bool cancelled = stopped();
+    const bool cancelled = stopped() || (complete && closed && beforePublish && !beforePublish());
     const bool published = complete && closed && !cancelled &&
                            ::linkat(directory, temporary.c_str(), directory, name.c_str(), 0) == 0;
     const bool removed = ::unlinkat(directory, temporary.c_str(), 0) == 0;

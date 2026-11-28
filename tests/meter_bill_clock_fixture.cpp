@@ -14,6 +14,12 @@
 namespace {
 bool watchClockLifted = false;
 bool watchClockLiftUsed = false;
+bool archiveFlushed = false;
+
+void replaceStagedInput(const char *path) {
+    const auto held = std::string(path) + ".held";
+    if (std::rename(held.c_str(), path) != 0) std::abort();
+}
 }
 
 extern "C" int clock_gettime(clockid_t clock, struct timespec *value) noexcept {
@@ -52,12 +58,33 @@ extern "C" int clock_gettime(clockid_t clock, struct timespec *value) noexcept {
     if (cutoff <= 0) return -1;
     static unsigned realtimeSamples = 0;
     const bool elapsed = std::getenv("CANARY_TEST_SUCCESSOR_CLOCK_ADVANCE") && realtimeSamples >= 2;
-    const bool regressed = std::getenv("CANARY_TEST_COMPARISON_CLOCK_REGRESSION") && realtimeSamples >= 2;
+    const bool regressed = (archiveFlushed && !std::getenv("CANARY_TEST_REPLACE_STAGED_ON_FSYNC")) ||
+        (std::getenv("CANARY_TEST_COMPARISON_CLOCK_REGRESSION") && realtimeSamples >= 2);
     ++realtimeSamples;
     const auto ms = regressed ? cutoff - 6000 : elapsed ? cutoff : cutoff - 1;
     value->tv_sec = static_cast<time_t>(ms / 1000);
     value->tv_nsec = static_cast<long>(ms % 1000) * 1000000;
     return 0;
+}
+
+extern "C" int fsync(int fd) {
+    static const auto realSync = reinterpret_cast<decltype(&fsync)>(dlsym(RTLD_NEXT, "fsync"));
+    const auto result = realSync ? realSync(fd) : -1;
+    const auto *target = std::getenv("CANARY_TEST_ARCHIVE_TEMP_ON_FSYNC");
+    if (result == 0 && target) {
+        const auto handle = "/proc/self/fd/" + std::to_string(fd);
+        char path[4096];
+        const auto count = ::readlink(handle.c_str(), path, sizeof(path) - 1);
+        if (count >= 0) {
+            path[count] = '\0';
+            if (std::strcmp(path, target) == 0) {
+                archiveFlushed = true;
+                const auto *input = std::getenv("CANARY_TEST_REPLACE_STAGED_ON_FSYNC");
+                if (input && !std::getenv("CANARY_TEST_CHAIN_READ_AFTER_FSYNC")) replaceStagedInput(input);
+            }
+        }
+    }
+    return result;
 }
 
 extern "C" int nanosleep(const struct timespec *duration, struct timespec *remaining) {
@@ -80,6 +107,12 @@ extern "C" int open(const char *path, int flags, ...) {
         return realOpen(path, flags, mode);
     }
     const auto fd = realOpen(path, flags);
+    const auto *afterFlush = std::getenv("CANARY_TEST_CHAIN_READ_AFTER_FSYNC");
+    if (fd >= 0 && archiveFlushed && afterFlush && std::strcmp(path, afterFlush) == 0) {
+        const auto *input = std::getenv("CANARY_TEST_REPLACE_STAGED_ON_FSYNC");
+        if (input) replaceStagedInput(input);
+        archiveFlushed = false;
+    }
     const auto *lift = std::getenv("CANARY_TEST_LIFT_WATCH_CLOCK_ON_INVOICE");
     if (fd >= 0 && lift && !watchClockLiftUsed && std::strcmp(path, lift) == 0) {
         watchClockLifted = true;

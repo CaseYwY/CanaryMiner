@@ -485,6 +485,42 @@ boundary again. You can include `--as-of-utc-ms` for a historical review and `--
 a local comparison. The command preserves both archives and rejects a missing next-cycle rate.
 Use the separate Octopus workflow for captured supplier prices.
 
+#### Roll forward through staged declared cycles
+
+Keep a verified seed, its successor archives and their inputs in one private directory for
+the meter. The seed must cover one whole supply cycle and use a recurring tariff with a separate
+monthly demand reset. From that directory, run these commands.
+
+```text
+canary-miner meter-bill --roll-forward SEED.cmr
+canary-miner meter-bill --roll-forward SEED.cmr --watch-every-seconds 60
+canary-miner meter-bill --cycle-history SEED.cmr
+```
+
+Stage each finished cycle as `cycle-END.readings.json`. END is the UTC millisecond of the
+cycle close shown by the command. An optional `cycle-END.invoice.json` adds an invoice
+comparison when the archive is created. Each successful review saves `cycle-END.cmr`.
+The next run replays the archive chain before processing further readings. Each successor
+must reproduce the verified opening from its predecessor and use the same meter format and
+absolute register boundary as the direct review. Missing readings leave the next cycle pending.
+A gap, changed archive, invalid input or uncertain temporary output stops processing. Cycles
+already saved remain available. If the final check detects a change to the readings
+or invoice, the command leaves the inputs for a new review. Publish complete files by
+renaming them into place. To include an invoice in the initial review, publish it
+before the readings.
+
+The watcher uses the current clock and holds the workspace lease. Use `--watch-quiet` to
+suppress its progress output. A one-time run uses the cutoff at startup. Use `--as-of-utc-ms`
+to reproduce a historical cutoff. Each check reads at most 120 successors and creates at most
+24 archives. Run again to process more new cycles or resume from a later verified seed to
+continue beyond the replay limit. The command uses rates in the saved declaration and needs complete
+rate coverage for each new period. Account import, public rate capture and separate late
+invoice reconciliation are options of the Octopus workflow.
+
+Cycle history replays the chain without saving a file and shows the exact estimated supply
+total across the verified cycles, excluding separate export payments. It marks cycles with
+an archived invoice comparison. To see that comparison, reopen the cycle archive.
+
 ### Use a historical demand floor
 
 Set a monthly reset and add a demand charge. In Settings, select `demand_charge` and press **R**.
