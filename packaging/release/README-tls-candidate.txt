@@ -15,6 +15,9 @@ Windows adds .exe to each program name.
 
 Use the package SHA-256 from a trusted channel. Extract into a new directory.
 Start with ./bin/canary-miner version (.\bin\canary-miner.exe version on Windows).
+Use list-devices to check GPU admission in the packaged binary. RTX 5070 Ti
+requires a miner revision that admits the exact desktop model with compute
+capability 12.0.
 Copy config.tls.example.json to a private config, then review it in a terminal:
   ./bin/canary-miner settings --config FILE
   .\bin\canary-miner.exe settings --config FILE  (Windows PowerShell)
