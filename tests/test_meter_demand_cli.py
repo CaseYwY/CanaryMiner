@@ -1148,7 +1148,7 @@ def main(cli, bundle=None, clock_fixture=None):
             exporting["opening"].update(exported_kwh="0", accrued_export_payment="0")
             export_register = register(monthly_steps[:5])
             export_register["schema_version"] = 7
-            for row, value in zip(export_register["register_readings"], ("0", "0", "4", "4", "4")):
+            for row, value in zip(export_register["register_readings"], ("0", "1.2345", "4", "4", "4")):
                 row["exported_kwh"] = value
             report_export = review(exporting, export_register, feb15, archive="export-prior.cmr")
             assert "Export payment to date 4.000000 USD" in report_export
@@ -1175,13 +1175,20 @@ def main(cli, bundle=None, clock_fixture=None):
             export_seed = prior_export.read_bytes()
             write(export_workspace / (second_stem + ".readings.json"), next_export_register)
             embedded_export = dict(third_invoice_doc, schema_version=3, cycles=[
-                dict(begin_utc_ms=feb15, end_utc_ms=mar15, supply_charge="44", export_payment="1"),
+                dict(begin_utc_ms=feb15, end_utc_ms=mar15, supply_charge="44", export_payment="-1.25"),
             ])
             write(export_workspace / (second_stem + ".invoice.json"), embedded_export)
             run("--roll-forward", prior_export.name, "--as-of-utc-ms", mar15, cwd=export_workspace)
-            late_export = dict(embedded_export, cycles=[
-                dict(begin_utc_ms=jan15, end_utc_ms=feb15, supply_charge="36", export_payment="3"),
-            ])
+            # The two independent estimates are exact ties (1.2345 and 2.7655).
+            # Rounding each half away from zero gives 4.001, while rounding their sum gives 4.000.
+            late_export = dict(schema_version=4, scope=SCOPE, currency="USD",
+                supply=dict(decimal_places=2, rounding="half_even", periods=[
+                    dict(begin_utc_ms=jan15, end_utc_ms=feb15, supply_charge="36"),
+                ]),
+                export=dict(decimal_places=3, rounding="half_away_from_zero", periods=[
+                    dict(begin_utc_ms=jan15, end_utc_ms=before_close, export_payment="0.250"),
+                    dict(begin_utc_ms=before_close, end_utc_ms=jan_close, export_payment="3.125"),
+                ]))
             write(export_workspace / f"cycle-{feb15}.invoice.json", late_export)
             assert "1 saved, 1 already compared" in run("--reconcile-invoices", prior_export.name, cwd=export_workspace)
             export_history = run("--cycle-history", prior_export.name, "--with-invoices", cwd=export_workspace)
@@ -1190,7 +1197,32 @@ def main(cli, bundle=None, clock_fixture=None):
             assert "Stated supply charges total 80.00 USD" in export_history
             assert "Calculated at each invoice precision 80.00 USD" in export_history
             assert "Supply invoice matches: 2 of 2" in export_history
-            assert export_history.count("export payment") >= 2 and prior_export.read_bytes() == export_seed
+            assert "Export statements available in 2 of 2 verified cycles (3 statements)" in export_history
+            assert "Stated export payments total 2.125 USD" in export_history
+            assert "Calculated export payments at each statement precision 4.001 USD" in export_history
+            assert "Total export difference (calculated minus invoice) 1.876 USD" in export_history
+            assert "Statement net comparison unavailable" in export_history
+            assert prior_export.read_bytes() == export_seed
+            assert "Export statements available" not in run("--cycle-history", prior_export.name, cwd=export_workspace)
+
+            export_only = root / "only independent export statements"
+            export_only.mkdir()
+            (export_only / prior_export.name).write_bytes(export_seed)
+            late_export["supply"]["periods"].clear()
+            write(export_only / f"cycle-{feb15}.invoice.json", late_export)
+            assert "1 saved, 0 already compared" in run("--reconcile-invoices", prior_export.name, cwd=export_only)
+            only_history = run("--cycle-history", prior_export.name, "--with-invoices", cwd=export_only)
+            assert "Supply invoice totals cover 0 of 1" in only_history
+            assert "Export statements available in 1 of 1 verified cycles (2 statements)" in only_history
+            assert "Stated export payments total 3.375 USD" in only_history
+            assert "Total export difference (calculated minus invoice) 0.626 USD" in only_history
+            write(export_only / (second_stem + ".readings.json"), next_export_register)
+            run("--roll-forward", prior_export.name, "--as-of-utc-ms", mar15, cwd=export_only)
+            partial_history = run("--cycle-history", prior_export.name, "--with-invoices", cwd=export_only)
+            assert "Supply invoice totals cover 0 of 2" in partial_history
+            assert "Export statements available in 1 of 2 verified cycles (2 statements)" in partial_history
+            assert "Stated export payments total 3.375 USD" in partial_history
+            assert (export_only / prior_export.name).read_bytes() == export_seed
 
             exporting["plan"]["export_payment"] = dict(dynamic=[
                 dict(begin_utc_ms=jan15, end_utc_ms=feb15, published_utc_ms=jan15, rate_per_kwh="1"),

@@ -526,6 +526,7 @@ struct CompletedSupplyCycle {
 struct InvoiceReviewDetails {
     std::string report;
     std::optional<SupplyInvoiceComparison> supply;
+    std::optional<ExportStatementComparison> exported;
 };
 
 template<class Interval>
@@ -580,7 +581,8 @@ const char *reviewReadings(const std::vector<Interval> &readings, const TariffDe
             const auto start = report.size();
             if (const auto *problem = appendInvoiceComparison(*invoice, cycle - 1, opening, accrual,
                                                               declaration.plan.currency, report, exactInvoice,
-                                                              invoiceDetails ? &invoiceDetails->supply : nullptr))
+                                                              invoiceDetails ? &invoiceDetails->supply : nullptr,
+                                                              invoiceDetails ? &invoiceDetails->exported : nullptr))
                 return problem;
             if (invoiceDetails) invoiceDetails->report.append(report, start);
         }
@@ -632,7 +634,7 @@ const char *reviewIndependentInvoice(const IndependentInvoice &invoice, const st
                                      const std::vector<Interval> &readings, const TariffDeclaration &declaration,
                                      int64_t cutoff, const std::function<bool()> &stopped,
                                      std::string &report, std::string *exact,
-                                     std::optional<SupplyInvoiceComparison> *supplyComparison) {
+                                     InvoiceReviewDetails *details) {
     const auto &currency = declaration.plan.currency;
     const auto netPeriod = commonStatementPeriod(invoice);
     InvoiceTotals supply, exported;
@@ -644,7 +646,7 @@ const char *reviewIndependentInvoice(const IndependentInvoice &invoice, const st
         });
         if (found == completed.end()) return "supply statement must match a complete reviewed billing cycle from a zero opening";
         if (!appendStatement("supply charge", "supply_statement", invoice.supply.precision, statement, found->charge,
-                             currency, (netPeriod || supplyComparison) ? &supply : nullptr, report, exact))
+                             currency, (netPeriod || details) ? &supply : nullptr, report, exact))
             return "invoice comparison amount exceeds arithmetic capacity";
     }
     for (const auto &statement : invoice.exported.periods) {
@@ -654,7 +656,7 @@ const char *reviewIndependentInvoice(const IndependentInvoice &invoice, const st
         std::string quantity;
         if (!estimate.exportedKwh.format(6, &quantity) ||
             !appendStatement("export payment", "export_statement", invoice.exported.precision, statement, estimate.payment,
-                             currency, netPeriod ? &exported : nullptr, report, exact))
+                             currency, (netPeriod || details) ? &exported : nullptr, report, exact))
             return "invoice comparison amount exceeds arithmetic capacity";
         report += "  Exported usage for statement " + quantity + " kWh\n";
         if (exact) *exact += "[\"statement_exported_kwh\"," + jsonQuote(estimate.exportedKwh.numerator.text()) + "]\n";
@@ -662,8 +664,11 @@ const char *reviewIndependentInvoice(const IndependentInvoice &invoice, const st
     const auto places = (std::max)(invoice.supply.precision.places, invoice.exported.precision.places);
     if (!appendStatementNet(netPeriod, places, supply, exported, currency, report, exact))
         return "invoice comparison amount exceeds arithmetic capacity";
-    if (supplyComparison && !invoice.supply.periods.empty())
-        *supplyComparison = SupplyInvoiceComparison{supply, invoice.supply.precision.places};
+    if (details && !invoice.supply.periods.empty())
+        details->supply = SupplyInvoiceComparison{supply, invoice.supply.precision.places};
+    if (details && !invoice.exported.periods.empty())
+        details->exported = ExportStatementComparison{exported, invoice.exported.precision.places,
+                                                      invoice.exported.periods.size()};
     return nullptr;
 }
 
@@ -805,8 +810,7 @@ const char *calculateMeterReview(const ReviewOriginal &original, bool includeInv
         if (independent) {
             const auto start = review.report.size();
             if (const auto *invoiceProblem = reviewIndependentInvoice(*independent, *completed, series, review.declaration,
-                    original.cutoff, stopped, review.report, exactInvoice,
-                    invoiceDetails ? &invoiceDetails->supply : nullptr)) return invoiceProblem;
+                    original.cutoff, stopped, review.report, exactInvoice, invoiceDetails)) return invoiceProblem;
             if (invoiceDetails) invoiceDetails->report.append(review.report, start);
         }
         if (!review.prepaid) return static_cast<const char *>(nullptr);
@@ -1950,6 +1954,8 @@ struct CycleInvoiceHistory {
     InvoiceTotals totals;
     ExactDecimal aboveTotal, belowTotal;
     unsigned places = 0;
+    ExportStatementComparison exportStatements;
+    size_t cyclesWithExportStatements = 0;
 };
 
 const char *appendCycleHistory(const ReviewOriginal &original, const MeterReview &review,
@@ -1987,14 +1993,22 @@ const char *appendCycleHistory(const ReviewOriginal &original, const MeterReview
             ++invoices.comparableCycles;
             invoices.places = (std::max)(invoices.places, supply.places);
         }
+        if (details->exported) {
+            const auto &comparison = *details->exported;
+            auto &exported = invoices.exportStatements;
+            if (!exported.totals.calculated.add(comparison.totals.calculated, &exported.totals.calculated) ||
+                !exported.totals.stated.add(comparison.totals.stated, &exported.totals.stated))
+                return "cycle export statement totals exceed arithmetic capacity";
+            exported.places = (std::max)(exported.places, comparison.places);
+            exported.statements += comparison.statements;
+            ++invoices.cyclesWithExportStatements;
+        }
     }
     return nullptr;
 }
 
-const char *appendCycleInvoiceSummary(const CycleInvoiceHistory &history, size_t cycles,
-                                      const std::string &currency, std::string &report) {
-    report += "Invoice reviews available for " + std::to_string(history.reviews) + " of " +
-        std::to_string(cycles) + " verified cycles\n";
+const char *appendSupplyInvoiceSummary(const CycleInvoiceHistory &history, size_t cycles,
+                                       const std::string &currency, std::string &report) {
     report += "Supply invoice totals cover " + std::to_string(history.comparableCycles) + " of " +
         std::to_string(cycles) + " verified cycles\n";
     if (!history.comparableCycles) return nullptr;
@@ -2021,6 +2035,30 @@ const char *appendCycleInvoiceSummary(const CycleInvoiceHistory &history, size_t
     };
     appendDiscrepancy("  Calculated above invoice: ", history.aboveCycles, above);
     appendDiscrepancy("  Calculated below invoice: ", history.belowCycles, below);
+    return nullptr;
+}
+
+const char *appendCycleInvoiceSummary(const CycleInvoiceHistory &history, size_t cycles,
+                                      const std::string &currency, std::string &report) {
+    report += "Invoice reviews available for " + std::to_string(history.reviews) + " of " +
+        std::to_string(cycles) + " verified cycles\n";
+    if (const auto *problem = appendSupplyInvoiceSummary(history, cycles, currency, report)) return problem;
+    const auto &exported = history.exportStatements;
+    if (!exported.statements) return nullptr;
+
+    std::string calculated, stated, change;
+    ExactDecimal difference;
+    if (!exported.totals.calculated.formatRatio(1, exported.places, &calculated) ||
+        !exported.totals.stated.formatRatio(1, exported.places, &stated) ||
+        !exported.totals.calculated.subtract(exported.totals.stated, &difference) ||
+        !difference.formatRatio(1, exported.places, &change))
+        return "cycle export statement totals exceed the display range";
+    report += "Export statements available in " + std::to_string(history.cyclesWithExportStatements) + " of " +
+        std::to_string(cycles) + " verified cycles (" + std::to_string(exported.statements) +
+        (exported.statements == 1 ? " statement)\n" : " statements)\n");
+    report += "  Stated export payments total " + stated + " " + currency + "\n";
+    report += "  Calculated export payments at each statement precision " + calculated + " " + currency + "\n";
+    report += "  Total export difference (calculated minus invoice) " + change + " " + currency + "\n";
     return nullptr;
 }
 

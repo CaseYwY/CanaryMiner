@@ -62,6 +62,12 @@ struct SupplyInvoiceComparison {
     unsigned places;
 };
 
+struct ExportStatementComparison {
+    InvoiceTotals totals;
+    unsigned places = 0;
+    size_t statements = 0;
+};
+
 inline bool decodeInvoicePeriod(const JsonValue &row, InvoicePeriod &period) {
     const auto *begin = row.find("begin_utc_ms");
     const auto *end = row.find("end_utc_ms");
@@ -325,7 +331,8 @@ inline bool appendStatementNet(const std::optional<InvoicePeriod> &period, unsig
 inline const char *appendExportInvoiceComparison(const MeterInvoice &invoice, const InvoicePeriod &period,
                                                 const ExportInvoice &statement, const BillAccrual &accrual,
                                                 const ExactDecimal &roundedSupply, const std::string &currency,
-                                                std::string &report, std::string *exact) {
+                                                std::string &report, std::string *exact,
+                                                std::optional<ExportStatementComparison> *exported) {
     if (!accrual.exportAccrual) return "export invoice comparison requires complete export readings";
     ExactDecimal roundedExport, calculatedNet, statedNet;
     std::string exportAmount;
@@ -345,13 +352,15 @@ inline const char *appendExportInvoiceComparison(const MeterInvoice &invoice, co
         !appendExportInvoiceLine("net electricity cost", calculatedNet, statedNet, invoice.places, currency, report, exact))
         return "invoice comparison amount exceeds arithmetic capacity";
     if (exact) *exact += "]\n";
+    if (exported) *exported = ExportStatementComparison{{roundedExport, statement.exportPayment}, invoice.places, 1};
     return nullptr;
 }
 
 inline const char *appendInvoiceComparison(const MeterInvoice &invoice, size_t index, const BillOpening &opening,
                                            const BillAccrual &accrual, const std::string &currency,
                                            std::string &report, std::string *exact,
-                                           std::optional<SupplyInvoiceComparison> *supply) {
+                                           std::optional<SupplyInvoiceComparison> *supply,
+                                           std::optional<ExportStatementComparison> *exported) {
     if (index >= invoice.cycles.size()) return "invoice must list one charge for each reviewed cycle";
     if (opening.throughUtcMs != opening.cycleBeginUtcMs || !opening.importedKwh.numerator.zero() ||
         !opening.accruedSubtotal.numerator.zero() || !accrual.settledTotal)
@@ -369,7 +378,7 @@ inline const char *appendInvoiceComparison(const MeterInvoice &invoice, size_t i
         return appendAnnualReconciliation(invoice, cycle, *annual, rounded, estimate, currency, report, exact, supply);
     if (const auto *statement = std::get_if<ExportInvoice>(&cycle.charge)) {
         if (const auto *problem = appendExportInvoiceComparison(invoice, cycle.period, *statement, accrual, rounded,
-                                                                 currency, report, exact)) return problem;
+                                                                 currency, report, exact, exported)) return problem;
         if (supply) *supply = SupplyInvoiceComparison{{rounded, statement->supplyCharge}, invoice.places};
         return nullptr;
     }
