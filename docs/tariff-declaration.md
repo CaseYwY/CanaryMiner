@@ -609,9 +609,13 @@ stops processing so the input can be reviewed.
 
 History with invoices verifies both embedded and separately saved comparisons. It reports
 coverage, exact supply totals at each invoice's precision and the differences in either
-direction. Reopen a single comparison archive to inspect its complete supply and export
-details. Reconciliation holds the workspace lease, so stop the watcher before running the
-one-time command.
+direction. When export statements are available, it also reports the number of reviewed
+export statements and the number of cycles with an export statement. The export summary
+adds the stated payments and individually rounded estimates at the highest precision used.
+An independent export statement can cover part of a cycle, so the cycle count records the
+presence of export statements. Supply and export totals remain separate across the history.
+Reopen a comparison archive to inspect all of its statement periods. Reconciliation holds
+the workspace lease, so stop the watcher before running the one-time command.
 
 ### Use a historical demand floor
 
