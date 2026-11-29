@@ -13,6 +13,7 @@ namespace om {
 
 inline constexpr std::string_view marketReviewExtension = ".cmh";
 inline constexpr int maxCombinedPublicHours = 16;
+inline constexpr unsigned maxPublicBatchHours = 8;
 
 enum class MarketHourAction { Help, PublicSample, PublicSave, PublicCapture, Review, Save, Open, Combine };
 
@@ -24,6 +25,8 @@ struct MarketHourOptions {
     int dnsFlag = 0;
     int krakenFallbackFlag = 0;
     int publicEndFlag = 0;
+    int publicHoursFlag = 0;
+    unsigned publicHours = 1;
     uint64_t windowEndUtc = 0;
     uint64_t reviewCutoffUtc = 0;
     unsigned windowMinutes = 0;
@@ -49,7 +52,7 @@ inline bool parseMarketHourCli(int argc,const char *const *argv,int begin,Market
     MarketHourOptions parsed;
     if (count==1 && (option=="--help" || option=="-h")) {
         parsed.action=MarketHourAction::Help;
-    } else if (option=="--allow-public-candles" && count<=8) {
+    } else if (option=="--allow-public-candles" && count<=10) {
         parsed.action=MarketHourAction::PublicSample;
         for (int i=begin+1;i<argc;++i) {
             const std::string_view flag(argv[i]);
@@ -69,6 +72,11 @@ inline bool parseMarketHourCli(int argc,const char *const *argv,int begin,Market
                 parsed.dnsFlag=i;
             } else if (!parsed.publicEndFlag && flag=="--end-utc" && marketHourNumber(value, parsed.windowEndUtc)) {
                 parsed.publicEndFlag=i;
+            } else if (!parsed.publicHoursFlag && flag=="--hours") {
+                uint64_t hours = 0;
+                if (!marketHourNumber(value, hours) || hours < 2 || hours > maxPublicBatchHours) return false;
+                parsed.publicHoursFlag=i;
+                parsed.publicHours=static_cast<unsigned>(hours);
             } else return false;
             ++i;
         }
