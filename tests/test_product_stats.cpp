@@ -110,7 +110,7 @@ static void testPoolTransport() {
     value.fee.state = "donation";
     value.fee.transport = {{PoolTransportSecurity::VerifiedTls, PoolTransportError::None, 9443, began}, false};
     CHECK(parseJsonStrict(statsToJson(value, began + 1000), &wire, &error) && statsFromJson(wire, &decoded, &error, 20000));
-    CHECK(decoded.poolTransport.observation.effectivePort == 7048 && donationWindowObserved(decoded.fee));
+    CHECK(decoded.poolTransport.observation.effectivePort == 7048 && donationWindowObserved(decoded.fee, 20000));
     CHECK(decoded.fee.transport.observation.effectivePort == 9443 && decoded.fee.transport.observation.observedMonoMs == 19000);
     value.fee.windowActive = false;
     CHECK(!has(statsToJson(value, began + 1000), "9443") && has(statsToJson(value, began + 1000), "7048"));
@@ -126,10 +126,10 @@ static void testPoolTransport() {
     }
     CHECK(parseJsonStrict(R"({"schema":"canaryminer-stats-v1","state":"running","donation":{"enabled":true,"state":"donation","window_active":true}})",
                           &wire, &error) && statsFromJson(wire, &decoded, &error, 20000));
-    CHECK(donationWindowObserved(decoded.fee) && decoded.fee.transport.observation.security == PoolTransportSecurity::Unknown);
+    CHECK(donationWindowObserved(decoded.fee, 20000) && decoded.fee.transport.observation.security == PoolTransportSecurity::Unknown);
     CHECK(parseJsonStrict(R"({"schema":"canaryminer-stats-v1","state":"running","donation":{"enabled":true,"state":"donation","window_active":true,"transport":{"state":"verified_tls","error":"none","port":9443,"age_ms":1,"extra":"PRIVATE-data"}}})",
                           &wire, &error) && statsFromJson(wire, &decoded, &error, 20000));
-    CHECK(donationWindowObserved(decoded.fee) && decoded.fee.transport.observation.security == PoolTransportSecurity::Unknown);
+    CHECK(donationWindowObserved(decoded.fee, 20000) && decoded.fee.transport.observation.security == PoolTransportSecurity::Unknown);
     StatsPublisher publisher;StatsObserver observer(&publisher,{},"pool-fixture.test:8048","");
     const auto now=poolTransportNowMs();observer.onPoolTransportObservation({PoolTransportSecurity::VerifiedTls,PoolTransportError::None,8048,now});
     CHECK(publisher.snapshot(now+4999).poolTransport.observation.security==PoolTransportSecurity::VerifiedTls);
