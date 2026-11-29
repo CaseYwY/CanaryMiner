@@ -64,6 +64,8 @@ bounded reason such as `runtime_unavailable`, `strict_tls_required`, `dns`, or
 check uses `cancelled` (exit 130) after confirmed cleanup, or `cleanup_unconfirmed`
 (exit 8) if helper retirement could not be confirmed. Argument syntax errors
 report usage on standard error. Diagnostics may also appear on standard error.
+If writing the JSON fails, the command reports an output error and returns exit 1
+for a verified connection. Other exit codes retain their meanings.
 The JSON omits endpoint names, local paths, configuration contents, and account data.
 
 ## Connection and failure behavior

@@ -58,6 +58,11 @@ def main(cli, mode, fixture, preferences, native=None):
                             b'FORBIDDEN_DEVICE_SETUP', b'private migration')), result
             return result
 
+        def failed_output(spec, code, sink):
+            result = subprocess.run([cli_path, 'pool-tls-check', '--pool', spec, '--json'],
+                                    cwd=root, env=env, stdout=sink, stderr=subprocess.PIPE, timeout=16)
+            assert result.returncode == code and b'could not write JSON result' in result.stderr, result
+
         help_result = run('--help', code=0, message=b'--pool stratum+ssl://')
         assert b'--pool kryptex-hk-tls' in help_result.stdout
         assert b'--config FILE [--json]' in help_result.stdout
@@ -92,6 +97,10 @@ def main(cli, mode, fixture, preferences, native=None):
         url = 'stratum+ssl://echo.test:443'
         run_json('--pool', 'stratum+ssl://not-a-password@echo.test:443',
                  code=2, status='invalid', reason='invalid_endpoint')
+        full_device = Path('/dev/full')
+        if os.name == 'posix' and full_device.is_char_device():
+            with full_device.open('wb') as sink:
+                failed_output('stratum+tcp://echo.test:443', 2, sink)
         if not available:
             shutil.copy2(foreign_worker, bundled_worker)
             run('--pool', url, code=3, message=b'runtime is unavailable')
@@ -108,6 +117,16 @@ def main(cli, mode, fixture, preferences, native=None):
         shutil.copy2(foreign_worker, bundled_worker)
         run('--pool', 'stratum+ssl://ECHO.test:443', code=0, message=b'Connection closed.', public_success=True)
         run_json('--pool', url, code=0, status='verified', reason='none')
+        if os.name == 'posix':
+            if full_device.is_char_device():
+                with full_device.open('wb') as sink:
+                    failed_output(url, 1, sink)
+            reader, writer = os.pipe()
+            os.close(reader)
+            try:
+                failed_output(url, 1, writer)
+            finally:
+                os.close(writer)
         targets = (
             ('kryptex-tls', 'prl-us.kryptex.network', 8048),
             ('kryptex-hk-tls', 'prl-hk.kryptex.network', 8048),

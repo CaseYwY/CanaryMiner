@@ -169,13 +169,19 @@ int main(int argc, char **argv) {
         }
         const auto report = [&](int code, const char *reason, const char *text = nullptr) {
             if (cli.poolTlsCheckJson) {
+#if defined(SIGPIPE)
+                signal(SIGPIPE, SIG_IGN); // Preserve the exit code if the JSON reader closes its pipe.
+#endif
                 const char *status = "failed";
                 if (code == kExitOk) status = "verified";
                 else if (code == kExitUsage) status = "invalid";
                 else if (code == kExitFaultLatched) status = "cleanup_unconfirmed";
                 else if (code == 130) status = "cancelled";
-                std::printf("{\"schema\":\"canaryminer-pool-tls-check-v1\",\"status\":\"%s\",\"reason\":\"%s\"}\n",
-                            status, reason);
+                if (std::printf("{\"schema\":\"canaryminer-pool-tls-check-v1\",\"status\":\"%s\",\"reason\":\"%s\"}\n",
+                                status, reason) < 0 || std::fflush(stdout) != 0) {
+                    std::fputs("pool-tls-check: could not write JSON result\n", stderr);
+                    return code == kExitOk ? kExitRuntime : code;
+                }
             } else if (text) {
                 std::fputs(text, code == kExitOk ? stdout : stderr);
             }
