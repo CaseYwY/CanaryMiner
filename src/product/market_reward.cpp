@@ -199,6 +199,7 @@ bool renderRewardSample(const MarketRewardCapture &capture, uint64_t now, bool s
             receipt.receivedUtc > now || receipt.elapsedMs > maxRewardSampleElapsedMs ||
             !marketSampleClockContinuous(initial, previous, current) ||
             (receipt.elapsedMs >= marketRewardSampleMs && !expired) ||
+            (response.status == PublicHttpsStatus::HttpStatus && response.httpStatus == 200) ||
             response.status == PublicHttpsStatus::Cancelled || response.status > PublicHttpsStatus::InvalidJson)
             return false;
         previous = current;

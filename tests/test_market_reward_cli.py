@@ -207,6 +207,11 @@ def offline_rejected_sample(cli, root, cutoff):
     file.write_bytes(with_checksum(late_metadata))
     result = run(cli, root, "--open-review", file.name)
     assert result.returncode == 3 and not result.stdout and "archive unavailable or invalid" in result.stderr, result
+    contradictory, _ = make_sample(cutoff - 1, 1000, b"CMJSON1 10 200 0 30 0\n",
+                                                   (http[0], " | HTTP 200 | Retry-After 30 s"))
+    file.write_bytes(with_checksum(contradictory))
+    result = run(cli, root, "--open-review", file.name)
+    assert result.returncode == 3 and not result.stdout and "archive unavailable or invalid" in result.stderr, result
     file.unlink()
 
 
