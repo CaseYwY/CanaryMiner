@@ -1033,6 +1033,7 @@ struct PreparedMeterCycle {
     bool publicCapture = false;
     bool olderTaxAnnotations = false;
     bool missingImportRates = false;
+    std::size_t retiredDeclaredRates = 0;
 };
 
 JsonValue &nextTariffField(JsonValue &object, std::string_view name) {
@@ -1116,6 +1117,23 @@ bool decodeDeclaredRateUpdate(const std::string &bytes, std::string_view archive
     return true;
 }
 
+bool rateRevisionsPublishedBy(const std::vector<TariffRevision> &prices, std::size_t offset, uint64_t confirmedUtc) {
+    const int64_t confirmedMs = static_cast<int64_t>(confirmedUtc * 1000);
+    const auto published = [&](const auto &row) { return row.publishedUtcMs <= confirmedMs; };
+    for (auto at = prices.begin() + offset; at != prices.end(); ++at)
+        if (!published(*at) || !std::all_of(at->calendar.begin(), at->calendar.end(), published) ||
+            !std::all_of(at->dynamic.begin(), at->dynamic.end(), published)) return false;
+    return true;
+}
+
+std::size_t retirableImportRevisions(const TariffPlan &plan, int64_t cycleBegin) {
+    const auto day = civilDayAt(plan.clock, cycleBegin);
+    if (day.status != CivilStatus::Ok) return 0;
+    // Prorated fees can still use the rate in force at tariff midnight.
+    return static_cast<std::size_t>(std::count_if(plan.revisions.begin(), plan.revisions.end(),
+        [&](const auto &revision) { return revision.endUtcMs <= day.beginUtcMs; }));
+}
+
 bool archivedDeclaredRatesMatch(const ReviewOriginal &original, const MeterReview &review) {
     DeclaredRateUpdate update;
     if (!decodeDeclaredRateUpdate(original.declaredRates, original.previousDeclaredCycle->archiveSha256, update) ||
@@ -1125,27 +1143,27 @@ bool archivedDeclaredRatesMatch(const ReviewOriginal &original, const MeterRevie
     if (!parseJsonStrict(original.tariff, &root, nullptr)) return false;
     const auto &rows = nextTariffField(nextTariffField(root, "plan"), "revisions").items;
     const auto &prices = review.declaration.plan.revisions;
-    if (rows.size() != prices.size() || rows.size() <= update.revisions.size()) return false;
+    if (rows.size() != prices.size() || rows.size() < update.revisions.size()) return false;
     const auto offset = rows.size() - update.revisions.size();
+    if (original.retiredDeclaredRates) {
+        if (offset + original.retiredDeclaredRates > tariffDeclarationMaxRevisions ||
+            retirableImportRevisions(review.declaration.plan, original.previousDeclaredCycle->closedAt))
+            return false;
+    } else if (!offset) return false;
     if (prices[offset].beginUtcMs < original.previousDeclaredCycle->closedAt ||
         prices.back().endUtcMs != review.declaration.opening.cycleEndUtcMs) return false;
-    const int64_t confirmedMs = static_cast<int64_t>(update.confirmedUtc * 1000);
-    const auto published = [&](const auto &row) { return row.publishedUtcMs <= confirmedMs; };
-    for (auto at = prices.begin() + offset; at != prices.end(); ++at) {
-        if (!published(*at) || !std::all_of(at->calendar.begin(), at->calendar.end(), published) ||
-            !std::all_of(at->dynamic.begin(), at->dynamic.end(), published)) return false;
-    }
+    if (!rateRevisionsPublishedBy(prices, offset, update.confirmedUtc)) return false;
     return std::equal(update.revisions.begin(), update.revisions.end(), rows.begin() + offset,
                       [](const auto &a, const auto &b) { return tariffJson(a) == tariffJson(b); });
 }
 
 const char *appendDeclaredRates(JsonValue &root, const DeclaredRateUpdate &update, const TariffCycleBounds &bounds,
-                                int64_t cutoff, uint64_t previouslyConfirmedUtc) {
+                                int64_t cutoff, uint64_t previouslyConfirmedUtc, std::size_t retiring) {
     if (cutoff <= 0 || update.confirmedUtc < previouslyConfirmedUtc ||
         update.confirmedUtc > static_cast<uint64_t>(cutoff / 1000))
         return "new declared rate confirmation is outside the review cutoff";
     auto &revisions = nextTariffField(nextTariffField(root, "plan"), "revisions").items;
-    if (update.revisions.size() > tariffDeclarationMaxRevisions - revisions.size())
+    if (update.revisions.size() > tariffDeclarationMaxRevisions - (revisions.size() - retiring))
         return "new declared rates exceed the tariff revision limit";
     int64_t cursor = 0;
     if (!instant(revisions.back().find("end_utc_ms"), cursor, true) || cursor < bounds.beginUtcMs)
@@ -1157,6 +1175,7 @@ const char *appendDeclaredRates(JsonValue &root, const DeclaredRateUpdate &updat
             return "new declared rate windows must extend the schedule contiguously within the next supply cycle";
         cursor = end;
     }
+    revisions.erase(revisions.begin(), revisions.begin() + retiring);
     revisions.insert(revisions.end(), update.revisions.begin(), update.revisions.end());
     nextTariffField(root, "confirmed_utc").text = std::to_string(update.confirmedUtc);
     return nullptr;
@@ -1165,7 +1184,8 @@ const char *appendDeclaredRates(JsonValue &root, const DeclaredRateUpdate &updat
 const char *prepareNextDemandCycle(const ReviewOriginal &original, const MeterReview &earlier,
                                  const std::string &archiveSha256, bool registerOnly,
                                  const std::function<bool()> &stopped, PreparedMeterCycle &draft,
-                                 const DeclaredRateUpdate *rates = nullptr, int64_t rateCutoff = 0) {
+                                 const DeclaredRateUpdate *rates = nullptr, int64_t rateCutoff = 0,
+                                 bool allowRetirement = true) {
     if (!earlier.ending || earlier.ending->throughUtcMs != earlier.ending->cycleEndUtcMs)
         return "previous review must end at a complete supply cycle";
     JsonValue root;
@@ -1190,22 +1210,27 @@ const char *prepareNextDemandCycle(const ReviewOriginal &original, const MeterRe
         return "next tariff preparation requires declared rates without a separate prepaid or supplier-rate ledger";
 
     TariffDeclaration amended;
+    const auto &previous = earlier.declaration;
     if (rates) {
-        if (earlier.declaration.plan.tiers == TierMode::AllUnits)
+        if (previous.plan.tiers == TierMode::AllUnits)
             return "all-units tariffs require a single rate revision and cannot append declared rates";
         TariffCycleBounds bounds;
         if (const auto *problem = nextDeclaredCycleBounds(root, earlier.ending->throughUtcMs, bounds))
             return problem;
-        if (const auto *problem = appendDeclaredRates(root, *rates, bounds, rateCutoff, earlier.declaration.confirmedUtc))
+        if (allowRetirement)
+            draft.retiredDeclaredRates = retirableImportRevisions(previous.plan, bounds.beginUtcMs);
+        if (const auto *problem = appendDeclaredRates(root, *rates, bounds, rateCutoff, previous.confirmedUtc,
+                                                      draft.retiredDeclaredRates))
             return problem;
-        if (!decodeTariffDeclaration(root, &amended))
+        if (!draft.retiredDeclaredRates && !decodeTariffDeclaration(root, &amended))
             return "new declared rate revisions are invalid or unpublished at confirmation";
     }
-    const auto &declaration = rates ? amended : earlier.declaration;
+    const auto &declaration = rates && !draft.retiredDeclaredRates ? amended : previous;
+    const auto confirmedUtc = rates ? rates->confirmedUtc : declaration.confirmedUtc;
     auto next = *earlier.ending;
     bool chargedDaySplit = false;
     // The next tariff retains rates confirmed after the historical pricing cutoff.
-    const auto knownThrough = (std::max)(original.cutoff, static_cast<int64_t>(declaration.confirmedUtc * 1000));
+    const auto knownThrough = (std::max)(original.cutoff, static_cast<int64_t>(confirmedUtc * 1000));
     if (advanceTariffOpening(declaration, next, knownThrough, chargedDaySplit) != ElectricityStatus::Ok)
         return chargedDaySplit ? "a reset splits a tariff day with a daily fee" :
                                  "next supply cycle unavailable under the saved reset rule";
@@ -1222,7 +1247,7 @@ const char *prepareNextDemandCycle(const ReviewOriginal &original, const MeterRe
     const auto month = civilMonthCycleAt(reset.clock, reset.day, next.throughUtcMs);
     if (month.status != CivilStatus::Ok) return "open demand month unavailable in the saved clock";
     // Only a newly completed history row can require later confirmation of the derived opening.
-    if (declaration.plan.hasDemandHistory() && month.beginUtcMs > static_cast<int64_t>(declaration.confirmedUtc * 1000))
+    if (declaration.plan.hasDemandHistory() && month.beginUtcMs > static_cast<int64_t>(confirmedUtc * 1000))
         nextTariffField(root, "confirmed_utc").text = std::to_string(month.beginUtcMs / 1000);
     auto &billing = nextTariffField(opening, "demand_billing");
     constexpr auto exactError = "carried balance or demand cannot be represented exactly in a tariff declaration";
@@ -1261,14 +1286,36 @@ const char *prepareNextDemandCycle(const ReviewOriginal &original, const MeterRe
             if (!writeOpeningAmount(nextTariffField(lots[i], "amount"), lot.remaining)) return exactError;
         }
     }
-    const auto &revisions = declaration.plan.revisions;
-    if (revisions.back().endUtcMs < next.cycleEndUtcMs &&
-        revisions.size() == tariffDeclarationMaxRevisions) return declaredRateCapacityError;
-    draft.missingImportRates = declaration.plan.tiers != TierMode::AllUnits &&
-        revisions.back().endUtcMs < next.cycleEndUtcMs;
+    if (!rates) {
+        const auto &revisions = declaration.plan.revisions;
+        const bool expired = revisions.back().endUtcMs < next.cycleEndUtcMs;
+        if (expired && revisions.size() == tariffDeclarationMaxRevisions &&
+            !retirableImportRevisions(declaration.plan, next.cycleBeginUtcMs)) return declaredRateCapacityError;
+        draft.missingImportRates = declaration.plan.tiers != TierMode::AllUnits && expired;
+    }
     TariffDeclaration validated;
-    if (!decodeTariffDeclaration(root, &validated))
-        return "saved tariff and carried opening do not cover the next supply cycle";
+    TariffProblem problem;
+    if (!decodeTariffDeclaration(root, &validated, &problem))
+        return rates && draft.retiredDeclaredRates && problem.kind == TariffProblemKind::FuturePublication ?
+            "new declared rate revisions are invalid or unpublished at confirmation" :
+            "saved tariff and carried opening do not cover the next supply cycle";
+    if (draft.retiredDeclaredRates) {
+        const auto &oldPrices = previous.plan.revisions;
+        const auto &newPrices = validated.plan.revisions;
+        if (!sameTariffBandThresholds(oldPrices.front().bands, newPrices.front().bands))
+            return "declared rate updates cannot change import tier thresholds";
+        const auto offset = newPrices.size() - rates->revisions.size();
+        for (auto at = newPrices.begin() + offset; at != newPrices.end(); ++at)
+            if (std::any_of(oldPrices.begin(), oldPrices.end(), [&](const auto &old) { return old.key == at->key; }))
+                return "a new declared rate key matches a preceding rate revision";
+        if (!rateRevisionsPublishedBy(newPrices, offset, confirmedUtc))
+            return "new declared rate revisions are invalid or unpublished at confirmation";
+        // Recheck split-day eligibility with the new prices after validating the derived opening.
+        auto settled = *earlier.ending;
+        if (advanceTariffOpening(validated, settled, knownThrough, chargedDaySplit) != ElectricityStatus::Ok)
+            return chargedDaySplit ? "a reset splits a tariff day with a daily fee" :
+                                     "next supply cycle unavailable under the saved reset rule";
+    }
     const auto prices = validateTariffImportWindow(validated.plan, next.cycleBeginUtcMs, next.cycleEndUtcMs,
                                                    knownThrough, stopped);
     if (prices != ElectricityStatus::Ok) return electricityStatusName(prices);
@@ -1289,8 +1336,11 @@ const char *deriveSavedDeclaredCycle(const ReviewOriginal &predecessor, const Me
     if (!successor.declaredRates.empty() &&
         !decodeDeclaredRateUpdate(successor.declaredRates, link.archiveSha256, update))
         return "saved declared rate update is invalid or for a different previous review";
-    return prepareNextDemandCycle(predecessor, earlier, link.archiveSha256, false, stopped, draft,
-                                  update.revisions.empty() ? nullptr : &update, successor.cutoff);
+    if (const auto *problem = prepareNextDemandCycle(predecessor, earlier, link.archiveSha256, false, stopped, draft,
+            update.revisions.empty() ? nullptr : &update, successor.cutoff, successor.retiredDeclaredRates != 0))
+        return problem;
+    return draft.retiredDeclaredRates == successor.retiredDeclaredRates ? nullptr :
+        "saved retired rate count differs from the previous schedule";
 }
 
 const char *verifyPreviousCycleArchive(const std::filesystem::path &path, const ReviewOriginal &original,
@@ -1681,6 +1731,7 @@ constexpr auto watchedComparisonChanged = "a previously verified invoice compari
 bool sameCycleReviewInputs(const ReviewOriginal &a, const ReviewOriginal &b) {
     if (a.cutoff != b.cutoff || a.tariff != b.tariff || a.intervals != b.intervals ||
         a.supplierRates != b.supplierRates || a.prepaid != b.prepaid || a.declaredRates != b.declaredRates ||
+        a.retiredDeclaredRates != b.retiredDeclaredRates ||
         a.previous.has_value() != b.previous.has_value() ||
         a.previousCycle.has_value() != b.previousCycle.has_value() ||
         a.previousDeclaredCycle.has_value() != b.previousDeclaredCycle.has_value()) return false;
@@ -2061,6 +2112,7 @@ const char *rollDeclaredCycles(const std::filesystem::path &seed, const std::fil
             next.tariff = std::move(draft.bytes);
             next.previousDeclaredCycle = link;
             next.declaredRates = stagedRates;
+            next.retiredDeclaredRates = draft.retiredDeclaredRates;
             if (const auto *problem = prepareMeterReview(next, now, false, lateReadingError, stopped, nextReview)) return problem;
             if (const auto *problem = verifyCycleLink(next, nextReview)) return problem;
             if (const auto *problem = calculateMeterReview(next, true, stopped, nextReview)) return problem;
@@ -2977,6 +3029,7 @@ int commandMeterBill(const MeterBillOptions &options, int argc, const char *cons
                     original.tariff = std::move(draft.bytes);
                     original.previousDeclaredCycle = std::move(link);
                     original.declaredRates = std::move(declaredRateBytes);
+                    original.retiredDeclaredRates = draft.retiredDeclaredRates;
                 } else if (nextCycle) {
                     if (newDeclaredRates) return fail("declared rate updates require an independent monthly demand reset");
                     auto link = bindPreviousCycle(original, earlier, sha256Hex(bytes));

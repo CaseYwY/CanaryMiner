@@ -60,6 +60,7 @@ struct TariffBand {
     std::optional<ExactDecimal> throughKwh;  // inclusive selection for all-units; last band must be unbounded
     ExactDecimal ratePerKwh;                // signed retail currency/kWh, not asset price
 };
+bool sameTariffBandThresholds(const std::vector<TariffBand> &left, const std::vector<TariffBand> &right);
 // The caller supplies a validated progressive band schedule and scaled quantities.
 bool progressiveTierChange(const std::vector<TariffBand> &bands,const ExactDecimal &before,
                            const ExactDecimal &after,ExactDecimal &change);

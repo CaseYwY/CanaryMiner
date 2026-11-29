@@ -498,19 +498,27 @@ For a declared recurring tariff with a separate monthly demand reset, use
 - `revisions` is a nonempty array in the same format as `plan.revisions`.
   Start at the last saved rate's exclusive end. Each row must join the next
   without a gap or overlap. End exactly at the next supply close. Publication
-  times must be at or before confirmation. The declaration still allows up to
-  16 combined revisions.
+  times must be at or before confirmation.
 
 All-units tariffs require a single revision and cannot use rate appends.
 
 The update adds future import rate rows to the verified declaration and carries
-over the same demand opening and register boundaries. Existing rate rows, meter
-scope, reset schedule, demand rates and other settlement rules come from the
-preceding archive. The version 8 successor saves the original update bytes,
-the resulting tariff and the preceding archive hash. Replaying with
-`--previous-cycle` rederives that tariff and the meter boundaries, so the update
-file can be removed after a successful save. To open the successor, use a
-build that supports version 8. Existing version 7 archives still replay.
+over the same demand opening, register boundaries, import tier thresholds and
+settlement rules. Give each new revision a key distinct from the preceding
+schedule. When processing an update, the new tariff drops only import revisions
+ending on or before the start of the **tariff** day containing the new opening. A
+prorated daily fee can still use a revision active at that midnight, even when
+the supply clock starts its cycle later. The new tariff can hold up to 16
+retained and newly added revisions. The preceding archive keeps its original
+tariff and amounts.
+
+The successor saves the exact update bytes, the resulting tariff and the
+preceding archive hash. If any rate rows were dropped, a version 9 archive
+also records how many were removed. Replaying with `--previous-cycle`
+rederives the schedule and verifies that count and the meter boundaries. The
+update file can be removed after a successful save. Existing versions 7 and
+8 still replay. A successor that dropped rows requires a reader that supports
+version 9.
 If the carried demand history closes after the rate confirmation, the resulting
 tariff uses that later close as its overall confirmation. The archived update
 keeps the original rate confirmation.
@@ -549,8 +557,9 @@ Octopus workflow.
 
 If the saved import rate schedule expires, also stage a reviewed
 `cycle-END.declared-rates.json` using the format above. A watcher with complete
-readings and capacity for another revision can wait for this file. At the
-revision limit the watcher reports the exhausted schedule and exits.
+readings can wait for this file when at least one new revision can fit after
+dropping old rows. If all 16 retained revisions are still needed, it reports
+the exhausted schedule and exits.
 Publish a complete update by renaming it into
 place. The command rechecks the staged rate file before publishing the archive,
 including whether it appeared after the initial read.

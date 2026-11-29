@@ -4,6 +4,13 @@
 #include <type_traits>
 
 namespace om {
+bool sameTariffBandThresholds(const std::vector<TariffBand> &left, const std::vector<TariffBand> &right) {
+    return std::equal(left.begin(), left.end(), right.begin(), right.end(), [](const auto &a, const auto &b) {
+        return a.throughKwh.has_value() == b.throughKwh.has_value() &&
+            (!a.throughKwh || a.throughKwh->compare(*b.throughKwh) == 0);
+    });
+}
+
 namespace {
 constexpr int64_t lastUtcMs = 253402300799999LL, minuteMs = 60000, dayMs = 1440 * minuteMs;
 constexpr size_t maxTrace = 100000, maxCuts = 200000, maxExportRates = 256;
@@ -852,12 +859,8 @@ ElectricityStatus validatePlan(const TariffPlan &p, const BillOpening &s, int64_
                 threshold = *b.throughKwh;
             }
         }
-        const auto &first = p.revisions.front().bands;
-        if (r.bands.size() != first.size()) return ElectricityStatus::Unsupported;
-        for (size_t j = 0; j < first.size(); ++j) {
-            if (r.bands[j].throughKwh.has_value() != first[j].throughKwh.has_value() ||
-                (first[j].throughKwh && r.bands[j].throughKwh->compare(*first[j].throughKwh) != 0)) return ElectricityStatus::Unsupported;
-        }
+        if (!sameTariffBandThresholds(r.bands, p.revisions.front().bands))
+            return ElectricityStatus::Unsupported;
     }
     if (p.revisions.front().beginUtcMs > s.cycleBeginUtcMs || previousEnd < s.cycleEndUtcMs) return ElectricityStatus::Unavailable;
     const auto civil = civilAt(p.clock,s.throughUtcMs);

@@ -368,16 +368,16 @@ def main(cli, bundle=None, clock_fixture=None):
             assert run("--open-review", "priced-next.cmr", "--previous-cycle", expired_seed) == renewed
             assert expired_seed.read_bytes() == expired_bytes
             renewed_bytes = (root / "priced-next.cmr").read_bytes()
-            assert renewed_bytes.startswith(b"CANARY-METER-REVIEW-8\n")
+            assert renewed_bytes.startswith(b"CANARY-METER-REVIEW-9\n")
             assert update_path.read_bytes() in renewed_bytes
             body = renewed_bytes[:-65]
-            old_price = b'"base_rate_per_kwh":"1"'
-            edited = body.replace(old_price, b'"base_rate_per_kwh":"2"', 1)
+            source_part = str(len(update_path.read_bytes())).encode("ascii") + b"\n" + update_path.read_bytes()
+            edited = body.replace(b"\n1\n1\n" + source_part, b"\n1\n2\n" + source_part, 1)
             assert edited != body and len(edited) == len(body)
-            (root / "changed-prior-rate.cmr").write_bytes(edited + hashlib.sha256(edited).hexdigest().encode("ascii") + b"\n")
-            assert run("--open-review", "changed-prior-rate.cmr") == renewed
-            run("--open-review", "changed-prior-rate.cmr", "--previous-cycle", expired_seed,
-                error="previous cycle archive does not match the saved demand opening and closing readings")
+            (root / "changed-retired-count.cmr").write_bytes(edited + hashlib.sha256(edited).hexdigest().encode("ascii") + b"\n")
+            assert run("--open-review", "changed-retired-count.cmr") == renewed
+            run("--open-review", "changed-retired-count.cmr", "--previous-cycle", expired_seed,
+                error="saved retired rate count differs from the previous schedule")
             altered_source = body.replace(b'"base_rate_per_kwh": "3"', b'"base_rate_per_kwh": "4"', 1)
             assert altered_source != body and len(altered_source) == len(body)
             (root / "changed-rate-source.cmr").write_bytes(
@@ -388,10 +388,20 @@ def main(cli, bundle=None, clock_fixture=None):
             run("--prepare-next-cycle", expired_seed, "--save-tariff", "renewed-tariff.json",
                 "--declared-rates", update_path)
             prepared = json.loads((root / "renewed-tariff.json").read_bytes())
-            assert prepared["plan"]["revisions"] == [old_rate, new_rate]
+            assert prepared["plan"]["revisions"] == [new_rate]
             assert prepared["opening"]["peak_demand_kw"] == "16"
             assert prepared["opening"]["demand_billing"]["imported_kwh"] == "8"
             assert prepared["confirmed_utc"] == update["confirmed_utc"]
+            # The prior format keeps both rates, including a row wholly before the new cycle.
+            prepared["plan"]["revisions"].insert(0, old_rate)
+            legacy_tariff = json.dumps(prepared, separators=(",", ":")).encode("ascii") + b"\n"
+            _, saved_cutoff, length, parts = body.split(b"\n", 3)
+            legacy_tail = parts[int(length):].replace(b"\n1\n1\n" + source_part, b"\n1\n" + source_part, 1)
+            legacy_body = (b"CANARY-METER-REVIEW-8\n" + saved_cutoff + b"\n" +
+                           str(len(legacy_tariff)).encode("ascii") + b"\n" + legacy_tariff + legacy_tail)
+            (root / "legacy-renewed-rates.cmr").write_bytes(
+                legacy_body + hashlib.sha256(legacy_body).hexdigest().encode("ascii") + b"\n")
+            assert run("--open-review", "legacy-renewed-rates.cmr", "--previous-cycle", expired_seed) == renewed
             for changes, revision_changes, problem in (
                 ({"previous_review_sha256": "0" * 64}, {}, "different previous review"),
                 ({"confirmed_utc": mar15 // 1000 + 1}, {}, "outside the review cutoff"),
@@ -400,6 +410,7 @@ def main(cli, bundle=None, clock_fixture=None):
                 ({}, {"end_utc_ms": mar15 - MINUTE}, "do not cover the next supply cycle"),
                 ({}, {"end_utc_ms": mar15 + MINUTE}, "contiguously"),
                 ({}, {"published_utc_ms": feb15 + MINUTE}, "invalid or unpublished"),
+                ({}, {"key": old_rate["key"]}, "key matches a preceding rate revision"),
             ):
                 write(update_path, dict(update, **changes, revisions=[dict(new_rate, **revision_changes)]))
                 continue_cycle(expired_seed, next_registers, mar15, "refused-renewal.cmr",
@@ -420,6 +431,7 @@ def main(cli, bundle=None, clock_fixture=None):
             report = continue_cycle(midcycle_seed, before_and_after, mar15, "midcycle-renewal.cmr",
                                     extra=("--declared-rates", update_path))
             assert "Cycle estimate at closing 49.000000 USD" in report
+            assert (root / "midcycle-renewal.cmr").read_bytes().startswith(b"CANARY-METER-REVIEW-8\n")
             assert run("--open-review", "midcycle-renewal.cmr", "--previous-cycle", midcycle_seed) == report
             historical_policy = copy.deepcopy(expired_policy)
             historical_policy["demand_charge"]["ratchet"] = dict(lookback_months=1, fraction="0.5")
@@ -436,6 +448,25 @@ def main(cli, bundle=None, clock_fixture=None):
             assert update_path.read_bytes() in renewed_floor
             assert f'"confirmed_utc":{jan_close // 1000}'.encode("ascii") in renewed_floor
             assert run("--open-review", "renewed-with-floor.cmr", "--previous-cycle", history_seed) == report
+            progressive_policy = copy.deepcopy(expired_policy)
+            progressive_policy["plan"]["tiers"] = "progressive"
+            progressive_policy["plan"]["revisions"][0]["bands"] = [
+                dict(through_kwh="10", rate_per_kwh="0.1"), dict(through_kwh=None, rate_per_kwh="0.2")]
+            progressive_seed = root / "expired-progressive-schedule.cmr"
+            review(progressive_policy, register(monthly_steps[:5]), feb15, archive=progressive_seed.name)
+            progressive_update = dict(update, previous_review_sha256=hashlib.sha256(
+                progressive_seed.read_bytes()).hexdigest())
+            for threshold, problem in (("1", "cannot change import tier thresholds"),
+                                       ("10.00", "do not cover the next supply cycle"), ("10", None)):
+                write(update_path, dict(progressive_update, revisions=[dict(new_rate, bands=[
+                    dict(through_kwh=threshold, rate_per_kwh="0.25"), dict(through_kwh=None, rate_per_kwh="0.5")])]))
+                report = continue_cycle(progressive_seed, next_registers, mar15, "progressive-next.cmr",
+                                        extra=("--declared-rates", update_path), error=problem)
+                if problem:
+                    assert not (root / "progressive-next.cmr").exists()
+                else:
+                    assert "Cycle estimate at closing 50.500000 USD" in report
+                    assert run("--open-review", "progressive-next.cmr", "--previous-cycle", progressive_seed) == report
             all_units = copy.deepcopy(expired_policy)
             all_units["plan"]["tiers"] = "all_units"
             all_units["plan"]["revisions"][0]["bands"] = [dict(through_kwh=None, rate_per_kwh="0.1")]
@@ -454,16 +485,59 @@ def main(cli, bundle=None, clock_fixture=None):
             capacity_seed = root / "expired-schedule-at-capacity.cmr"
             review(at_capacity, register(monthly_steps[:5]), feb15, archive=capacity_seed.name)
             capacity_bytes = capacity_seed.read_bytes()
-            write(update_path, dict(update, previous_review_sha256=hashlib.sha256(capacity_bytes).hexdigest()))
-            continue_cycle(capacity_seed, next_registers, mar15, "too-many-rates.cmr",
+            capacity_update = dict(update, previous_review_sha256=hashlib.sha256(capacity_bytes).hexdigest())
+            write(update_path, capacity_update)
+            recycled = continue_cycle(capacity_seed, next_registers, mar15, "rolled-rate-window.cmr",
+                                      extra=("--declared-rates", update_path))
+            assert "Cycle estimate at closing 50.000000 USD" in recycled
+            assert run("--open-review", "rolled-rate-window.cmr", "--previous-cycle", capacity_seed) == recycled
+            assert capacity_seed.read_bytes() == capacity_bytes
+            over_capacity = copy.deepcopy(at_capacity)
+            over_capacity["plan"]["revisions"] = [
+                dict(old_rate, key=f"synthetic-active-{number}",
+                     begin_utc_ms=jan15 if number == 0 else feb15 + number * 24 * HOUR,
+                     end_utc_ms=feb15 + (number + 1) * 24 * HOUR)
+                for number in range(16)
+            ]
+            active_seed = root / "active-schedule-at-capacity.cmr"
+            review(over_capacity, register(monthly_steps[:5]), feb15, archive=active_seed.name)
+            active_bytes = active_seed.read_bytes()
+            write(update_path, dict(update, previous_review_sha256=hashlib.sha256(active_bytes).hexdigest(),
+                                    revisions=[dict(new_rate, begin_utc_ms=feb15 + 16 * 24 * HOUR)]))
+            continue_cycle(active_seed, next_registers, mar15, "too-many-rates.cmr",
                            error="exceed the tariff revision limit", extra=("--declared-rates", update_path))
             capacity_dir = root / "full rate schedule watch"
             capacity_dir.mkdir()
-            (capacity_dir / "seed.cmr").write_bytes(capacity_bytes)
+            (capacity_dir / "seed.cmr").write_bytes(active_bytes)
             (capacity_dir / f"cycle-{mar15}.readings.json").write_bytes(meter.read_bytes())
             run("--roll-forward", "seed.cmr", "--watch-every-seconds", "1", cwd=capacity_dir,
                 error="reached its rate revision limit")
             assert not (capacity_dir / f"cycle-{mar15}.cmr").exists()
+            split_clock = dict(kind="fixed_standard", fixed_offset_seconds=-6 * 3600)
+            split_open, split_close, split_next = (instant + 6 * HOUR for instant in (jan15, feb15, mar15))
+            split_policy = copy.deepcopy(expired_policy)
+            split_policy["reset_policy"].update(clock=split_clock, daily_fee_allocation="prorate_by_cycle_minutes")
+            split_policy["opening"].update(cycle_begin_utc_ms=split_open, cycle_end_utc_ms=split_close,
+                                           through_utc_ms=split_open)
+            early = dict(old_rate, begin_utc_ms=jan15, end_utc_ms=feb15, charge_per_civil_day="2")
+            midnight = dict(old_rate, key="split-midnight", begin_utc_ms=feb15, end_utc_ms=split_close,
+                            charge_per_civil_day="4")
+            split_policy["plan"]["revisions"] = [early, midnight]
+            split_seed = root / "split-midnight-seed.cmr"
+            review(split_policy, register([(split_open, "0"), (split_close, "0")]),
+                   split_close, archive=split_seed.name)
+            split_update = dict(new_rate, key="split-next", begin_utc_ms=split_close, end_utc_ms=split_next,
+                                charge_per_civil_day="8")
+            write(update_path, dict(update, previous_review_sha256=hashlib.sha256(split_seed.read_bytes()).hexdigest(),
+                                    revisions=[split_update]))
+            run("--prepare-next-cycle", split_seed, "--save-tariff", "split-midnight-tariff.json",
+                "--declared-rates", update_path)
+            split_draft = json.loads((root / "split-midnight-tariff.json").read_bytes())
+            assert split_draft["plan"]["revisions"] == [midnight, split_update]
+            split_report = continue_cycle(split_seed, register([(split_close, "0"), (split_next, "0")]),
+                                          split_next, "split-midnight-next.cmr", extra=("--declared-rates", update_path))
+            assert "Cycle estimate at closing 249.000000 USD" in split_report
+            assert run("--open-review", "split-midnight-next.cmr", "--previous-cycle", split_seed) == split_report
             write(update_path, update)
 
             renewal_workspace = root / "renewal-workspace"
@@ -494,6 +568,26 @@ def main(cli, bundle=None, clock_fixture=None):
             history = run("--cycle-history", "seed.cmr", cwd=renewal_workspace)
             assert "2 verified cycles" in history
             assert (renewal_workspace / "seed.cmr").read_bytes() == expired_bytes
+            renewed_slot = renewal_workspace / (renewal_stem + ".cmr")
+            saved_renewal = renewed_slot.read_bytes()
+            april_close = utc("2024-04-15T00:00:00")
+            april_slot = renewal_workspace / f"cycle-{april_close}.cmr"
+            write(april_slot.with_suffix(".readings.json"), register([(mar15, "10"), (april_close, "10")]))
+            april_rates = april_slot.with_suffix(".declared-rates.json")
+            write(april_rates, dict(update, previous_review_sha256=hashlib.sha256(saved_renewal).hexdigest(),
+                                   confirmed_utc=mar15 // 1000, revisions=[dict(new_rate, key="synthetic-april",
+                                       begin_utc_ms=mar15, end_utc_ms=april_close, published_utc_ms=mar15)]))
+            write(april_slot.with_suffix(".invoice.json"),
+                  dict(schema_version=1, scope=SCOPE, currency="USD", decimal_places=2, rounding="half_even",
+                       cycles=[dict(begin_utc_ms=mar15, end_utc_ms=april_close, supply_charge="20")]))
+            assert "1 verified, 1 saved" in run("--roll-forward", "seed.cmr", "--as-of-utc-ms", april_close,
+                                              cwd=renewal_workspace)
+            april_rates.unlink()
+            assert april_slot.read_bytes().startswith(b"CANARY-METER-REVIEW-9\n")
+            april_review = run("--open-review", april_slot, "--previous-cycle", renewed_slot, cwd=renewal_workspace)
+            assert "Cycle estimate at closing 20.000000 USD" in april_review and "(match)" in april_review
+            assert "3 verified cycles" in run("--cycle-history", "seed.cmr", "--with-invoices", cwd=renewal_workspace)
+            assert renewed_slot.read_bytes() == saved_renewal
 
             late_invoice = root / "late-invoice.json"
             write(late_invoice, dict(schema_version=1, scope=SCOPE, currency="USD", decimal_places=2,
@@ -788,7 +882,7 @@ def main(cli, bundle=None, clock_fixture=None):
 
             rate_watch = root / "declared rate watch"
             rate_watch.mkdir()
-            (rate_watch / "seed.cmr").write_bytes(expired_bytes)
+            (rate_watch / "seed.cmr").write_bytes(capacity_bytes)
             rate_readings = rate_watch / (renewal_stem + ".readings.json")
             rate_readings.write_text("not JSON", encoding="ascii")
             run("--roll-forward", "seed.cmr", "--watch-every-seconds", "1", cwd=rate_watch,
@@ -803,7 +897,7 @@ def main(cli, bundle=None, clock_fixture=None):
                     await_watch(watcher, rate_log, "waiting for a declared rate update")
                     assert not (rate_watch / (renewal_stem + ".cmr")).exists()
                     ready = rate_watch / "rate-update-ready.json"
-                    write(ready, update)
+                    write(ready, capacity_update)
                     ready.rename(rate_watch / staged_rates.name)
                     await_watch(watcher, rate_log, "0 verified, 1 saved")
                     result = run("--open-review", renewal_stem + ".cmr", "--previous-cycle", "seed.cmr", cwd=rate_watch)
