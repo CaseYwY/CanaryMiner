@@ -74,6 +74,8 @@ add_test(NAME meter_annual_cycle_cli COMMAND ${Python3_EXECUTABLE} -B ${R}/tests
 set_tests_properties(meter_annual_cycle_cli PROPERTIES TIMEOUT 90)
 add_test(NAME meter_bimonthly_cli COMMAND ${Python3_EXECUTABLE} -B ${R}/tests/test_meter_bimonthly_cli.py $<TARGET_FILE:test_pearl_cuda_cli_host>)
 set_tests_properties(meter_bimonthly_cli PROPERTIES TIMEOUT 60)
+add_test(NAME meter_declared_cycle_cli COMMAND ${Python3_EXECUTABLE} -B ${R}/tests/test_meter_declared_cycle_cli.py $<TARGET_FILE:test_pearl_cuda_cli_host>)
+set_tests_properties(meter_declared_cycle_cli PROPERTIES TIMEOUT 45)
 add_test(NAME meter_seasonal_cli COMMAND ${Python3_EXECUTABLE} -B ${R}/tests/test_meter_seasonal_cli.py $<TARGET_FILE:test_pearl_cuda_cli_host>)
 set_tests_properties(meter_seasonal_cli PROPERTIES TIMEOUT 60)
 add_test(NAME meter_component_cli COMMAND ${Python3_EXECUTABLE} -B ${R}/tests/test_meter_component_cli.py $<TARGET_FILE:test_pearl_cuda_cli_host>)

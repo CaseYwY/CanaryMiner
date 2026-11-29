@@ -1,0 +1,229 @@
+"""Exercise recurring declared supply cycles through the installed meter-bill command."""
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+
+from test_meter_bill_named_cli import HOUR, SCOPE, plan, register, utc
+
+
+UTC = {"kind": "utc", "fixed_offset_seconds": 0}
+
+
+def main(cli):
+    with tempfile.TemporaryDirectory(prefix="canary-declared-cycle-") as folder:
+        root = Path(folder)
+        tariff = root / "private schedule.json"
+        meter = root / "private registers.json"
+
+        def write(path, data):
+            path.write_text(json.dumps(data), encoding="ascii")
+
+        def invoke(*args, cwd=root, error=None):
+            result = subprocess.run([cli, "meter-bill", *map(str, args)], cwd=cwd,
+                                    capture_output=True, text=True, timeout=15)
+            assert all(value not in result.stdout + result.stderr for value in
+                       (str(root), tariff.name, meter.name, SCOPE, "FORBIDDEN_DEVICE_SETUP")), result
+            if error:
+                assert result.returncode == 3 and not result.stdout and error in result.stderr, result
+            else:
+                assert result.returncode == 0 and result.stdout and not result.stderr, result
+            return result.stdout
+
+        def seed(directory, declaration, readings, closing):
+            directory.mkdir()
+            write(tariff, declaration)
+            write(meter, readings)
+            source = directory / "seed.cmr"
+            report = invoke("--tariff", tariff, "--intervals", meter, "--as-of-utc-ms", closing,
+                            "--save-review", source.name, cwd=directory)
+            return source, report
+
+        begin = utc("2024-01-01T00:00:00")
+        end = utc("2024-02-01T00:00:00")
+        following = utc("2024-03-01T00:00:00")
+        monthly = {"monthly_day": 1, "clock": UTC}
+        declaration = plan(begin, begin, end, UTC, monthly, following)
+        declaration["schema_version"] = 2
+        source, baseline = seed(root / "monthly", declaration, register([(begin, "10"), (end, "14")]), end)
+        assert "Cycle estimate at closing 4.000000 USD" in baseline
+        original = source.read_bytes()
+        digest = hashlib.sha256(original).hexdigest()
+        invoke("--prepare-next-cycle", source, "--save-register", "opening.json")
+        assert json.loads((root / "opening.json").read_text()) == register([(end, "14")])
+        invoke("--prepare-next-cycle", source, "--save-tariff", "following.json")
+        opening = json.loads((root / "following.json").read_text())["opening"]
+        assert opening["key"] == "meter-next-" + digest
+        assert (opening["cycle_begin_utc_ms"], opening["through_utc_ms"], opening["cycle_end_utc_ms"]
+                ) == (end, end, following)
+        assert opening["imported_kwh"] == opening["accrued_subtotal"] == "0"
+        write(meter, register([(end, "14"), (following, "17")]))
+        report = invoke("--next-cycle-review", source, "--intervals", meter, "--as-of-utc-ms", following,
+                        "--save-review", "next.cmr")
+        assert "Cycle estimate at closing 3.000000 USD" in report
+        assert invoke("--open-review", "next.cmr", "--previous-cycle", source) == report
+        write(meter, register([(end, "13"), (following, "17")]))
+        invoke("--next-cycle-review", source, "--intervals", meter, "--as-of-utc-ms", following,
+               "--save-review", "wrong-register.cmr", error="opening registers differ")
+        assert not (root / "wrong-register.cmr").exists()
+        assert source.read_bytes() == original
+
+        following_stem = f"cycle-{following}"
+        workspace = source.parent
+        inputs = workspace / (following_stem + ".readings.json")
+        staged = register([(end, "14"), (following, "17")])
+        write(inputs, staged)
+        assert "1 saved" in invoke("--roll-forward", source.name, "--as-of-utc-ms", following, cwd=workspace)
+        successor = workspace / (following_stem + ".cmr")
+        assert invoke("--open-review", successor, "--previous-cycle", source) == report
+        assert "Estimated total 7.000000 USD" in invoke("--cycle-history", source.name, cwd=workspace)
+        invoice = workspace / (following_stem + ".invoice.json")
+        write(invoice, dict(schema_version=1, scope=SCOPE, currency="USD", decimal_places=2, rounding="half_even",
+                            cycles=[dict(begin_utc_ms=end, end_utc_ms=following, supply_charge="3.01")]))
+        assert "1 saved" in invoke("--reconcile-invoices", source.name, cwd=workspace)
+        compared = workspace / (following_stem + ".compared.cmr")
+        assert "3.01 USD" in invoke("--open-review", compared, "--previous-cycle", source)
+        history = invoke("--cycle-history", source.name, "--with-invoices", cwd=workspace)
+        assert "Supply invoice totals cover 1 of 2" in history and "3.01 USD" in history, history
+        assert source.read_bytes() == original and successor.read_bytes() == (root / "next.cmr").read_bytes()
+        assert json.loads(inputs.read_text()) == staged and invoice.exists()
+
+        watched = root / "ordinary watch"
+        watched.mkdir()
+        watch_seed = watched / source.name
+        watch_seed.write_bytes(original)
+        log = watched / "watch.log"
+        with log.open("wb") as output:
+            watcher = subprocess.Popen([cli, "meter-bill", "--roll-forward", source.name,
+                                        "--watch-every-seconds", "1"], cwd=watched, stdout=output,
+                                       stderr=subprocess.STDOUT)
+            try:
+                def await_log(fragment):
+                    deadline = time.monotonic() + 8
+                    while time.monotonic() < deadline:
+                        text = log.read_text(encoding="ascii")
+                        if fragment in text:
+                            return
+                        assert watcher.poll() is None, text
+                        time.sleep(0.025)
+                    raise AssertionError(log.read_text(encoding="ascii"))
+
+                await_log("waiting for complete meter readings")
+                ready = watched / "ready.json"
+                write(ready, staged)
+                ready.rename(watched / inputs.name)
+                await_log("1 saved")
+                current = watched / successor.name
+                watched_bytes = current.read_bytes()
+                watched_report = invoke("--open-review", current, "--previous-cycle", watch_seed)
+                assert "Cycle estimate at closing 3.000000 USD" in watched_report
+                current.rename(watched / "saved-by-test.cmr")
+                assert watcher.wait(8) == 3 and "previously verified recurring archive" in log.read_text(encoding="ascii")
+            finally:
+                if watcher.poll() is None:
+                    watcher.kill()
+                    watcher.wait(5)
+        assert watch_seed.read_bytes() == original
+        assert (watched / "saved-by-test.cmr").read_bytes() == watched_bytes
+
+        def verify_adjacent(source, readings, closes, expected, name, *extra):
+            write(meter, readings)
+            report = invoke("--next-cycle-review", source, "--intervals", meter, "--as-of-utc-ms", closes,
+                            "--save-review", name, *extra)
+            assert expected in report, report
+            assert invoke("--open-review", name) == invoke("--open-review", name, "--previous-cycle", source) == report
+            return report
+
+        demand = plan(begin, begin, end, UTC, monthly, following)
+        demand["schema_version"] = 10
+        demand["demand_charge"] = dict(window_minutes=60, offset_minutes=0, published_utc_ms=begin,
+                                       rate_per_kw="5", ratchet=dict(lookback_months=1, fraction="0.8"))
+        demand["opening"].update(peak_demand_kw="0",
+                                  demand_history=[dict(cycle_end_utc_ms=begin, peak_kw="10")])
+        demand_seed, demand_report = seed(root / "supply demand", demand,
+                                          register([(begin, "10"), (begin + HOUR, "14"), (end, "14")]), end)
+        assert "Demand ratchet floor 8.000000 kW" in demand_report
+        invoke("--prepare-next-cycle", demand_seed, "--save-tariff", "demand.json")
+        demand_draft = json.loads((root / "demand.json").read_text())
+        assert demand_draft["confirmed_utc"] == end // 1000
+        assert demand_draft["opening"]["peak_demand_kw"] == "0"
+        assert demand_draft["opening"]["demand_history"] == [dict(cycle_end_utc_ms=end, peak_kw="4")]
+        inherited = verify_adjacent(demand_seed, register([(end, "14"), (end + HOUR, "16"), (following, "16")]),
+                                    following, "Cycle estimate at closing 18.000000 USD", "demand.cmr")
+        assert "Demand ratchet floor 3.200000 kW" in inherited
+
+        bimonthly = {"bimonthly_start_month": 1, "bimonthly_day": 1, "clock": UTC}
+        may = utc("2024-05-01")
+        two = plan(begin, begin, following, UTC, bimonthly, may)
+        two["schema_version"] = 6
+        two["plan"]["tiers"] = "all_units"
+        two["plan"]["revisions"][0].update(base_rate_per_kwh="0",
+            bands=[dict(through_kwh="100", rate_per_kwh="0.1"), dict(through_kwh=None, rate_per_kwh="0.2")])
+        two_seed, two_report = seed(root / "two-month", two, register([(begin, "0"), (following, "180")]), following)
+        assert "Cycle estimate at closing 18.000000 USD" in two_report, two_report
+        verify_adjacent(two_seed, register([(following, "180"), (may, "420")]),
+                        may, "Cycle estimate at closing 48.000000 USD", "bimonthly.cmr")
+
+        end_year, following_year = utc("2025-01-01"), utc("2026-01-01")
+        annual = {"annual_month": 1, "annual_day": 1, "clock": UTC}
+        year = plan(begin, begin, end_year, UTC, annual, following_year)
+        year["schema_version"] = 5
+        year["plan"]["tiers"] = "progressive"
+        year["plan"]["revisions"][0].update(base_rate_per_kwh="0",
+            bands=[dict(through_kwh="100", rate_per_kwh="0.1"), dict(through_kwh=None, rate_per_kwh="0.2")])
+        year_seed, year_report = seed(root / "annual", year, register([(begin, "20"), (end_year, "170")]), end_year)
+        assert "Cycle estimate at closing 20.000000 USD" in year_report, year_report
+        verify_adjacent(year_seed, register([(end_year, "170"), (following_year, "290")]),
+                        following_year, "Cycle estimate at closing 14.000000 USD", "annual.cmr")
+
+        def paired(points):
+            document = register([(at, imported) for at, imported, _ in points])
+            document["schema_version"] = 7
+            for row, (_, _, exported) in zip(document["register_readings"], points):
+                row["exported_kwh"] = exported
+            return document
+
+        exporting = plan(begin, begin, end, UTC, monthly)
+        exporting["schema_version"] = 14
+        exporting["opening"].update(exported_kwh="0", accrued_export_payment="0")
+        exporting["plan"]["export_payment"] = dict(dynamic=[
+            dict(begin_utc_ms=begin, end_utc_ms=end, published_utc_ms=begin, rate_per_kwh="0.5"),
+        ])
+        export_seed, export_report = seed(root / "paired supply and export", exporting,
+                                           paired([(begin, "10", "20"), (end, "14", "22")]), end)
+        assert "Export payment to date 1.000000 USD" in export_report
+        invoke("--prepare-next-cycle", export_seed, "--save-register", "paired-opening.json")
+        assert json.loads((root / "paired-opening.json").read_text()) == paired([(end, "14", "22")])
+        update = root / "renewal.json"
+        new_import = dict(exporting["plan"]["revisions"][0], key="newly-reviewed-period", begin_utc_ms=end,
+                          end_utc_ms=following, published_utc_ms=end, base_rate_per_kwh="2")
+        new_export = dict(begin_utc_ms=end, end_utc_ms=following, published_utc_ms=end, rate_per_kwh="-0.5")
+        write(update, dict(schema_version=2, previous_review_sha256=hashlib.sha256(export_seed.read_bytes()).hexdigest(),
+                           confirmed_utc=end // 1000, revisions=[new_import], export_rates=[new_export]))
+        paired_successor = paired([(end, "14", "22"), (following, "17", "24")])
+        renewed = verify_adjacent(export_seed, paired_successor, following, "Cycle estimate at closing 6.000000 USD",
+                                   "paired.cmr", "--declared-rates", update)
+        assert "Export payment to date -1.000000 USD" in renewed
+        assert update.read_bytes() in (root / "paired.cmr").read_bytes()
+        paired_workspace = export_seed.parent
+        write(paired_workspace / (following_stem + ".readings.json"), paired_successor)
+        staged_update = paired_workspace / (following_stem + ".declared-rates.json")
+        staged_update.write_bytes(update.read_bytes())
+        assert "1 saved" in invoke("--roll-forward", export_seed.name, "--as-of-utc-ms", following,
+                                   cwd=paired_workspace)
+        assert (paired_workspace / (following_stem + ".cmr")).read_bytes() == (root / "paired.cmr").read_bytes()
+        assert staged_update.read_bytes() == update.read_bytes()
+
+        explicit = plan(begin, begin, end, UTC)
+        explicit["schema_version"] = 1
+        explicit_seed, _ = seed(root / "explicit", explicit, register([(begin, "0"), (end, "1")]), end)
+        invoke("--prepare-next-cycle", explicit_seed, "--save-tariff", "explicit.json", error="recurring supply reset")
+        assert not (root / "explicit.json").exists()
+        print("Declared recurring supply CLI: monthly, two-month, annual, watcher, invoice, ratchet and renewal passed")
+
+
+if __name__ == "__main__":
+    main(Path(sys.argv[1]).resolve())
