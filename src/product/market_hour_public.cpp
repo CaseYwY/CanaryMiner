@@ -45,8 +45,7 @@ int commandPublicMarketHour(const MarketHourOptions &options, const std::filesys
         if (!latest) return hourError("local UTC clock unavailable");
         const bool requestedWindow = options.publicEndFlag != 0;
         const auto end = requestedWindow ? options.windowEndUtc : latest;
-        if ((requestedWindow && !publicHourEndSelectable(initial.second, end)) ||
-            end <= chunks * marketHourSeconds)
+        if (!publicMarketCaptureWindow(initial.second, minutes, end))
             return hourError("requested end must be a completed UTC minute boundary with the full preceding window");
 
         const auto fetch = marketProcessFetch(helper);

@@ -1,5 +1,6 @@
 #pragma once
 #include "market_data.h"
+#include "market_window_time.h"
 
 namespace om::market_detail {
 
@@ -8,7 +9,7 @@ inline MarketWindow minuteWindowBounds(uint64_t start, uint64_t end) {
     result.startUtc = start;
     result.endUtc = end;
     if (start && start % 60 == 0 && end % 60 == 0 && end > start &&
-        end - start <= 719 * 60 && end <= 253402300799ULL)
+        end - start <= maxPublicWindowMinutes * 60 && end <= marketUtcLimit)
         result.expected = static_cast<unsigned>((end - start) / 60);
     return result;
 }

@@ -6,6 +6,7 @@ using namespace om;
 namespace {
 using S=OptimizationScheduleState;using O=OptimizationOutcome;using C=OptimizationCompletion;
 constexpr int64_t T=1793145600000LL;
+constexpr uint64_t startUtcSeconds=static_cast<uint64_t>(T)/1000;
 OptimizationTime at(uint64_t elapsed){return {T+static_cast<int64_t>(elapsed),1000+elapsed};}
 OptimizationSchedulePolicy policy(){OptimizationSchedulePolicy p;p.enabled=true;p.evaluationMs=10000;p.marketRefreshMs=p.retestReviewMs=60000;p.retryMs=1000;p.operationTimeoutMs=500;p.maximumRetries=2;return p;}
 bool empty(const OptimizationSchedulePoll &p){for(const auto &request:p.requests)if(request)return false;return true;}
@@ -18,12 +19,15 @@ int main(){
     for(auto change:std::vector<std::function<void(OptimizationSchedulePolicy &)>>{
         [](auto &p){p.marketRefreshMs=59999;},[](auto &p){p.marketRefreshMs=86400001;},[](auto &p){p.evaluationMs=999;},[](auto &p){p.evaluationMs=86400001;},
         [](auto &p){p.retestReviewMs=1;},[](auto &p){p.retestReviewMs=2592000001ULL;},[](auto &p){p.retryMs=999;},[](auto &p){p.retryMs=3600001;},
-        [](auto &p){p.operationTimeoutMs=499;},[](auto &p){p.operationTimeoutMs=60001;},[](auto &p){p.maximumRetries=4;}}){
+        [](auto &p){p.operationTimeoutMs=499;},[](auto &p){p.operationTimeoutMs=60001;},[](auto &p){p.maximumRetries=4;},
+        [](auto &p){p.marketLookbackMinutes=0;},[](auto &p){p.marketLookbackMinutes=720;}}){
         auto p=policy();change(p);OptimizationSchedule invalid(p,session,token);CHECK(!validOptimizationSchedulePolicy(p)&&!invalid.start(at(0))&&invalid.snapshot().state==S::Faulted);}
     // Initial market/evaluation requests have independent flights and schedules. Retesting starts as a later review reminder.
     {OptimizationSchedule q(policy(),session,token);CHECK(q.snapshot().state==S::Dormant&&empty(q.poll(at(0)))&&q.start(at(0))&&!q.start(at(0)));
         auto poll=q.poll(at(0));CHECK(poll.requests[0]&&poll.requests[1]&&!poll.requests[2]);const auto market=*poll.requests[0],eval=*poll.requests[1];
         CHECK(market.generation==token.epoch&&market.sequence!=eval.sequence&&market.deadlineMonoMs==1500&&market.attempt==0);
+        CHECK(market.marketWindow&&market.marketWindow->endUtc==startUtcSeconds-60&&
+              market.marketWindow->startUtc==market.marketWindow->endUtc-8*3600&&!eval.marketWindow);
         CHECK(empty(q.poll(at(0)))&&q.complete(market,O::Complete,at(50))==C::Accepted&&q.complete(eval,O::Retryable,at(50))==C::Accepted);
         CHECK(q.snapshot().lanes[0].dueMonoMs==61000&&q.snapshot().lanes[1].dueMonoMs==2050&&empty(q.poll(at(1049))));
         poll=q.poll(at(1050));CHECK(poll.requests[1]&&poll.requests[1]->attempt==1&&!poll.requests[0]);const auto retry=*poll.requests[1];
@@ -34,13 +38,52 @@ int main(){
         CHECK(q.complete(retry,O::Complete,at(10000))==C::WrongTicket&&q.complete(*poll.requests[1],O::Rejected,at(10010))==C::Accepted);
         poll=q.poll(at(60000));CHECK(poll.requests[0]&&poll.requests[1]&&poll.requests[2]);
         CHECK(q.complete(*poll.requests[2],O::Retryable,at(60001))==C::Accepted&&q.snapshot().lanes[2].dueMonoMs==121000&&q.snapshot().lanes[2].retriesUsed==0);}
+    // The retry crosses the settlement guard and keeps the target from the original attempt.
+    {auto config=policy();config.marketLookbackMinutes=61;config.retryMs=5000;OptimizationSchedule q(config,session,token);
+        CHECK(q.start(at(0)));config.marketLookbackMinutes=1;
+        const auto market=q.poll(at(4999)).requests[0].value();
+        CHECK(market.marketWindow&&market.marketWindow->endUtc==startUtcSeconds-60&&
+              market.marketWindow->startUtc==market.marketWindow->endUtc-61*60);
+        auto changed=market;changed.marketWindow.value().endUtc+=60;
+        CHECK(q.complete(changed,O::Complete,at(5000))==C::WrongTicket&&q.snapshot().lanes[0].pending);
+        changed=market;changed.marketWindow.reset();
+        CHECK(q.complete(changed,O::Complete,at(5000))==C::WrongTicket);
+        CHECK(q.complete(market,O::Retryable,at(5000))==C::Accepted);
+        CHECK(!q.poll(at(9999)).requests[0]);const auto retry=q.poll(at(10000)).requests[0].value();
+        CHECK(retry.attempt==1&&retry.sequence!=market.sequence&&retry.marketWindow==market.marketWindow);
+        CHECK(q.complete(market,O::Complete,at(10001))==C::WrongTicket);
+        CHECK(q.complete(retry,O::Complete,at(10001))==C::Accepted);
+        const auto almost=q.poll(at(64998));
+        CHECK(!almost.requests[0]&&almost.requests[2]&&!almost.requests[2]->marketWindow);
+        const auto next=q.poll(at(64999));
+        CHECK(next.requests[0]&&next.requests[0]->attempt==0&&next.requests[0]->marketWindow&&
+              next.requests[0]->marketWindow->endUtc==startUtcSeconds&&
+              next.requests[0]->marketWindow->startUtc==startUtcSeconds-61*60);
+    }
+    for(unsigned minutes:{1u,719u}){
+        auto config=policy();config.marketLookbackMinutes=minutes;OptimizationSchedule q(config,session,token);
+        CHECK(q.start(at(5000)));const auto market=q.poll(at(5000)).requests[0];
+        CHECK(market&&market->marketWindow&&market->marketWindow->endUtc==startUtcSeconds&&
+              market->marketWindow->startUtc==startUtcSeconds-minutes*60);
+    }
+    {OptimizationSchedulePolicy config;config.enabled=true;OptimizationSchedule q(config,session,token);
+        CHECK(q.start(at(5000)));const auto initial=q.poll(at(5000)).requests[0].value();
+        CHECK(q.complete(initial,O::Complete,at(5001))==C::Accepted);
+        CHECK(!q.poll(at(3604999)).requests[0]);const auto hourly=q.poll(at(3605000)).requests[0];
+        CHECK(hourly&&hourly->marketWindow&&hourly->marketWindow->endUtc==startUtcSeconds+3600&&
+              hourly->marketWindow->startUtc==startUtcSeconds-7*3600);}
+    {auto config=policy();config.marketLookbackMinutes=719;OptimizationSchedule q(config,session,token);
+        const OptimizationTime early{43205000,1000};
+        CHECK(q.start(early));const auto invalid=q.poll(early);
+        CHECK(invalid.state==S::ClockFault&&empty(invalid)&&!q.snapshot().lanes[0].pending);}
     // Expiry revokes a request exactly once, but cannot manufacture reaping or free a slot for overlapping replacement.
     {OptimizationSchedule q(policy(),session,token);CHECK(q.start(at(0)));const auto first=q.poll(at(0));const auto market=*first.requests[0];
         CHECK(q.complete(*first.requests[1],O::Complete,at(1))==C::Accepted);auto p=q.poll(at(499));CHECK(!p.cancellations[0]);
         p=q.poll(at(500));CHECK(p.cancellations[0]&&p.cancellations[0]->sequence==market.sequence&&q.snapshot().lanes[0].pending&&q.snapshot().lanes[0].cancellationRequested);
         CHECK(!q.poll(at(501)).cancellations[0]);p=q.poll(at(200000));CHECK(!p.requests[0]&&q.snapshot().lanes[0].pending->sequence==market.sequence&&p.requests[1]&&p.requests[2]);
         CHECK(q.complete(market,O::Complete,at(200001))==C::Expired&&q.snapshot().lanes[0].lastExpired&&!q.snapshot().lanes[0].pending);
-        p=q.poll(at(201001));CHECK(p.requests[0]&&p.requests[0]->attempt==1&&p.requests[0]->sequence!=market.sequence);
+        p=q.poll(at(201001));CHECK(p.requests[0]&&p.requests[0]->attempt==1&&p.requests[0]->sequence!=market.sequence&&
+                                  p.requests[0]->marketWindow==market.marketWindow);
         CHECK(q.complete(market,O::Complete,at(201002))==C::WrongTicket);}
     // A completion at/after deadline is expired even if the owner has not polled to discover the timeout.
     {OptimizationSchedule q(policy(),session,token);CHECK(q.start(at(0)));auto p=q.poll(at(0));CHECK(q.complete(*p.requests[0],O::Complete,at(500))==C::Expired);

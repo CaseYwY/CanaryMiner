@@ -1,5 +1,6 @@
 // Single-owner, memory-only scheduling requests. A ticket is not mining, network or measurement permission.
 #pragma once
+#include "market_window_time.h"
 #include "session_intent.h"
 #include <array>
 #include <cstddef>
@@ -15,6 +16,7 @@ struct OptimizationSchedulePolicy {
     uint64_t marketRefreshMs=3600000,evaluationMs=3600000,retestReviewMs=0;
     uint64_t retryMs=30000,operationTimeoutMs=10000;
     unsigned maximumRetries=3;
+    unsigned marketLookbackMinutes=defaultEconomicMarketMinutes;
 };
 bool validOptimizationSchedulePolicy(const OptimizationSchedulePolicy &policy);
 struct OptimizationTicket {
@@ -23,6 +25,12 @@ struct OptimizationTicket {
     unsigned attempt=0; // 0 original; subsequent bounded retries
     OptimizationTime issued;
     uint64_t deadlineMonoMs=0;
+    std::optional<MarketCaptureWindow> marketWindow; // same guarded UTC target throughout a Market cycle
+    bool operator==(const OptimizationTicket &other) const {
+        return generation==other.generation&&sequence==other.sequence&&lane==other.lane&&attempt==other.attempt&&
+            issued.utcMs==other.issued.utcMs&&issued.monotonicMs==other.issued.monotonicMs&&
+            deadlineMonoMs==other.deadlineMonoMs&&marketWindow==other.marketWindow;
+    }
 };
 struct OptimizationLaneState {
     bool enabled=false,cancellationRequested=false;
@@ -60,6 +68,7 @@ class OptimizationSchedule {
     bool attempted_=false;
     uint64_t sequence_=0;
     OptimizationTime anchor_,last_;
+    std::optional<MarketCaptureWindow> marketCycleWindow_;
     std::array<uint64_t,3> regularDue_{};
     std::array<bool,3> cancellationDelivered_{};
     bool time(OptimizationTime now);

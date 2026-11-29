@@ -1,13 +1,14 @@
 // Offline exact candidate comparison. No scheduler, live authority, source fetch, storage or hardware access.
 #pragma once
 #include "income_forecast.h"
+#include "market_window_time.h"
 #include "work_profile.h"
 namespace om {
 enum class EconomicStatus { Ok, Disabled, Unsupported, Invalid, Unavailable, Attribution, Coverage, Clock, Stale, Capacity, Cancelled, Unsafe, Game };
 struct EconomicPolicy {
     bool enabled=false;
     uint64_t horizonMs=3600000,maximumMarketAgeMs=120000,maximumFeedSkewMs=30000;
-    unsigned lookbackMinutes=480; // economic window, independent of dashboard averages and observation cadence
+    unsigned lookbackMinutes=defaultEconomicMarketMinutes; // independent of dashboard averages and observation cadence
     ExactDecimal revenueHaircut; // explicit [0,1] heuristic, NOT a confidence level or a second pool fee
 };
 struct EconomicOverhead {

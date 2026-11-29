@@ -8,8 +8,6 @@ std::shared_ptr<const EconomicStudy> economicEvaluationTestBuild(const EconomicI
 #endif
 namespace {
 using S=EconomicEvaluationState;using Q=OptimizationScheduleState;using O=OptimizationOutcome;using C=OptimizationCompletion;using A=EconomicSubmission;
-bool same(const OptimizationTicket &a,const OptimizationTicket &b){return a.generation==b.generation&&a.sequence==b.sequence&&a.lane==b.lane&&a.attempt==b.attempt&&
-    a.issued.utcMs==b.issued.utcMs&&a.issued.monotonicMs==b.issued.monotonicMs&&a.deadlineMonoMs==b.deadlineMonoMs;}
 bool safe(const WorkProfileConditions &c){return c.safetyTelemetryValid&&c.thermalSafe&&c.gameStateKnown&&!c.gameActive&&!c.fault&&!c.drift;}
 bool conditionsEqual(const WorkProfileConditions &a,const WorkProfileConditions &b){return a.safetyTelemetryValid==b.safetyTelemetryValid&&a.thermalSafe==b.thermalSafe&&
     a.gameStateKnown==b.gameStateKnown&&a.gameActive==b.gameActive&&a.fault==b.fault&&a.drift==b.drift;}
@@ -57,7 +55,7 @@ struct EconomicEvaluationOwner::Impl {
     }
     bool pending(const OptimizationTicket &ticket)const{
         const auto lane=static_cast<size_t>(ticket.lane);const auto &s=schedule.snapshot();
-        return lane<3&&s.lanes[lane].pending&&same(ticket,*s.lanes[lane].pending);
+        return lane<3&&s.lanes[lane].pending&&ticket==*s.lanes[lane].pending;
     }
     void refresh(OptimizationTime now,const WorkProfilePlan &plan){
         if(!use)return;

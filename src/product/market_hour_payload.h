@@ -6,9 +6,6 @@
 
 namespace om::market_detail {
 
-inline constexpr unsigned marketHourMinutes = 60;
-inline constexpr uint64_t marketHourSeconds = 3600;
-inline constexpr uint64_t marketUtcLimit = 253402300799ULL;
 inline constexpr size_t marketHourBodyBytes = 64 * 1024;
 
 enum class HourFeed { MexcPearl, CoinbaseFx, KrakenFx };

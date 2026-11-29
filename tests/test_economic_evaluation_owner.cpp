@@ -39,10 +39,16 @@ void ordinary(){
         EconomicEvaluationOwner owner(p,intent,token);CHECK(!owner.start(at())&&owner.snapshot().state==S::Faulted);}
     {SessionIntent intent;auto token=intent.explicitStart();EconomicEvaluationOwner owner(policy(),intent,token);owner.requestStop();CHECK(!owner.start(at())&&owner.snapshot().state==S::Stopped);}
     {SessionIntent intent;EconomicEvaluationOwner owner(policy(),intent,{});CHECK(!owner.start(at())&&owner.snapshot().state==S::Stopped);}
-    {Fixture f;auto poll=f.poll();CHECK(poll.requests[0]&&poll.requests[1]&&!poll.requests[2]);const auto ticket=*poll.requests[1];
+    {Fixture f;auto poll=f.poll();CHECK(poll.requests[0]&&poll.requests[1]&&!poll.requests[2]);
+        const auto &market=poll.requests[0].value();
+        const auto &ticket=poll.requests[1].value();
         CHECK(f.owner.completeExternal(ticket,O::Complete,at())==C::WrongTicket&&f.owner.schedule().lanes[1].pending);
-        CHECK(f.owner.submit(*poll.requests[0],1,f.fresh(ticket),at())==A::WrongTicket);
-        CHECK(f.owner.completeExternal(*poll.requests[0],O::Complete,at())==C::Accepted);
+        CHECK(f.owner.submit(market,1,f.fresh(ticket),at())==A::WrongTicket);
+        auto changedMarket=market;
+        CHECK(changedMarket.marketWindow.has_value());
+        changedMarket.marketWindow.value().startUtc+=60;
+        CHECK(f.owner.completeExternal(changedMarket,O::Complete,at())==C::WrongTicket&&f.owner.schedule().lanes[0].pending);
+        CHECK(f.owner.completeExternal(market,O::Complete,at())==C::Accepted);
         CHECK(f.owner.submit(ticket,1,f.fresh(ticket),at())==A::Accepted&&f.owner.snapshot().pending&&!f.owner.snapshot().study);
         CHECK(f.owner.submit(ticket,1,f.fresh(ticket),at())==A::Busy);
         CHECK(f.owner.completeExternal(ticket,O::Cancelled,at())==C::WrongTicket&&f.owner.schedule().lanes[1].pending);
@@ -52,7 +58,7 @@ void ordinary(){
         CHECK(!f.poll(999).requests[1]);CHECK(f.poll(1000).requests[1].has_value());
         f.poll(5000);CHECK(!f.owner.snapshot().study&&f.owner.snapshot().use.state==U::Expired);
         f.owner.requestStop();CHECK(f.owner.snapshot().state==S::Stopped&&!f.owner.snapshot().study&&!f.owner.start(at(5001)));}
-    for(unsigned mode=0;mode<8;++mode){Fixture f;const auto ticket=*f.poll().requests[1];auto changed=ticket;
+    for(unsigned mode=0;mode<9;++mode){Fixture f;const auto poll=f.poll();const auto ticket=poll.requests[1].value();auto changed=ticket;
         if(mode==0)++changed.generation;
         if(mode==1)++changed.sequence;
         if(mode==2)++changed.attempt;
@@ -61,6 +67,7 @@ void ordinary(){
         if(mode==5)++changed.deadlineMonoMs;
         if(mode==6)changed.lane=OptimizationLane::RetestReview;
         if(mode==7)changed.lane=static_cast<OptimizationLane>(99);
+        if(mode==8)changed.marketWindow=poll.requests[0].value().marketWindow.value();
         CHECK(f.owner.submit(changed,1,f.fresh(ticket),at())==A::WrongTicket&&f.owner.schedule().lanes[1].pending&&!f.owner.snapshot().pending);}
     for(unsigned mode=0;mode<7;++mode){Fixture f;const auto ticket=*f.poll().requests[1];auto in=f.fresh(ticket);
         if(mode==0)++in.generation;

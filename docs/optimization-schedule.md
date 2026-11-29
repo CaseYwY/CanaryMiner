@@ -9,19 +9,22 @@ The constructor freezes the policy for one instance. `start` is single-use and r
 | Setting | Default | Allowed range |
 |---|---|---|
 | Economic market refresh | 1 hour | 1 minute–24 hours |
+| Economic market request lookback | 480 minutes | 1–719 minutes |
 | Economic evaluation | 1 hour | 1 second–24 hours |
 | Retest-review reminder | Disabled (0) | Disabled or 1 minute–30 days |
 | Retry delay | 30 seconds | 1 second–1 hour |
 | One request's operation deadline | 10 seconds | 500 ms–60 seconds |
 | Additional retry attempts | 3 | 0–3 |
 
-These are scheduling bounds, not provider rate-limit certification or physical test permissions. The market lookback remains in `EconomicPolicy`; telemetry cadence, warm-up, measurement duration/repetitions and measurement budgets remain in `WorkProfilePlan`. No timer silently resets or changes those settings.
+The market request lookback is independent of the Dashboard one-hour window. The economic study still validates its own input window and freshness. Telemetry cadence, warm-up, measurement duration, repetitions and measurement budgets remain in `WorkProfilePlan`.
 
 There are exactly three fixed lanes and at most one unsettled ticket per lane. Tickets contain the session generation, unique instance sequence, lane, attempt, issuance clocks and absolute monotonic deadline. New work is returned only once. Concurrent ownership is unsupported; the noncopyable instance and borrowed intent must be kept alive/serialized by the eventual owner.
 
+Each Market ticket carries the selected UTC start and exclusive end. The first attempt freezes the window at the latest boundary allowed by the same five-second guard as [public market capture](market-reference-runtime.md#capture-a-historical-window-in-one-command). If the window cannot be represented with complete provider-hour requests, the scheduler faults before issuing it. Retries retain the exact range even across minute boundaries. A later regular cycle selects a new range using its own issuance clock.
+
 ## Completion, expiry and retry
 
-`complete` requires the exact full ticket, including its issuance/deadline. Changed, cross-lane and already-settled tickets cannot affect another flight. Timely Complete settles one request; Retryable may schedule a bounded delayed retry. Rejected or voluntarily Cancelled returns to the regular interval without an immediate retry. RetestReview never receives automatic retries: it is a due reminder to seek/review separate testing authorization, not a physical test job. Its operation deadline bounds handling the reminder, not the human's time to decide.
+`complete` requires the exact full ticket, including its window and issuance/deadline. Changed, cross-lane and already-settled tickets cannot affect another flight. Timely Complete settles one request. Retryable may schedule a bounded delayed retry. Rejected or voluntarily Cancelled returns to the regular interval. RetestReview never receives automatic retries. Its deadline bounds handling the reminder to review separate testing permission.
 
 Regular due time is anchored to that cycle's first issue; retries retain it. When completion/delayed polling has missed a whole regular period, the next request is scheduled one interval forward, with no catch-up burst. Initial attempt plus at most three retries cannot become an infinite tight loop. A new regular cycle has a fresh retry budget.
 
