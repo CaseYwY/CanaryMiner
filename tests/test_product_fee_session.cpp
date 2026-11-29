@@ -506,15 +506,30 @@ int main() {
 
     // ---- the published status follows the window
     {
-        Rig rig(2 * kMin, "fee-status");
-        rig.sim.stopAtMs = 5 * kMin;
-        CHECK(rig.go() == 0);
+        const auto dir = makeScratchDir("fee-status");
+        Sim sim;
+        sim.stopAtMs = 5 * kMin;
+        FixedRandom rng(2 * kMin);
+        GuardRestartBudget budget;
+        auto deps = sim.deps();
+        bool windowOpen = false, sawLaneEnd = false;
+        deps.feeWindowBoundary = [&](bool opening) { windowOpen = opening; };
+        deps.log = [&](const std::string &line) {
+            if (line.rfind("lane end: donation window", 0) == 0) {
+                CHECK(!windowOpen);
+                sawLaneEnd = true;
+            }
+        };
+        FeeSession session(productFeePolicy(), &rng, FeeStateFile(dir), kDest, deps);
+        session.load();
+        CHECK(runOuterLoop(userOptions(), &session, deps, &budget, 0, 1) == 0 && sawLaneEnd);
         bool sawActive = false, sawInactiveAfter = false;
-        for (const auto &s : rig.sim.published) {
+        for (const auto &s : sim.published) {
             if (s.windowActive) sawActive = true;
             else if (sawActive) sawInactiveAfter = true;
         }
         CHECK(sawActive && sawInactiveAfter);
+        std::filesystem::remove_all(dir);
     }
 
     // ---- the donation is ON by default; --no-donation and "donation": false make it inert: no scheduler, no window, no state file
