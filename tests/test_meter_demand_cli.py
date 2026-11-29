@@ -1365,6 +1365,44 @@ def main(cli, bundle=None, clock_fixture=None):
             full_bytes["source_reference"] += "X" * byte_padding
             refuse_watcher_renewal(full_bytes, "full byte tariff", "exceed the tariff declaration file size limit")
 
+            # Two retired export rows leave room even when the unamended next opening would be oversized.
+            repairable = copy.deepcopy(full_bytes)
+            repairable["plan"]["export_payment"]["dynamic"] = compact_rate_rows([jan15, jan_close, feb15])
+            for row in repairable["plan"]["revisions"][-1]["dynamic"][:13]:
+                row["rate_per_kwh"] = "1"
+            repairable["source_reference"] = "A"
+            padding = 65520 - len(json.dumps(repairable, separators=(",", ":")))
+            assert 0 <= padding < 127
+            repairable["source_reference"] += "X" * padding
+            tariff.write_text(json.dumps(repairable, separators=(",", ":")), encoding="ascii")
+            write(meter, export_register)
+            repair_workspace = root / "repairable export tariff"
+            repair_workspace.mkdir()
+            repair_seed = repair_workspace / "repair-prior.cmr"
+            run("--tariff", tariff, "--intervals", meter, "--as-of-utc-ms", feb15, "--save-review", repair_seed.name)
+            (root / repair_seed.name).rename(repair_seed)
+            write(repair_workspace / (second_stem + ".readings.json"), following)
+            repair_rates = dict(renewal, previous_review_sha256=hashlib.sha256(repair_seed.read_bytes()).hexdigest(),
+                                export_rates=compact_rate_rows([feb15, mar15]))
+            repair_log = repair_workspace / "watch.log"
+            with repair_log.open("wb") as output:
+                watcher = subprocess.Popen([cli, "meter-bill", "--roll-forward", repair_seed.name,
+                                           "--watch-every-seconds", "1"],
+                                           cwd=repair_workspace, stdout=output, stderr=subprocess.STDOUT)
+                try:
+                    await_watch(watcher, repair_log, "waiting for a declared rate update")
+                    ready = repair_workspace / "ready.json"
+                    write(ready, repair_rates)
+                    ready.rename(repair_workspace / (second_stem + ".declared-rates.json"))
+                    await_watch(watcher, repair_log, "0 verified, 1 saved")
+                finally:
+                    if watcher.poll() is None:
+                        watcher.kill()
+                        watcher.wait(5)
+            repaired = run("--open-review", second_stem + ".cmr", "--previous-cycle", repair_seed.name,
+                           cwd=repair_workspace)
+            assert "Export payment to date 4.000000 USD" in repaired
+
             import_gap = copy.deepcopy(exporting)
             priced = compact_rate_rows([jan15, feb15, feb_close])
             priced[-1]["begin_utc_ms"] += 1

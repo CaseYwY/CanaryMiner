@@ -1032,7 +1032,7 @@ struct PreparedMeterCycle {
     std::string bytes;
     bool publicCapture = false;
     bool olderTaxAnnotations = false;
-    bool missingImportRates = false, missingExportRates = false;
+    bool awaitingDeclaredRates = false;
     std::size_t retiredDeclaredRates = 0;
 };
 
@@ -1247,7 +1247,15 @@ const char *checkDeclaredRenewalRoom(JsonValue root, const TariffPlan &prior, co
     minimum.confirmedUtc = 1;
     if (renewImport) {
         auto row = minimumRow("revisions", prior.revisions.back().endUtcMs);
-        nextTariffField(row, "key").text = "x";
+        // A preceding schedule has at most 16 revisions, so a one-letter key is always available.
+        for (char letter = 'a'; letter <= 'z'; ++letter) {
+            const std::string key(1, letter);
+            if (std::none_of(prior.revisions.begin(), prior.revisions.end(),
+                             [&](const auto &old) { return old.key == key; })) {
+                nextTariffField(row, "key").text = key;
+                break;
+            }
+        }
         nextTariffField(row, "base_rate_per_kwh").text = "0";
         nextTariffField(row, "charge_per_civil_day").text = "0";
         auto &plan = nextTariffField(root, "plan");
@@ -1270,9 +1278,10 @@ const char *checkDeclaredRenewalRoom(JsonValue root, const TariffPlan &prior, co
         return "new declared rate updates exceed the tariff declaration file size limit";
     TariffDeclaration ignored;
     TariffProblem problem;
-    if (!decodeTariffDeclaration(root, &ignored, &problem) && problem.kind == TariffProblemKind::Collection)
-        return "new declared rate updates exceed the tariff collection limit";
-    return nullptr;
+    if (decodeTariffDeclaration(root, &ignored, &problem)) return nullptr;
+    return problem.kind == TariffProblemKind::Collection ?
+        "new declared rate updates exceed the tariff collection limit" :
+        "saved tariff and carried opening do not cover the next supply cycle";
 }
 
 const char *prepareNextDemandCycle(const ReviewOriginal &original, const MeterReview &earlier,
@@ -1392,42 +1401,42 @@ const char *prepareNextDemandCycle(const ReviewOriginal &original, const MeterRe
         }
     }
     constexpr auto exportCoverageError = "saved scheduled export rates do not cover the next supply cycle";
-    bool exportScheduleExpires = false;
+    constexpr auto coverageError = "saved tariff and carried opening do not cover the next supply cycle";
     if (!rates) {
+        bool renewExport = false;
         if (const auto &rule = previous.plan.exportPayment) {
             const auto &schedule = rule->dynamic;
             if (!schedule.empty() && !coversRateWindow(schedule, next.cycleBeginUtcMs, next.cycleEndUtcMs)) {
                 // A gap before the saved tail cannot be repaired by an append.
                 const auto tail = schedule.back().endUtcMs;
-                exportScheduleExpires = tail >= next.cycleBeginUtcMs && tail < next.cycleEndUtcMs &&
-                    coversRateWindow(schedule, next.cycleBeginUtcMs, tail) &&
-                    (schedule.size() < maxExportRates || schedule.front().endUtcMs <= next.cycleBeginUtcMs);
-                if (!exportScheduleExpires) return exportCoverageError;
+                if (tail < next.cycleBeginUtcMs || tail >= next.cycleEndUtcMs ||
+                    !coversRateWindow(schedule, next.cycleBeginUtcMs, tail)) return exportCoverageError;
+                renewExport = true;
             }
         }
-        const auto &revisions = declaration.plan.revisions;
-        const bool expired = revisions.back().endUtcMs < next.cycleEndUtcMs;
-        if (expired && revisions.size() == tariffDeclarationMaxRevisions &&
-            !retirableImportRevisions(declaration.plan, next.cycleBeginUtcMs)) return declaredRateCapacityError;
-        if (declaration.plan.tiers != TierMode::AllUnits && expired) {
-            const auto tail = revisions.back().endUtcMs;
-            if (tail > next.cycleBeginUtcMs) {
-                const auto prefix = validateTariffImportWindow(declaration.plan, next.cycleBeginUtcMs, tail,
+        const auto &revisions = previous.plan.revisions;
+        const auto importTail = revisions.back().endUtcMs;
+        const bool renewImport = previous.plan.tiers != TierMode::AllUnits && importTail < next.cycleEndUtcMs;
+        if (renewImport && revisions.size() == tariffDeclarationMaxRevisions &&
+            !retirableImportRevisions(previous.plan, next.cycleBeginUtcMs)) return declaredRateCapacityError;
+        if (renewImport || renewExport) {
+            const auto retainedThrough = renewImport ? importTail : next.cycleEndUtcMs;
+            if (retainedThrough > next.cycleBeginUtcMs) {
+                const auto prefix = validateTariffImportWindow(previous.plan, next.cycleBeginUtcMs, retainedThrough,
                                                               knownThrough, stopped);
                 if (prefix != ElectricityStatus::Ok) return electricityStatusName(prefix);
             }
-            if (const auto *problem = checkDeclaredRenewalRoom(root, declaration.plan, draft.bounds,
-                                                              true, exportScheduleExpires))
+            if (const auto *problem = checkDeclaredRenewalRoom(root, previous.plan, draft.bounds, renewImport, renewExport))
                 return problem;
-            draft.missingImportRates = true;
+            draft.awaitingDeclaredRates = true;
+            return renewImport ? coverageError : exportCoverageError;
         }
     }
     TariffDeclaration validated;
     TariffProblem problem;
     if (!decodeTariffDeclaration(root, &validated, &problem))
         return rates && !amendedCoversPriorCycle && problem.kind == TariffProblemKind::FuturePublication ?
-            "new declared rate revisions are invalid or unpublished at confirmation" :
-            "saved tariff and carried opening do not cover the next supply cycle";
+            "new declared rate revisions are invalid or unpublished at confirmation" : coverageError;
     if (rates && !rates->revisions.empty() && !amendedCoversPriorCycle) {
         const auto &oldPrices = previous.plan.revisions;
         const auto &newPrices = validated.plan.revisions;
@@ -1451,14 +1460,8 @@ const char *prepareNextDemandCycle(const ReviewOriginal &original, const MeterRe
                                                    knownThrough, stopped);
     if (prices != ElectricityStatus::Ok) return electricityStatusName(prices);
     if (const auto &rule = validated.plan.exportPayment) {
-        if (!rule->dynamic.empty() && !coversRateWindow(rule->dynamic, next.cycleBeginUtcMs, next.cycleEndUtcMs)) {
-            if (exportScheduleExpires) {
-                if (const auto *problem = checkDeclaredRenewalRoom(root, previous.plan, draft.bounds, false, true))
-                    return problem;
-                draft.missingExportRates = true;
-            }
+        if (!rule->dynamic.empty() && !coversRateWindow(rule->dynamic, next.cycleBeginUtcMs, next.cycleEndUtcMs))
             return exportCoverageError;
-        }
     }
     draft.bytes = tariffJson(root) + '\n';
     if (draft.bytes.size() > tariffDeclarationMaxBytes)
@@ -2230,7 +2233,7 @@ const char *rollDeclaredCycles(const std::filesystem::path &seed, const std::fil
             next.cutoff = cutoffAt();
             if (const auto *problem = prepareNextDemandCycle(previous, prior, previousDigest, false, stopped, draft,
                                                             stagedRates.empty() ? nullptr : &rateUpdate, next.cutoff)) {
-                if (watch && stagedRates.empty() && (draft.missingImportRates || draft.missingExportRates)) {
+                if (watch && stagedRates.empty() && draft.awaitingDeclaredRates) {
                     BillOpening pendingOpening;
                     pendingOpening.evidence = prior.declaration.opening.evidence;
                     pendingOpening.throughUtcMs = pendingOpening.cycleBeginUtcMs = draft.bounds.beginUtcMs;
