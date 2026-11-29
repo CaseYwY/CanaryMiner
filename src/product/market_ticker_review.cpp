@@ -31,6 +31,10 @@ constexpr std::string_view tickerEvidenceHeader="CANARY-MARKET-TICKER-REVIEW-2\n
 constexpr std::string_view tradeEvidenceHeader="CANARY-MARKET-TRADE-REVIEW-2\n";
 constexpr std::string_view tickerSampleEvidenceHeader="CANARY-MARKET-TICKER-SAMPLE-2\n";
 constexpr std::string_view tradeSampleEvidenceHeader="CANARY-MARKET-TRADE-SAMPLE-2\n";
+constexpr std::string_view tickerDnsEvidenceHeader="CANARY-MARKET-TICKER-REVIEW-3\n";
+constexpr std::string_view tradeDnsEvidenceHeader="CANARY-MARKET-TRADE-REVIEW-3\n";
+constexpr std::string_view tickerSampleDnsEvidenceHeader="CANARY-MARKET-TICKER-SAMPLE-3\n";
+constexpr std::string_view tradeSampleDnsEvidenceHeader="CANARY-MARKET-TRADE-SAMPLE-3\n";
 
 std::optional<std::filesystem::path> reviewFile(MarketTickerAction action, int argc, const char *const *argv) {
     if (argc!=4) return {};
@@ -152,6 +156,7 @@ PublicQuoteReport renderCapture(const PublicTickerCapture &capture,std::string &
         if (!market_detail::appendMarketAssetEvidence(report, "Gate Pearl asset", PublicFeed::GatePearlAsset,
                 capture.gate.response, capture.gate.sentUtc / unit, capture.gate.receivedUtc / unit))
             return PublicQuoteReport::InvalidEvidence;
+        market_detail::appendMarketDnsEvidence(report, capture.dnsSelection);
     }
     return result;
 }
@@ -211,18 +216,21 @@ const char *replayTickerCapture(const std::string &bytes,uint64_t nowMs,std::str
     struct Format {
         std::string_view header;
         bool trades, sample, evidence;
+        bool dnsRecorded = false;
     };
     constexpr Format formats[] = {
         {tickerArchiveHeader, false, false, false}, {tradeArchiveHeader, true, false, false},
         {tickerSampleHeader, false, true, false}, {tradeSampleHeader, true, true, false},
         {tickerEvidenceHeader, false, false, true}, {tradeEvidenceHeader, true, false, true},
         {tickerSampleEvidenceHeader, false, true, true}, {tradeSampleEvidenceHeader, true, true, true},
+        {tickerDnsEvidenceHeader, false, false, true, true}, {tradeDnsEvidenceHeader, true, false, true, true},
+        {tickerSampleDnsEvidenceHeader, false, true, true, true}, {tradeSampleDnsEvidenceHeader, true, true, true, true},
     };
     const auto format = std::find_if(std::begin(formats), std::end(formats), [&](const Format &candidate) {
         return raw.substr(0, candidate.header.size()) == candidate.header;
     });
     if (format == std::end(formats)) return "ticker review archive unavailable or invalid";
-    const auto [header, trades, sample, evidence] = *format;
+    const auto [header, trades, sample, evidence, dnsRecorded] = *format;
     auto offset=header.size();
     const auto clockLimit=trades ? market_detail::maxMarketUtcMs : maxUtc;
     int64_t started=0, cutoff=0, elapsed=0;
@@ -232,6 +240,7 @@ const char *replayTickerCapture(const std::string &bytes,uint64_t nowMs,std::str
     const auto readReceipt=sample ? decodeSampleReceipt : decodeTickerReceipt;
     if (!readArchiveNumber(bytes,offset,clockLimit,started) || !readArchiveNumber(bytes,offset,clockLimit,cutoff) ||
         !readArchiveNumber(bytes,offset,maxCaptureMs+1,elapsed) ||
+        (dnsRecorded && !market_detail::readMarketDnsEvidence(bytes,offset,capture.dnsSelection)) ||
         !readReceipt(bytes,offset,capture.gate,trades) || !readReceipt(bytes,offset,capture.kraken,trades) ||
         (!evidence && capture.gate.response.status == PublicHttpsStatus::AssetObservation) ||
         capture.kraken.response.status == PublicHttpsStatus::AssetObservation ||
@@ -290,10 +299,12 @@ int savePublicTickerReview(const std::string &name, const PublicTickerCapture &c
     if (!valid && saveIncomplete) return reportError("could not save quote sample: invalid clocks or responses");
     if (!valid) return reportError(capture.trades ? "could not save trade review: both valid, fresh, aligned trades required" :
         "could not save ticker review: both valid, fresh, aligned observations required");
-    std::string bytes(saveIncomplete ? (capture.trades ? tradeSampleEvidenceHeader : tickerSampleEvidenceHeader) :
-                                        (capture.trades ? tradeEvidenceHeader : tickerEvidenceHeader));
+    if (capture.dnsSelection == market_detail::MarketDnsSelection::Unrecorded)
+        return reportError("could not save quote: missing DNS selection");
+    std::string bytes(saveIncomplete ? (capture.trades ? tradeSampleDnsEvidenceHeader : tickerSampleDnsEvidenceHeader) :
+                                        (capture.trades ? tradeDnsEvidenceHeader : tickerDnsEvidenceHeader));
     bytes+=std::to_string(capture.startedUtc)+'\n'+std::to_string(capture.cutoffUtc)+'\n'+
-        std::to_string(capture.elapsedMs+1)+'\n';
+        std::to_string(capture.elapsedMs+1)+'\n'+std::to_string(static_cast<unsigned>(capture.dnsSelection))+'\n';
     if (saveIncomplete) {
         if (!encodeSampleReceipt(bytes,capture.gate,bodyLimit) || !encodeSampleReceipt(bytes,capture.kraken,bodyLimit))
             return reportError("could not save quote sample: invalid response receipt");

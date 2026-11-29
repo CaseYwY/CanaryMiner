@@ -24,9 +24,47 @@ def asset_receipt(rest):
 
 
 def legacy_public_hour(version, initial, end, receipts, report, options=b""):
-    old_report = b"".join(report.splitlines(keepends=True)[:-1])
+    old_report = b"".join(line for line in report.splitlines(keepends=True)
+                          if not line.startswith((b"MEXC Pearl spot pair metadata", b"DNS selection at capture was ")))
     prefix = f"CANARY-MARKET-HOUR-REVIEW-{version}\n".encode() + initial + b"\n" + end + b"\n" + options
     return signed(prefix + receipts + str(len(old_report)).encode() + b"\n" + old_report), old_report.decode()
+
+
+def rewrite_dns_hour(raw, report, header, selection, replacement_report):
+    before = report.encode("ascii")
+    after = replacement_report.encode("ascii")
+    suffix = str(len(before)).encode() + b"\n" + before
+    assert raw[:-65].endswith(suffix)
+    _, initial, end, _, originals = raw[:-65 - len(suffix)].split(b"\n", 4)
+    fields = [header, initial, end]
+    if selection is not None:
+        fields.append(selection)
+    body = b"\n".join(fields) + b"\n" + originals + str(len(after)).encode() + b"\n" + after
+    return signed(body)
+
+
+def require_matching_batch_dns(path, run):
+    raw = path.read_bytes()
+    fields = raw[:-65].split(b"\n", 6)
+    first_size = int(fields[5])
+    first, tail = fields[6][:first_size], fields[6][first_size:]
+    single = path.with_name("first-original.cmh")
+    try:
+        single.write_bytes(first)
+        original = run("--open-review", single.name)
+        assert original.returncode == 0 and "DNS selection at capture was system resolver" in original.stdout
+        changed = rewrite_dns_hour(first, original.stdout, b"CANARY-MARKET-HOUR-REVIEW-12", b"2",
+                                   original.stdout.replace("system resolver", "Cloudflare DoH"))
+        single.write_bytes(changed)
+        assert run("--open-review", single.name).returncode == 0
+        fields[5] = str(len(changed)).encode()
+        fields[6] = changed + tail
+        path.write_bytes(signed(b"\n".join(fields)))
+        refused = run("--open-review", path.name)
+        assert refused.returncode == 3 and "does not match the requested sequence" in refused.stderr, refused
+    finally:
+        single.unlink()
+        path.write_bytes(raw)
 
 
 def main(cli_path, fixture, enabled, sample_only=False):
@@ -274,9 +312,10 @@ def main(cli_path, fixture, enabled, sample_only=False):
         ], batch_rows
         requests.unlink()
         identity_requests.unlink()
-        assert batch_archive.read_bytes().startswith(b"CANARY-MARKET-HOUR-REVIEW-8\n")
+        assert batch_archive.read_bytes().startswith(b"CANARY-MARKET-HOUR-REVIEW-13\n")
         batch_replay = run("--open-review", batch_archive.name)
         assert batch_replay.returncode == 0 and batch_replay.stdout == batch.stdout and not batch_replay.stderr
+        require_matching_batch_dns(batch_archive, run)
         assert not requests.exists()
         batch_archive.unlink()
         print("Historical public batch: 8 hours collected and replayed in one command")
@@ -294,7 +333,7 @@ def main(cli_path, fixture, enabled, sample_only=False):
                             for i in range(chunks) for feed in ("4", "5")], rows
             requests.unlink()
             identity_requests.unlink()
-            version = 10 if minutes == 1 else 8
+            version = 10 if minutes == 1 else 13
             assert batch_archive.read_bytes().startswith(f"CANARY-MARKET-HOUR-REVIEW-{version}\n".encode())
             replayed = run("--open-review", batch_archive.name)
             assert replayed.returncode == 0 and replayed.stdout == result.stdout and not replayed.stderr
@@ -403,6 +442,7 @@ def main(cli_path, fixture, enabled, sample_only=False):
         identity_requests.unlink()
         assert batch_archive.read_bytes().startswith(b"CANARY-MARKET-HOUR-REVIEW-9\n")
         assert run("--open-review", batch_archive.name).stdout == implicit.stdout
+        require_matching_batch_dns(batch_archive, run)
         batch_archive.unlink()
 
         if os.name != "nt":
@@ -447,7 +487,8 @@ def main(cli_path, fixture, enabled, sample_only=False):
             assert "180 / 60" in result.stdout and "210 / 60" in result.stdout
             launched(["4", "5"], end)
             raw_history = target.read_bytes()
-            assert raw_history.startswith(b"CANARY-MARKET-HOUR-REVIEW-7\n")
+            assert raw_history.startswith(b"CANARY-MARKET-HOUR-REVIEW-12\n")
+            assert "DNS selection at capture was system resolver" in result.stdout
             replay = run("--open-review", target.name)
             assert replay.returncode == 0 and replay.stdout == result.stdout and not replay.stderr, replay
             assert not requests.exists()
@@ -455,7 +496,7 @@ def main(cli_path, fixture, enabled, sample_only=False):
                 header, initial, _, rest = raw_history[:-65].split(b"\n", 3)
                 future = str((int(initial) // 60 + 1) * 60).encode()
                 for forged in (b"\n".join((header, initial, future, rest)),
-                               raw_history[:-65].replace(b"REVIEW-7\n", b"REVIEW-5\n", 1)):
+                               raw_history[:-65].replace(b"REVIEW-12\n", b"REVIEW-11\n", 1)):
                     invalid = operator / "forged-window.cmh"
                     invalid.write_bytes(signed(forged))
                     refused = run("--open-review", invalid.name)
@@ -467,6 +508,7 @@ def main(cli_path, fixture, enabled, sample_only=False):
                        "--as-of-utc", str(cutoff), *historical_archives, "--save-review", "backfilled.cmh")
         assert combined.returncode == 0 and not combined.stderr, combined
         assert "1440 / 480" in combined.stdout and "1680 / 480" in combined.stdout
+        assert "DNS selections in original hours | system resolver=8" in combined.stdout
         assert (operator / "backfilled.cmh").read_bytes().startswith(b"CANARY-MARKET-HOUR-REVIEW-8\n")
         for name in historical_archives[1::2]:
             (operator / name).unlink()
@@ -480,11 +522,15 @@ def main(cli_path, fixture, enabled, sample_only=False):
         latest = run(*save)
         assert latest.returncode == 0 and not latest.stderr
         _, latest_end = launched(["4", "5"])
-        assert archive.read_bytes().startswith(b"CANARY-MARKET-HOUR-REVIEW-5\n")
+        assert archive.read_bytes().startswith(b"CANARY-MARKET-HOUR-REVIEW-11\n")
         older_name = "older.cmh"
-        older = run(allow, "--end-utc", str(latest_end - 3600), "--save-review", older_name)
+        older = run(allow, "--end-utc", str(latest_end - 3600), "--save-review", older_name,
+                    "--dns-server", "cloudflare-doh")
         assert older.returncode == 0 and not older.stderr
         launched(["4", "5"], latest_end - 3600)
+        assert resolver_requests.read_text(encoding="ascii").splitlines() == ["cloudflare-doh"] * 2
+        resolver_requests.unlink()
+        assert "DNS selection at capture was Cloudflare DoH" in older.stdout
         older_captured = int(re.search(r"Capture UTC ([0-9]+)", older.stdout)[1])
         mixed_args = ("--combine-public-hours", "--end-utc", str(latest_end), "--minutes", "120",
                       "--as-of-utc")
@@ -493,6 +539,7 @@ def main(cli_path, fixture, enabled, sample_only=False):
         assert early.returncode == 3 and not early.stdout and "saved review cutoff is in the future" in early.stderr
         mixed = run(*mixed_args, str(older_captured), *sources, "--save-review", "mixed.cmh")
         assert mixed.returncode == 0 and "420 / 120" in mixed.stdout, mixed
+        assert "DNS selections in original hours | system resolver=1 | Cloudflare DoH=1" in mixed.stdout
         mixed_archive = operator / "mixed.cmh"
         v8 = mixed_archive.read_bytes()
         assert v8.startswith(b"CANARY-MARKET-HOUR-REVIEW-8\n")
@@ -500,7 +547,18 @@ def main(cli_path, fixture, enabled, sample_only=False):
         mixed_archive.write_bytes(signed(v8[:-65].replace(b"REVIEW-8\n", b"REVIEW-6\n", 1)))
         assert run("--open-review", mixed_archive.name).returncode == 3
         mixed_archive.unlink()
-        (operator / older_name).unlink()
+        older_archive = operator / older_name
+        old_report = older.stdout.rsplit("DNS selection at capture was ", 1)[0]
+        older_archive.write_bytes(rewrite_dns_hour(older_archive.read_bytes(), older.stdout,
+                                                   b"CANARY-MARKET-HOUR-REVIEW-7", None, old_report))
+        assert run("--open-review", older_name).stdout == old_report
+        mixed_legacy = run(*mixed_args, str(older_captured), *sources, "--save-review", "mixed-legacy.cmh")
+        assert mixed_legacy.returncode == 0 and not mixed_legacy.stderr, mixed_legacy
+        assert "DNS selections in original hours | unrecorded=1 | system resolver=1" in mixed_legacy.stdout
+        assert run("--open-review", "mixed-legacy.cmh").stdout == mixed_legacy.stdout
+        assert not requests.exists() and not resolver_requests.exists()
+        (operator / "mixed-legacy.cmh").unlink()
+        older_archive.unlink()
         archive.unlink()
         identity_requests.unlink()
         assert not requests.exists()
@@ -509,7 +567,8 @@ def main(cli_path, fixture, enabled, sample_only=False):
         incomplete = run(allow, *capture[1:], *dns, *requested)
         assert incomplete.returncode == 3 and not incomplete.stderr and "Sample result: incomplete" in incomplete.stdout
         assert "Historical public candle sample" in incomplete.stdout and "59/60 elapsed minute buckets" in incomplete.stdout
-        assert sample_archive.read_bytes().startswith(b"CANARY-MARKET-HOUR-REVIEW-7\n")
+        assert sample_archive.read_bytes().startswith(b"CANARY-MARKET-HOUR-REVIEW-12\n")
+        assert "DNS selection at capture was custom DNS" in incomplete.stdout
         assert run("--open-review", sample_archive.name).stdout == incomplete.stdout
         launched(["4", "5"], historical_end)
         assert resolver_requests.read_text(encoding="ascii").splitlines() == [resolver, resolver]
@@ -538,6 +597,7 @@ def main(cli_path, fixture, enabled, sample_only=False):
             resolver_requests.unlink()
             if "--save-review" in args:
                 assert resolver.encode("ascii") not in archive.read_bytes()
+                assert "DNS selection at capture was custom DNS" in resolved.stdout
                 replay = run("--open-review", archive.name)
                 assert replay.returncode == 0 and replay.stdout == resolved.stdout and not replay.stderr, replay
                 archive.unlink()
@@ -574,9 +634,9 @@ def main(cli_path, fixture, enabled, sample_only=False):
         body = data[:-65]
 
         assert len(data) > 65536 and data == signed(body)
-        header, initial, saved_end, mode, receipt_count, rest = body.split(b"\n", 5)
-        assert header == b"CANARY-MARKET-HOUR-REVIEW-5" and int(saved_end) == end
-        assert mode == b"1" and receipt_count == b"2"
+        header, initial, saved_end, selection, mode, receipt_count, rest = body.split(b"\n", 6)
+        assert header == b"CANARY-MARKET-HOUR-REVIEW-11" and int(saved_end) == end
+        assert selection == mode == b"1" and receipt_count == b"2"
         price_receipts = rest
         assert (int(initial) - 5) // 60 * 60 == end
         clock = int(initial)
@@ -602,6 +662,18 @@ def main(cli_path, fixture, enabled, sample_only=False):
         archive.write_bytes(legacy_bytes)
         old = run("--open-review", archive.name)
         assert old.returncode == 0 and old.stdout == legacy_report and not old.stderr
+        old_report = b"".join(report.splitlines(keepends=True)[:-1])
+        legacy_v5 = b"\n".join((b"CANARY-MARKET-HOUR-REVIEW-5", initial, saved_end, mode, receipt_count)) + b"\n"
+        legacy_v5 += price_receipts + body[evidence_start:evidence_end]
+        legacy_v5 += str(len(old_report)).encode() + b"\n" + old_report
+        archive.write_bytes(signed(legacy_v5))
+        assert run("--open-review", archive.name).stdout == old_report.decode()
+        for changed in (b"2", b"4", b"0"):
+            forged = b"\n".join((header, initial, saved_end, changed, mode, receipt_count)) + b"\n"
+            forged += body.split(b"\n", 6)[-1]
+            archive.write_bytes(signed(forged))
+            refused = run("--open-review", archive.name)
+            assert refused.returncode == 3 and not refused.stdout and not requests.exists(), refused
         archive.write_bytes(data)
         assert f"Capture UTC {clock} (ages at capture)" in saved.stdout
         assert "180 / 60" in saved.stdout and "210 / 60" in saved.stdout
@@ -671,11 +743,11 @@ def main(cli_path, fixture, enabled, sample_only=False):
         assert resolver_requests.read_text(encoding="ascii").splitlines() == [resolver] * 3
         resolver_requests.unlink()
         fallback_data = fallback_archive.read_bytes()
-        assert fallback_data.startswith(b"CANARY-MARKET-HOUR-REVIEW-5\n")
+        assert fallback_data.startswith(b"CANARY-MARKET-HOUR-REVIEW-11\n")
         assert resolver.encode("ascii") not in fallback_data
         fallback_body = fallback_data[:-65]
-        _, initial, closing, mode, count, details = fallback_body.split(b"\n", 5)
-        assert mode == b"1" and count == b"3"
+        _, initial, closing, selection, mode, count, details = fallback_body.split(b"\n", 6)
+        assert selection == b"3" and mode == b"1" and count == b"3"
         all_receipts = details
         receipts = []
         for side in ("pearl", "fx", "kraken"):
@@ -744,7 +816,7 @@ def main(cli_path, fixture, enabled, sample_only=False):
             captured_bytes = sample_archive.read_bytes()
             captured_body = captured_bytes[:-65]
             assert captured_bytes == signed(captured_body)
-            assert captured_body.startswith(b"CANARY-MARKET-HOUR-REVIEW-5\n")
+            assert captured_body.startswith(b"CANARY-MARKET-HOUR-REVIEW-11\n")
             assert resolver.encode("ascii") not in captured_body
             if mode == "limited":
                 assert b"CMJSON1 10 429 0 1 0\n" in captured_body
@@ -761,16 +833,16 @@ def main(cli_path, fixture, enabled, sample_only=False):
             assert not requests.exists() and captured_bytes == sample_archive.read_bytes()
 
             if mode == "kraken-gap":
-                header, initial, closing, mode, count, permission, receipts = captured_body.split(b"\n", 6)
+                header, initial, closing, selection, mode, count, permission, receipts = captured_body.split(b"\n", 7)
                 assert mode == b"2" and permission == b"2" and count == b"3"
-                changed = b"\n".join((header, initial, closing, mode, count, b"1", receipts))
+                changed = b"\n".join((header, initial, closing, selection, mode, count, b"1", receipts))
                 sample_archive.write_bytes(signed(changed))
                 refused_sample = run("--open-review", sample_archive.name)
                 assert refused_sample.returncode == 3 and not refused_sample.stdout
                 assert "captured request permission" in refused_sample.stderr
 
             if mode == "limited":
-                _, initial, closing, _, count, permission, details = captured_body.split(b"\n", 6)
+                _, initial, closing, _, _, count, permission, details = captured_body.split(b"\n", 7)
                 all_receipts = details
                 for _ in range(int(count)):
                     _, _, size, details = details.split(b"\n", 3)

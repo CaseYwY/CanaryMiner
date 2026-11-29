@@ -74,8 +74,10 @@ void waitBetweenHours(const Interrupt &interrupt) {
 
 bool appendCaptureEvidence(std::string &report, const PublicHourOriginal &original, uint64_t cutoff) {
     report += publicHourCaptureTime(cutoff);
-    return appendMarketAssetEvidence(report, "MEXC Pearl spot pair", PublicFeed::MexcPearlPair,
-                                     original.pearl.response, original.pearl.sentUtc, original.pearl.receivedUtc);
+    if (!appendMarketAssetEvidence(report, "MEXC Pearl spot pair", PublicFeed::MexcPearlPair,
+                                   original.pearl.response, original.pearl.sentUtc, original.pearl.receivedUtc)) return false;
+    appendMarketDnsEvidence(report, original.dnsSelection);
+    return true;
 }
 
 int hourError(const char *message, int code = 3) {
@@ -194,6 +196,7 @@ int commandPublicMarketHour(const MarketHourOptions &options, const std::filesys
             original.initialUtc = initial.second;
             original.endUtc = hourEnd;
             original.requestedWindow = requestedWindow || batch;
+            if (keepOriginal) original.dnsSelection = selectedMarketDns(limits.dnsServer);
             if (preserveIncomplete) original.captureFallbackAllowed = allowFallback;
             if (const auto failure = readPublicHour(hour, clock, initial, previous, sample, interrupt,
                                                     allowFallback, preserveIncomplete ? HourReadMode::Archive : HourReadMode::Display))

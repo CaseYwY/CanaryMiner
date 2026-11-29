@@ -99,6 +99,7 @@ int samplePublicTrades(const std::filesystem::path &helper,const MarketTickerOpt
     using market_detail::marketTradeClockContinuous;
     PublicTickerCapture capture;
     capture.trades=true;
+    capture.dnsSelection=market_detail::selectedMarketDns(options.dnsServer);
     PublicHttpsLimits limits;
     limits.bodyBytes=maxPublicTradeBodyBytes;
     limits.dnsServer=options.dnsServer;
@@ -161,6 +162,7 @@ int commandPublicTickers(const MarketTickerOptions &options, const std::filesyst
         policy.maxAttempts = 1;
         policy.https.dnsServer = options.dnsServer;
         PublicTickerCapture capture;
+        capture.dnsSelection = market_detail::selectedMarketDns(policy.https.dnsServer);
         const auto sample = sampleTickers(helper, policy, lifetime, stop, options.saveFlag ? &capture : nullptr);
         if (sample.snapshot.helperFault || !lifetime.permitted()) return ownershipUncertain();
         if (marketSampleStopped(stop)) return interrupted();

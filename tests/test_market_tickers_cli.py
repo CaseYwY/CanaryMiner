@@ -230,8 +230,13 @@ def main(cli_path, fixture, capable):
             assert 'Historical public ticker capture' in captured.stdout and 'PRL/USD reference at capture: 2.45' in captured.stdout
             stored = archive.read_bytes()
             fields = BytesIO(stored)
-            assert fields.readline() == b'CANARY-MARKET-TICKER-REVIEW-2\n'
+            assert fields.readline() == b'CANARY-MARKET-TICKER-REVIEW-3\n'
             assert all(int(fields.readline()) > 0 for _ in range(3))
+            selection_pos = fields.tell()
+            encrypted = selected == doh[1]
+            assert fields.readline() == (b'2\n' if encrypted else b'3\n')
+            after_selection = fields.tell()
+            assert 'DNS selection at capture was ' + ('Cloudflare DoH' if encrypted else 'custom DNS') in captured.stdout
             for feed in ('0', '2'):
                 assert all(int(fields.readline()) > 0 for _ in range(4))
                 length = int(fields.readline())
@@ -254,6 +259,17 @@ def main(cli_path, fixture, capable):
             replay = run('--open-review', str(archive))
             assert replay.returncode == 0 and replay.stdout == captured.stdout and not replay.stderr, replay
             if selected == doh[1]:
+                for code in (b'1\n', b'4\n', b'0\n'):
+                    changed = stored[:selection_pos] + code + stored[after_selection:-65]
+                    archive.write_bytes(changed + sha256(changed).hexdigest().encode() + b'\n')
+                    denied = run('--open-review', archive)
+                    assert denied.returncode == 3 and not denied.stdout and not requests.exists(), denied
+                old_report = captured.stdout.rsplit('DNS selection at capture was ', 1)[0].encode('ascii')
+                old = stored[:selection_pos].replace(b'REVIEW-3\n', b'REVIEW-2\n', 1) + stored[after_selection:evidence_end]
+                old += str(len(old_report)).encode() + b'\n' + old_report
+                archive.write_bytes(old + sha256(old).hexdigest().encode() + b'\n')
+                legacy = run('--open-review', archive)
+                assert legacy.returncode == 0 and legacy.stdout.encode('ascii') == old_report
                 invalid_metadata = metadata.replace(b'"name":"Pearl"', b'"name":"Other"')
                 for replacement in (b'1\n', f'2\n{observed + 3600}\n{len(metadata)}\n'.encode() + metadata,
                                     f'2\n{observed}\n{len(invalid_metadata)}\n'.encode() + invalid_metadata):
@@ -273,6 +289,7 @@ def main(cli_path, fixture, capable):
         scenario.write_text('successful-retry-header', encoding='ascii')
         legacy = run(*save)
         assert legacy.returncode == 0 and 'Retry-After' not in legacy.stdout
+        assert 'DNS selection at capture was system resolver' in legacy.stdout
         assert run('--open-review', archive).stdout == legacy.stdout
         assert_requests(['0', '2'])
         archive.unlink()
@@ -336,7 +353,8 @@ def main(cli_path, fixture, capable):
             assert 'Historical public ticker sample' in captured.stdout and 'PRL/USD reference at capture: N/A' in captured.stdout
             assert saved_detail in captured.stdout, captured
             saved = archive.read_bytes()
-            assert saved.startswith(b'CANARY-MARKET-TICKER-SAMPLE-2\n')
+            assert saved.startswith(b'CANARY-MARKET-TICKER-SAMPLE-3\n')
+            assert 'DNS selection at capture was custom DNS' in captured.stdout
             assert resolver.encode() not in saved and not temporary.exists()
             assert_requests(['0', '2'])
             assert resolver_requests.read_text(encoding='ascii').splitlines() == [resolver, resolver]

@@ -201,7 +201,9 @@ def main(cli_path, fixture, capable):
         dns.unlink()
         stored = archive.read_bytes()
         fields = BytesIO(stored)
-        assert fields.readline() == HEADER.replace(b"REVIEW-1", b"REVIEW-2") and all(int(fields.readline()) > 0 for _ in range(3))
+        assert fields.readline() == HEADER.replace(b"REVIEW-1", b"REVIEW-3")
+        assert all(int(fields.readline()) > 0 for _ in range(3))
+        assert fields.readline() == b"3\n" and "DNS selection at capture was custom DNS" in captured.stdout
         for body in (gate, fx):
             assert all(int(fields.readline()) > 0 for _ in range(4))
             assert fields.read(int(fields.readline())) == body
@@ -252,7 +254,8 @@ def main(cli_path, fixture, capable):
         assert not saved.stderr and "HTTP 429 | Retry-After 1 s" in saved.stdout
         assert "Gate Pearl mainnet PRL/USDT: 2.5" in saved.stdout and "reference at capture: N/A" in saved.stdout
         saved_bytes = partial_path.read_bytes()
-        assert saved_bytes.startswith(b"CANARY-MARKET-TRADE-SAMPLE-2\n") and RESOLVER.encode() not in saved_bytes
+        assert saved_bytes.startswith(b"CANARY-MARKET-TRADE-SAMPLE-3\n") and RESOLVER.encode() not in saved_bytes
+        assert "DNS selection at capture was custom DNS" in saved.stdout
         assert dns.read_text(encoding="ascii").splitlines() == [RESOLVER, RESOLVER]
         dns.unlink()
         assert_requests()
