@@ -64,8 +64,15 @@ OptimizationSchedulePoll OptimizationSchedule::poll(OptimizationTime now){
             lane.pending=ticket;lane.cancellationRequested=false;cancellationDelivered_[i]=false;out.requests[i]=ticket;
         }
     }
-    // A terminal transition revokes even requests prepared earlier in this poll.
-    if(snapshot_.state!=State::Running)out.requests={};
+    // Prepared requests belong to this poll until it returns them.
+    if(snapshot_.state!=State::Running){
+        for(size_t i=0;i<out.requests.size();++i){
+            if(!out.requests[i])continue;
+            snapshot_.lanes[i].pending.reset();
+            snapshot_.lanes[i].cancellationRequested=false;
+        }
+        out.requests={};
+    }
     for(size_t i=0;i<3;++i){const auto &lane=snapshot_.lanes[i];if(lane.pending&&lane.cancellationRequested&&!cancellationDelivered_[i]){out.cancellations[i]=lane.pending;cancellationDelivered_[i]=true;}}
     out.state=snapshot_.state;return out;
 }
@@ -76,6 +83,14 @@ void OptimizationSchedule::reschedule(size_t i,OptimizationTime now,bool retry){
 }
 C OptimizationSchedule::complete(const OptimizationTicket &ticket,O outcome,OptimizationTime now){
     if(intent_.foreignCaller(token_))return C::WrongTicket;
+    return settle(ticket,outcome,now);
+}
+C OptimizationSchedule::settleStoppedOwner(const OptimizationTicket &ticket,O outcome,OptimizationTime now){
+    // The owner calls this only after joining its exact task. No caller-scope grant or reschedule.
+    if(snapshot_.state!=State::Stopped||(outcome!=O::Cancelled&&outcome!=O::Unreaped))return C::WrongTicket;
+    return settle(ticket,outcome,now);
+}
+C OptimizationSchedule::settle(const OptimizationTicket &ticket,O outcome,OptimizationTime now){
     const auto i=static_cast<size_t>(ticket.lane);
     if(i>=3||!snapshot_.lanes[i].pending||!(ticket==*snapshot_.lanes[i].pending))return C::WrongTicket;
     auto &lane=snapshot_.lanes[i];

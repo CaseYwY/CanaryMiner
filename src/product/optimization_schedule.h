@@ -64,6 +64,9 @@ class OptimizationSchedule {
     // Memory-only revocation; a foreign caller gets an empty denied view without settling/cancelling any ticket.
     const OptimizationScheduleSnapshot &snapshot()const;
    private:
+    friend class EconomicEvaluationOwner;
+    OptimizationCompletion settleStoppedOwner(const OptimizationTicket &,OptimizationOutcome,OptimizationTime);
+    OptimizationCompletion settle(const OptimizationTicket &,OptimizationOutcome,OptimizationTime);
     OptimizationSchedulePolicy policy_;const SessionIntent &intent_;SessionToken token_;
     mutable OptimizationScheduleSnapshot snapshot_;OptimizationScheduleSnapshot denied_;
     bool attempted_=false;

@@ -8,6 +8,9 @@ namespace om {
 #if defined(CANARY_ECONOMIC_EVALUATION_TESTING)
 std::shared_ptr<const EconomicStudy> economicEvaluationTestBuild(const EconomicInput &,EconomicStatus *,const std::atomic<bool> *);
 #endif
+#if defined(CANARY_ECONOMIC_MARKET_TESTING)
+bool economicEvaluationTestWaitForMarket();
+#endif
 namespace {
 using S=EconomicEvaluationState;using Q=OptimizationScheduleState;using O=OptimizationOutcome;using C=OptimizationCompletion;using A=EconomicSubmission;
 bool safe(const WorkProfileConditions &c){return c.safetyTelemetryValid&&c.thermalSafe&&c.gameStateKnown&&!c.gameActive&&!c.fault&&!c.drift;}
@@ -115,7 +118,7 @@ struct EconomicEvaluationOwner::Impl {
         use=std::make_unique<EconomicStudyUse>(result->study,policy.result,intent,token);
         view.study=result->study;view.resultSequence=job->ticket.sequence;refresh(now,plan);
     }
-    void settleMarket(OptimizationTime now){
+    void settleMarket(OptimizationTime now,bool joined=false){
         const auto ticket=*marketTicket;
         MarketCaptureResult result;
         try{result=marketTask.get();}catch(...){}
@@ -125,7 +128,7 @@ struct EconomicEvaluationOwner::Impl {
             outcome=O::Cancelled;
         else if(result.status==MarketCaptureStatus::Complete&&result.reference)outcome=O::Complete;
         else if(result.status==MarketCaptureStatus::Timeout)outcome=O::Retryable;
-        const auto admitted=schedule.complete(ticket,outcome,now);
+        const auto admitted=joined?schedule.settleStoppedOwner(ticket,outcome,now):schedule.complete(ticket,outcome,now);
         marketTicket.reset();
         view.marketPending=view.marketCancellationRequested=false;
         view.marketStatus=result.status;
@@ -151,17 +154,13 @@ struct EconomicEvaluationOwner::Impl {
         if(!policy.market.fetch)return;
         const auto cancellation=std::exchange(out.cancellations[0],std::nullopt);
         if(cancellation||view.state!=S::Running)cancelMarket();
+#if defined(CANARY_ECONOMIC_MARKET_TESTING)
+        if(marketTask.valid()&&economicEvaluationTestWaitForMarket())marketTask.wait();
+#endif
         if(marketTask.valid()&&marketTask.wait_for(std::chrono::milliseconds(0))==std::future_status::ready)
             settleMarket(now);
         const auto request=std::exchange(out.requests[0],std::nullopt);
-        if(!request){
-            // A later lane can fault the poll after the schedule prepared a Market ticket.
-            // With no task, cancellation settles only that exact unlaunched ticket.
-            const auto &pending=schedule.snapshot().lanes[0].pending;
-            if(!marketTicket&&cancellation&&pending&&*pending==*cancellation)
-                schedule.complete(*cancellation,O::Cancelled,now);
-            return;
-        }
+        if(!request)return;
         if(view.state!=S::Running){schedule.complete(*request,O::Cancelled,now);return;}
         clearMarket();
         if(marketProviderStopped){schedule.complete(*request,O::Rejected,now);return;}
@@ -221,7 +220,12 @@ OptimizationSchedulePoll EconomicEvaluationOwner::poll(OptimizationTime now,uint
             if(!p.pending(p.flight->ticket)){p.halt(S::Faulted);}else if(lane.cancellationRequested||now.monotonicMs>=p.flight->ticket.deadlineMonoMs)p.cancelFlight();}
         p.consume(now,plan);
     }catch(...){p.halt(S::Faulted);}
-    if(p.view.state!=S::Running){out.requests={};out.state=p.schedule.snapshot().state;}
+    if(p.view.state!=S::Running){
+        // This poll has not handed these tickets to external owners.
+        for(const auto &request:out.requests)if(request)p.schedule.complete(*request,O::Cancelled,now);
+        out.requests={};
+        out.state=p.schedule.snapshot().state;
+    }
     return out;
 }
 EconomicSubmission EconomicEvaluationOwner::submit(const OptimizationTicket &ticket,uint64_t revision,EconomicInput input,OptimizationTime now){auto &p=*impl_;
@@ -257,8 +261,8 @@ OptimizationCompletion EconomicEvaluationOwner::completeExternal(const Optimizat
 }
 void EconomicEvaluationOwner::requestStop(){impl_->halt(S::Stopped);}
 void EconomicEvaluationOwner::stop(){auto &p=*impl_;requestStop();if(p.thread.joinable())p.thread.join();
-    if(p.marketTask.valid()){p.marketTask.wait();p.settleMarket(p.last);}
-    if(p.flight){p.schedule.complete(p.flight->ticket,O::Cancelled,p.last);p.flight.reset();}
+    if(p.marketTask.valid()){p.marketTask.wait();p.settleMarket(p.last,true);}
+    if(p.flight){p.schedule.settleStoppedOwner(p.flight->ticket,O::Cancelled,p.last);p.flight.reset();}
     {std::lock_guard<std::mutex> lock(p.mutex);p.queued.reset();p.completed.reset();}p.view.pending=false;p.view.cancellationRequested=false;
 }
 const EconomicEvaluationSnapshot &EconomicEvaluationOwner::snapshot()const{auto &p=*impl_;

@@ -8,8 +8,9 @@ def main():
     hook = b'economicEvaluationTestBuild'
     assert hook not in ordinary, 'ordinary CPU executable contains the evaluator test hook'
     assert hook not in library, 'production optimizer library contains the evaluator test hook'
+    assert b'economicEvaluationTestWaitForMarket' not in ordinary and b'economicEvaluationTestWaitForMarket' not in library
     assert b'synthetic computation failure' in controlled, 'controlled fixture did not retain its injected failure'
-    checks = 3
+    checks = 4
     if len(sys.argv) > 4:
         guard, guard_controlled = (Path(p).read_bytes() for p in sys.argv[4:6])
         assert hook not in guard, 'ordinary reference guard contains the evaluator test hook'

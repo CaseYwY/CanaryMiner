@@ -803,6 +803,20 @@ market_detail::BatchProviderStop market_detail::publicHourTransportStop(const Pu
     return BatchProviderStop::None;
 }
 
+bool market_detail::isPublicHourProviderStop(PublicFeed feed,const PublicJsonResponse &reply) noexcept {
+    if (publicHourTransportStop(reply) != BatchProviderStop::None) return true;
+    if (feed != PublicFeed::KrakenUsdtCandles || reply.status != PublicHttpsStatus::Ok || reply.httpStatus != 200)
+        return false;
+    try {
+        JsonValue payload;
+        if (reply.body.size() > marketHourBodyBytes || !parseJsonStrict(reply.body, &payload, nullptr)) return false;
+        const auto status = krakenEnvelopeStatus(payload);
+        return status == MarketDataStatus::RateLimited || status == MarketDataStatus::ProviderThrottled;
+    } catch (...) {
+        return false;
+    }
+}
+
 market_detail::HourSample market_detail::decodePublicHourReply(const PublicHourReceipt &receipt, HourFeed feed,
                                                                uint64_t start, uint64_t end) {
     HourSample sample;

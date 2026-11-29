@@ -1173,7 +1173,7 @@ add_test(NAME economic_choice_oracle COMMAND ${Python3_EXECUTABLE} -B ${R}/tests
 set_tests_properties(economic_choice economic_choice_guard economic_choice_guard_controlled economic_choice_oracle economic_command_owner economic_command_controlled PROPERTIES TIMEOUT 90)
 add_executable(test_economic_evaluation_owner ${R}/tests/test_economic_evaluation_owner.cpp)
 add_executable(test_economic_evaluation_controlled ${R}/tests/test_economic_evaluation_owner.cpp ${R}/src/product/economic_evaluation_owner.cpp)
-target_compile_definitions(test_economic_evaluation_controlled PRIVATE CANARY_ECONOMIC_EVALUATION_TESTING=1)
+target_compile_definitions(test_economic_evaluation_controlled PRIVATE CANARY_ECONOMIC_EVALUATION_TESTING=1 CANARY_ECONOMIC_MARKET_TESTING=1)
 add_executable(test_economic_native_lifetime ${R}/tests/test_economic_native_lifetime.cpp ${R}/tests/native_allocation_faults.cpp ${R}/src/product/economic_evaluation_owner.cpp)
 target_compile_definitions(test_economic_native_lifetime PRIVATE CANARY_ECONOMIC_EVALUATION_TESTING=1)
 add_executable(test_control_native_views ${R}/tests/test_control_native_views.cpp ${R}/tests/native_allocation_faults.cpp)

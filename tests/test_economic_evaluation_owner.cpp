@@ -1,14 +1,20 @@
 // Real CPU thread/scheduler/study integration; injected waits exist only in the separately compiled seam target.
 #include "economic_fixture.h"
 #include "product/economic_evaluation_owner.h"
+#include "product/market_hour_capture.h"
+#include "product/public_json_process.h"
 #include "product_test_util.h"
 #include <condition_variable>
 #include <functional>
+#include <fstream>
 #include <mutex>
 #include <thread>
 using namespace economic_fixture;
 namespace {
 using S=EconomicEvaluationState;using A=EconomicSubmission;using O=OptimizationOutcome;using C=OptimizationCompletion;using U=EconomicUseState;
+#if defined(CANARY_ECONOMIC_MARKET_TESTING)
+bool waitForMarketOnPoll=false;
+#endif
 OptimizationTime at(uint64_t ms=0){return {T+static_cast<int64_t>(ms),1000000+ms};}
 EconomicEvaluationPolicy policy(){EconomicEvaluationPolicy p;p.enabled=p.schedule.enabled=p.result.enabled=true;
     p.schedule.evaluationMs=1000;p.schedule.marketRefreshMs=p.schedule.retestReviewMs=60000;p.schedule.operationTimeoutMs=500;p.schedule.retryMs=1000;p.result.maximumResultAgeMs=5000;return p;}
@@ -178,10 +184,27 @@ void scheduledMarket(){
         std::atomic<unsigned> clockReads{0};
         config.market.clock=[&]{const auto read=++clockReads;return std::make_pair(uint64_t{1000},utc-(read>=3?1:0));};
         config.market.fetch=[utc](const auto &request,const auto &,const auto &){return marketReply(request,utc);};
-        Fixture f(config);f.poll();CHECK(wait([&]{return clockReads.load()>=3;}));
-        CHECK(wait([&]{f.poll(500);return !f.owner.snapshot().marketPending;}));
+        Fixture f(config);
+        const auto initial=f.poll();
+        CHECK(f.owner.completeExternal(initial.requests[1].value(),O::Rejected,at())==C::Accepted);
+        CHECK(wait([&]{return clockReads.load()>=3;}));
+#if defined(CANARY_ECONOMIC_MARKET_TESTING)
+        waitForMarketOnPoll=true;
+#endif
+        const auto blocked=f.poll(1000);
+#if defined(CANARY_ECONOMIC_MARKET_TESTING)
+        waitForMarketOnPoll=false;
+        CHECK(!blocked.requests[1]);
+#endif
+        CHECK(wait([&]{f.poll(1000);return !f.owner.snapshot().marketPending;}));
         CHECK(f.owner.snapshot().state==S::ClockFault&&f.owner.snapshot().marketStatus==MarketCaptureStatus::ClockFault&&
               !f.owner.snapshot().marketReference&&!f.owner.schedule().lanes[0].pending);
+        if(blocked.requests[1]){
+            CHECK(f.owner.schedule().lanes[1].pending==blocked.requests[1]);
+            CHECK(f.owner.completeExternal(*blocked.requests[1],O::Cancelled,at(1001))==C::Stopped);
+        }else{
+            CHECK(!f.owner.schedule().lanes[1].pending&&!f.poll(1001).cancellations[1]);
+        }
     }
     {
         std::atomic<unsigned> calls{0};
@@ -199,6 +222,27 @@ void scheduledMarket(){
         CHECK(result.state==OptimizationScheduleState::ClockFault&&!result.requests[0]&&!result.cancellations[0]&&
               !owner.schedule().lanes[0].pending&&!owner.snapshot().marketPending&&calls==0);
     }
+    {
+        std::atomic<bool> entered{false};
+        config.market.fetch=[&](const auto &,const std::atomic<bool> &cancel,const auto &){
+            entered=true;
+            wait([&]{return cancel.load();});
+            PublicJsonResponse reply;reply.status=PublicHttpsStatus::Cancelled;return reply;
+        };
+        Fixture f(config);
+        const auto initial=f.poll();
+        CHECK(wait([&]{return entered.load();}));
+        { NativeProcessScope stale(0);f.owner.stop(); }
+        CHECK(f.owner.snapshot().state==S::Stopped&&!f.owner.snapshot().marketPending&&
+              !f.owner.schedule().lanes[0].pending&&f.owner.schedule().lanes[1].pending);
+        CHECK(f.owner.completeExternal(initial.requests[1].value(),O::Cancelled,at())==C::Stopped);
+    }
+}
+
+std::atomic<bool> cancelAfterDecode{false};
+bool classifyAndCancel(PublicFeed feed, const PublicJsonResponse &reply) noexcept {
+    cancelAfterDecode=true;
+    return market_detail::isPublicHourProviderStop(feed,reply);
 }
 
 int scheduledMarketProcess(const std::filesystem::path &helper) {
@@ -233,6 +277,22 @@ int scheduledMarketProcess(const std::filesystem::path &helper) {
         CHECK(sample.prices.tokenUsd&&sample.prices.tokenUsd->count==480&&sample.prices.tokenUsd->sum.compare(d("1680"))==0);
     }
     owner.stop();
+    PublicJsonProcessClient client(helper);
+    PublicHttpsLimits limits;
+    limits.bodyBytes=market_detail::marketHourBodyBytes;
+    limits.isProviderStop=classifyAndCancel;
+    const auto end=static_cast<int64_t>(market_detail::publicHourEnd(marketSystemClock().second));
+    struct ReplyCase { const char *scenario;PublicFeed feed;bool providerStop; };
+    const ReplyCase cases[]={{"limited",PublicFeed::CoinbaseUsdtHour,true},{"ok",PublicFeed::CoinbaseUsdtHour,false},
+        {"kraken-throttled",PublicFeed::KrakenUsdtCandles,true}};
+    for(const auto &test:cases){
+        std::ofstream(helper.parent_path()/"candle-scenario")<<test.scenario;
+        cancelAfterDecode=false;
+        const PublicJsonRequest request{test.feed,end-3600,end};
+        const auto reply=client.get(request,cancelAfterDecode,limits);
+        CHECK(cancelAfterDecode&&reply.status==PublicHttpsStatus::Cancelled&&reply.providerStopObserved==test.providerStop);
+        CHECK(reply.body.empty()&&!reply.httpStatus&&!reply.observedUtc);
+    }
     return finishTests("scheduled market capture through native helper");
 }
 
@@ -388,6 +448,11 @@ void controlled(){
 }
 #endif
 }
+#if defined(CANARY_ECONOMIC_MARKET_TESTING)
+namespace om {
+bool economicEvaluationTestWaitForMarket(){return waitForMarketOnPoll;}
+}
+#endif
 #if defined(CANARY_ECONOMIC_EVALUATION_TESTING)
 namespace om {
 std::shared_ptr<const EconomicStudy> economicEvaluationTestBuild(const EconomicInput &in,EconomicStatus *status,const std::atomic<bool> *cancel){

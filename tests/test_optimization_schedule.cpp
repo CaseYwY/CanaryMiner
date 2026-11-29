@@ -106,6 +106,10 @@ int main(){
         CHECK(q.poll({T+2001,1000}).state==S::ClockFault);}
     {auto config=policy();config.retestReviewMs=0;OptimizationSchedule q(config,session,token);OptimizationTime now{T,UINT64_MAX-100};CHECK(q.start(now));
         const auto p=q.poll(now);CHECK(p.state==S::ClockFault&&empty(p));}
+    {auto config=policy();config.retestReviewMs=0;config.evaluationMs=120000;
+        OptimizationSchedule q(config,session,token);const OptimizationTime now{T,UINT64_MAX-100000};
+        CHECK(q.start(now));const auto p=q.poll(now);
+        CHECK(p.state==S::ClockFault&&empty(p)&&!p.cancellations[0]&&!q.snapshot().lanes[0].pending);}
     // Stop precedes clock/fault/result activity and a new explicit session cannot revive old tickets.
     {OptimizationSchedule q(policy(),session,token);CHECK(q.start(at(0)));const auto p=q.poll(at(0));session.stop();const auto stopped=q.poll(at(1));
         CHECK(stopped.state==S::Stopped&&empty(stopped)&&stopped.cancellations[0]&&stopped.cancellations[1]);

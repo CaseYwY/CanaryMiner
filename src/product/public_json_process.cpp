@@ -380,8 +380,13 @@ PublicJsonResponse PublicJsonProcessClient::get(const PublicJsonRequest &request
                 }
                 if (!ok || !decodePublicJsonResponse(wire, limits.bodyBytes, &response) ||
                     !helperWireStatus(static_cast<unsigned>(response.status))) return PublicJsonResponse{};
-                if (cancel.load()) { response = {}; response.status = PublicHttpsStatus::Cancelled; }
-                else if (std::chrono::steady_clock::now() >= deadline) { response = {}; response.status = PublicHttpsStatus::Timeout; }
+                const bool providerStop = limits.isProviderStop && limits.isProviderStop(request.feed,response);
+                const bool cancelled = cancel.load();
+                if (cancelled || std::chrono::steady_clock::now() >= deadline) {
+                    response = {};
+                    response.status = cancelled ? PublicHttpsStatus::Cancelled : PublicHttpsStatus::Timeout;
+                    response.providerStopObserved = providerStop;
+                }
                 return response;
             }
             if (impl_->unknown) { response = {}; response.status = PublicHttpsStatus::Unreaped; return response; }

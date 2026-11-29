@@ -46,6 +46,7 @@ std::string publicHourCoverage(uint64_t end, uint64_t cutoff, const HourSample &
 
 HourSample decodePublicHourReply(const PublicHourReceipt &receipt, HourFeed feed, uint64_t start, uint64_t end);
 BatchProviderStop publicHourTransportStop(const PublicJsonResponse &reply);
+bool isPublicHourProviderStop(PublicFeed feed,const PublicJsonResponse &reply) noexcept;
 
 bool renderPublicHour(uint64_t end, uint64_t cutoff, const HourSample &pearl, const HourSample &coinbase,
                       const HourSample *kraken, std::string &report, bool capture = false, bool requestedWindow = false);

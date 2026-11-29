@@ -43,7 +43,7 @@ std::optional<Status> readPublicHour(PublicHourRead &hour, const MarketClock &cl
         if (response.status == PublicHttpsStatus::Unreaped) return Status::Unreaped;
         const auto stopped = interrupt();
         if (stopped && (!scheduled || *stopped == Status::Revoked)) return stopped;
-        if (scheduled && publicHourTransportStop(response) != BatchProviderStop::None)
+        if (scheduled && (response.providerStopObserved || publicHourTransportStop(response) != BatchProviderStop::None))
             return Status::ProviderStopped;
         // An in-flight Kraken reply can carry a backoff envelope even after a ticket expires.
         if (stopped && (decoder != HourFeed::KrakenFx || response.status != PublicHttpsStatus::Ok)) return stopped;
@@ -113,6 +113,7 @@ MarketCaptureResult captureMarketReference(const MarketCaptureWindow &window, co
     originals.reserve(chunks);
     auto previous = initial;
     limits.bodyBytes = (std::min)(limits.bodyBytes, marketHourBodyBytes);
+    limits.isProviderStop = isPublicHourProviderStop;
     const auto read = [&](const PublicJsonRequest &request) { return fetch(request, cancel, limits); };
     for (unsigned remaining = chunks; remaining; --remaining) {
         PublicHourRead hour;

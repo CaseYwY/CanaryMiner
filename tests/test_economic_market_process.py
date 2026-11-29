@@ -19,9 +19,10 @@ def main(owner, fixture):
         result = subprocess.run([Path(owner).resolve(), helper], cwd=root, text=True, capture_output=True, timeout=45)
         assert result.returncode == 0 and "0 failures" in result.stdout, result
         rows = [line.split() for line in (root / "candle-requests").read_text(encoding="ascii").splitlines()]
-        end = int(rows[-1][2])
-        assert rows == [[feed, str(end - 3600 * (8 - i)), str(end - 3600 * (7 - i))]
-                        for i in range(8) for feed in ("4", "5")], rows
+        end = int(rows[15][2])
+        assert rows[:16] == [[feed, str(end - 3600 * (8 - i)), str(end - 3600 * (7 - i))]
+                             for i in range(8) for feed in ("4", "5")], rows
+        assert [row[0] for row in rows[16:]] == ["5", "5", "3"], rows
         assert (root / "identity-requests").read_text(encoding="ascii").splitlines() == ["13"] * 8
         print(result.stdout.rstrip())
     return 0
