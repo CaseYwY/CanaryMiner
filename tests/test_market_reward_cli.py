@@ -19,6 +19,7 @@ TIP_HASH = "ab" * 32
 MAX_TIP = (1 << 31) - 2
 LEGACY_HEADER = b"CMR1 PearlMainnetTip\n"
 ARCHIVE_HEADER = b"CMR2 PearlMainnetTip\n"
+SAMPLE_HEADER = b"CMR3 PearlMainnetTip\n"
 PUBLIC_HEIGHT = 148_569
 REQUEST_SEQUENCE = ["6", f"9 {PUBLIC_HEIGHT}", "6"]
 
@@ -165,6 +166,50 @@ def offline_reconciled_archive(cli, root, cutoff):
     file.unlink()
 
 
+def offline_rejected_sample(cli, root, cutoff):
+    file = root / "rejected.cmr"
+    wire = b"CMJSON1 10 429 0 30 0\n"
+    def make_sample(sent, elapsed, outcome, reasons):
+        report = (
+            "Historical Pearl mainnet sample [subsidy unavailable]\n"
+            f"Reason: {reasons[0]}\n"
+            f"Opening status request UTC {sent} | receipt UTC {cutoff}{reasons[1]}\n"
+            "DNS selection at capture was system resolver\n"
+        ).encode("ascii")
+        record = (SAMPLE_HEADER + f"1\n{sent}\n1\n{sent}\n{cutoff}\n{elapsed + 1}\n{len(outcome)}\n".encode("ascii") +
+                  outcome + f"{len(report)}\n".encode("ascii") + report)
+        return record, report
+
+    http = ("public provider HTTP error", " | HTTP 429 | Retry-After 30 s")
+    body, report = make_sample(cutoff - 1, 1000, wire, http)
+    encoded = with_checksum(body)
+    file.write_bytes(encoded)
+    result = run(cli, root, "--open-review", file.name)
+    assert result.returncode == 0 and not result.stderr and result.stdout.encode("ascii") == report, result
+    assert file.read_bytes() == encoded
+    for status in (b"4", b"14", b"15", b"16", b"17"):
+        # Cancellation, Unreaped, and contexts outside the Blockbook operation are not archive states.
+        corrupted = with_checksum(body.replace(b"CMJSON1 10 ", b"CMJSON1 " + status + b" ", 1))
+        file.write_bytes(corrupted)
+        result = run(cli, root, "--open-review", file.name)
+        assert result.returncode == 3 and not result.stdout and file.read_bytes() == corrupted, result
+    late, _ = make_sample(cutoff - 15, 15000, wire, http)
+    file.write_bytes(with_checksum(late))
+    result = run(cli, root, "--open-review", file.name)
+    assert result.returncode == 3 and not result.stdout and "archive unavailable or invalid" in result.stderr, result
+    timed_out, timed_out_report = make_sample(cutoff - 15, 15800, b"CMJSON1 5 0 0 0 0\n",
+                                             ("public request deadline exceeded", ""))
+    file.write_bytes(with_checksum(timed_out))
+    result = run(cli, root, "--open-review", file.name)
+    assert result.returncode == 0 and not result.stderr and result.stdout.encode("ascii") == timed_out_report, result
+    late_metadata, _ = make_sample(cutoff - 15, 15800, b"CMJSON1 5 429 0 30 0\n",
+                                                  ("public request deadline exceeded", http[1]))
+    file.write_bytes(with_checksum(late_metadata))
+    result = run(cli, root, "--open-review", file.name)
+    assert result.returncode == 3 and not result.stdout and "archive unavailable or invalid" in result.stderr, result
+    file.unlink()
+
+
 def offline(cli, root):
     cutoff = int(time.time()) - 30
     file = root / "saved index \u4e3b\u7f51.json"
@@ -235,6 +280,7 @@ def offline(cli, root):
     assert {x.name for x in root.iterdir()} == {file.name}
     offline_archive(cli, root, cutoff)
     offline_reconciled_archive(cli, root, cutoff)
+    offline_rejected_sample(cli, root, cutoff)
     print("Pearl subsidy review checks exact consensus floor, historical cutoff, identity, sync and input limits")
 
 
@@ -264,6 +310,9 @@ def public(cli_path, fixture, enabled, root):
                  ("--save-review", archive.name), (ALLOW, "--save-review", "../escape.cmr"),
                  (ALLOW, "--save-review", "review.cmh"), (ALLOW, "--save-review", "NUL.cmr"),
                  (ALLOW, "--save-review", archive.name, "--save-review", archive.name),
+                 ("--save-sample", archive.name), (ALLOW, "--save-sample", "../escape.cmr"),
+                 (ALLOW, "--save-sample", archive.name, "--save-review", archive.name),
+                 (ALLOW, "--save-sampl\uff45", archive.name),
                  (ALLOW, "--save-revie\uff57", archive.name), (ALLOW, "--save-review", "revie\uff57.cmr"),
                  (ALLOW, "--sav\u00f0-review", archive.name), (ALLOW, "\u00ad-save-review", archive.name),
                  ("--open-review", archive.name, ALLOW), ("--open-review",), ("--open-review", "--help"),
@@ -282,7 +331,8 @@ def public(cli_path, fixture, enabled, root):
     default = run(cli, root, ALLOW)
     if not enabled:
         for attempt in (default, run(cli, root, ALLOW, "--dns-server", resolver),
-                        run(cli, root, ALLOW, "--save-review", archive.name)):
+                        run(cli, root, ALLOW, "--save-review", archive.name),
+                        run(cli, root, ALLOW, "--save-sample", archive.name)):
             assert attempt.returncode == 3 and "HTTPS unavailable in this build" in attempt.stderr, attempt
         assert not requests.exists() and not resolver_requests.exists() and not archive.exists()
         print("Default-off reward command started no helper")
@@ -311,8 +361,9 @@ def public(cli_path, fixture, enabled, root):
     requests.unlink()
     resolver_requests.unlink()
     original_archive = archive.read_bytes()
-    assert original_archive.startswith(ARCHIVE_HEADER) and original_archive.count(original_response) == 2
+    assert original_archive.startswith(SAMPLE_HEADER) and original_archive.count(original_response) == 2
     assert original_index in original_archive
+    assert "DNS selection at capture was custom DNS" in saved.stdout and resolver.encode() not in original_archive
     assert with_checksum(original_archive[:-65]) == original_archive
     reopened = run(cli, root, "--open-review", archive.name)
     assert reopened.returncode == 0 and reopened.stdout == saved.stdout and not reopened.stderr, reopened
@@ -355,6 +406,14 @@ def public(cli_path, fixture, enabled, root):
         assert_reward(run(cli, root, "--open-review", archive.name), 148_569)
         archive.unlink()
         requests.unlink()
+        scenario.write_text("timeout-index", encoding="ascii")
+        run_with_closed_stdout(cli, root, ALLOW, "--save-sample", archive.name)
+        replay = run(cli, root, "--open-review", archive.name)
+        assert replay.returncode == 0 and "deadline exceeded" in replay.stdout and not replay.stderr, replay
+        assert requests.read_text().splitlines() == REQUEST_SEQUENCE[:2] and not temporary_archive.exists()
+        scenario.unlink()
+        archive.unlink()
+        requests.unlink()
     def reject(expected, sequence=REQUEST_SEQUENCE):
         result = run(cli, root, ALLOW, "--save-review", archive.name)
         assert result.returncode == 3 and expected in result.stderr and not result.stdout, result
@@ -368,7 +427,72 @@ def public(cli_path, fixture, enabled, root):
                                   ("future-closing", "invalid response observation time", 3)):
         scenario.write_text(mode, encoding="ascii")
         reject(expected, REQUEST_SEQUENCE[:count])
+        if mode.startswith("future"):
+            result = run(cli, root, ALLOW, "--save-sample", archive.name)
+            assert result.returncode == 3 and not result.stdout and expected in result.stderr
+            assert not archive.exists() and not temporary_archive.exists()
+            assert requests.read_text().splitlines() == REQUEST_SEQUENCE[:count]
+            requests.unlink()
     scenario.unlink()
+
+    def save_sample(problem, count, *flags):
+        result = run(cli, root, ALLOW, "--save-sample", archive.name, *flags)
+        assert result.returncode == 3 and not result.stderr and problem in result.stdout, result
+        assert "Next block subsidy:" not in result.stdout and "subsidy unavailable" in result.stdout, result
+        assert requests.read_text().splitlines() == REQUEST_SEQUENCE[:count]
+        requests.unlink()
+        original = archive.read_bytes()
+        assert original.startswith(SAMPLE_HEADER) and with_checksum(original[:-65]) == original
+        replay = run(cli, root, "--open-review", archive.name)
+        assert replay.returncode == 0 and not replay.stderr and replay.stdout == result.stdout, replay
+        assert not requests.exists() and not temporary_archive.exists()
+        archive.unlink()
+        return original, result.stdout
+
+    unsynced = status(PUBLIC_HEIGHT, int(time.time()) - 1)
+    unsynced["blockbook"]["inSync"] = False
+    original_unsynced = json.dumps(unsynced, indent=2).encode("ascii") + b"\n"
+    body.write_bytes(original_unsynced)
+    partial, report = save_sample("not synchronized", 1, "--dns-server", resolver)
+    assert original_unsynced in partial and b"custom DNS" in partial
+    assert resolver.encode() not in partial and resolver not in report
+    assert resolver_requests.read_text().splitlines() == [resolver]
+    resolver_requests.unlink()
+    body.write_bytes(original_response)
+    scenario.write_text("timeout-index", encoding="ascii")
+    partial, report = save_sample("deadline exceeded", 2)
+    assert partial.count(original_response) == 1 and original_index not in partial
+    assert "Indexed hash request" in report and "system resolver" in report
+    assert b"Closing status request" not in partial
+    assert partial.startswith(SAMPLE_HEADER + b"1\n")
+    # A recomputed checksum does not make changed metadata or an impossible sequence valid.
+    header_fields = partial[len(SAMPLE_HEADER):-65].split(b"\n", 5)
+    for index, replacement in ((0, b"4"), (0, b"2"), (2, b"1"), (2, b"4"),
+                               (3, str(int(header_fields[4]) + 1).encode("ascii"))):
+        fields = header_fields.copy()
+        fields[index] = replacement
+        archive.write_bytes(with_checksum(SAMPLE_HEADER + b"\n".join(fields)))
+        replay = run(cli, root, "--open-review", archive.name)
+        assert replay.returncode == 3 and not replay.stdout, replay
+    archive.unlink()
+    assert not requests.exists()
+    scenario.write_text("limited-index", encoding="ascii")
+    partial, report = save_sample("public provider HTTP error", 2)
+    assert "HTTP 429 | Retry-After 30 s" in report and original_index not in partial
+    scenario.unlink()
+    closing.write_bytes(original_response.replace(TIP_HASH.encode("ascii"), ("cd" * 32).encode("ascii")))
+    partial, report = save_sample("tip changed", 3)
+    assert original_index in partial and closing.read_bytes() in partial
+    closing.unlink()
+    result = run(cli, root, ALLOW, "--save-sample", archive.name, "--dns-server", "cloudflare-doh")
+    assert_reward(result, PUBLIC_HEIGHT)
+    assert "DNS selection at capture was Cloudflare DoH" in result.stdout
+    assert requests.read_text().splitlines() == REQUEST_SEQUENCE
+    assert resolver_requests.read_text().splitlines() == ["cloudflare-doh"] * 3
+    requests.unlink()
+    resolver_requests.unlink()
+    assert run(cli, root, "--open-review", archive.name).stdout == result.stdout
+    archive.unlink()
 
     for payload, expected in (
         ({"blockHash": "cd" * 32}, "indexed block hash differs"),
@@ -400,7 +524,7 @@ def public(cli_path, fixture, enabled, root):
     if can_signal:
         flags = subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
         scenario.write_text("slow-closing", encoding="ascii")
-        with subprocess.Popen([cli, "market-reward", ALLOW, "--save-review", archive.name], cwd=root, stdout=subprocess.PIPE,
+        with subprocess.Popen([cli, "market-reward", ALLOW, "--save-sample", archive.name], cwd=root, stdout=subprocess.PIPE,
                               stderr=subprocess.PIPE, creationflags=flags, text=True) as child:
             try:
                 deadline = time.monotonic() + 4

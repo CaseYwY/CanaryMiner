@@ -1,6 +1,7 @@
 #pragma once
 
 #include "local_export_name.h"
+#include "market_dns_evidence.h"
 #include "public_https.h"
 
 #include <array>
@@ -17,10 +18,11 @@ inline constexpr unsigned marketRewardSampleMs = 15000;
 inline constexpr size_t marketRewardBodyBytes = 16 * 1024;
 inline constexpr std::string_view rewardReviewExtension = ".cmr";
 inline constexpr char marketRewardHelp[] =
-    "canary-miner market-reward --allow-public-reward [--dns-server IP|cloudflare-doh] [--save-review NAME.cmr]\n"
+    "canary-miner market-reward --allow-public-reward [--dns-server IP|cloudflare-doh] [--save-review NAME.cmr|--save-sample NAME.cmr]\n"
     "canary-miner market-reward --file FILE --as-of UTC_SECONDS\n"
     "canary-miner market-reward --open-review FILE\n"
     "Calculate the next Pearl mainnet block subsidy from a live Blockbook tip check or saved status.\n"
+    "Use --save-sample to keep complete and rejected observations for offline review.\n"
     "Public sampling requires a public-HTTPS-enabled build. A block subsidy excludes transaction fees.";
 
 enum class MarketRewardAction { Help, PublicSample, LocalReview, OpenReview };
@@ -30,6 +32,7 @@ struct MarketRewardOptions {
     uint64_t cutoffUtc = 0;
     int dnsFlag = 0;
     int saveFlag = 0;
+    bool saveIncomplete = false;
 };
 
 inline bool parseMarketRewardCli(int argc, const char *const *argv, int begin, MarketRewardOptions &out) {
@@ -56,9 +59,10 @@ inline bool parseMarketRewardCli(int argc, const char *const *argv, int begin, M
             if (!options.dnsFlag && option == "--dns-server" && validPublicDnsServer(argv[i + 1])) {
                 options.dnsFlag = i;
                 options.dnsServer = argv[i + 1];
-            } else if (!options.saveFlag && option == "--save-review" &&
+            } else if (!options.saveFlag && (option == "--save-review" || option == "--save-sample") &&
                        localExportName(argv[i + 1], rewardReviewExtension)) {
                 options.saveFlag = i;
+                options.saveIncomplete = option == "--save-sample";
                 options.archiveName = argv[i + 1];
             } else return false;
         }
@@ -82,15 +86,20 @@ struct PearlRewardResult {
 std::optional<uint64_t> pearlMainnetSubsidyGrains(uint32_t height);
 enum class PearlRewardCutoff { ExactSecond, WholeObservationSecond };
 PearlRewardResult parsePearlBlockbookTip(const std::string &body, uint64_t cutoffUtc, PearlRewardCutoff precision);
-struct MarketRewardReply {
-    uint64_t sentUtc = 0, observedUtc = 0, receivedUtc = 0;
-    std::string body;
+struct MarketRewardReceipt {
+    uint64_t sentUtc = 0, receivedUtc = 0, elapsedMs = 0;
+    PublicJsonResponse response;
 };
-using MarketRewardReplies = std::array<MarketRewardReply, 3>;
+struct MarketRewardCapture {
+    uint64_t startedUtc = 0;
+    market_detail::MarketDnsSelection dnsSelection = market_detail::MarketDnsSelection::Unrecorded;
+    std::array<MarketRewardReceipt, 3> receipts;
+    size_t count = 0;
+};
 
 int reportPearlRewardFailure(const PearlRewardResult &result);
 class NativeProcessLifetime;
-int reportPublicMarketReward(const std::string &archiveName, const MarketRewardReplies &replies,
+int reportPublicMarketReward(const MarketRewardOptions &options, const MarketRewardCapture &capture,
                              const NativeProcessLifetime &lifetime, const volatile sig_atomic_t *stop);
 int commandMarketRewardFile(const MarketRewardOptions &options, int argc, const char *const *argv,
                             const volatile sig_atomic_t *stop);

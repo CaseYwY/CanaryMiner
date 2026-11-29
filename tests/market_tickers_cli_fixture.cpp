@@ -230,6 +230,11 @@ int main(int argc, char **argv) {
         if (mode == "timeout" || (mode == "timeout-index" && indexedHash)) {
             response = {};
             response.status = om::PublicHttpsStatus::Timeout;
+        } else if (mode == "limited-index" && indexedHash) {
+            response = {};
+            response.status = om::PublicHttpsStatus::HttpStatus;
+            response.httpStatus = 429;
+            response.retryAfterSeconds = 30;
         } else {
             const auto closing = dir / "reward-closing.json";
             const auto path = indexedHash ? dir / "reward-indexed.json" :

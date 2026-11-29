@@ -32,8 +32,11 @@ int commandPublicMarketReward(const MarketRewardOptions &options, const std::fil
         limits.parentDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(marketRewardSampleMs);
         const auto initial = marketSystemClock();
         if (!initial.second || initial.second > rewardUtcLimit) return sampleError("local UTC clock unavailable");
+        MarketRewardCapture capture;
+        capture.startedUtc = initial.second;
+        capture.dnsSelection = selectedMarketDns(options.dnsServer);
         auto previous = initial;
-        const auto take = [&](const PublicJsonRequest &request, MarketRewardReply &reply) {
+        const auto take = [&](const PublicJsonRequest &request) {
             if (!lifetime.permitted()) return sampleError("helper ownership uncertain");
             if (marketSampleStopped(stop)) return sampleError("sample cancelled", 130);
             const auto sent = marketSystemClock();
@@ -44,27 +47,36 @@ int commandPublicMarketReward(const MarketRewardOptions &options, const std::fil
             if (response.status == PublicHttpsStatus::Unreaped || !lifetime.permitted())
                 return sampleError("helper ownership uncertain");
             if (marketSampleStopped(stop)) return sampleError("sample cancelled", 130);
-            if (response.status != PublicHttpsStatus::Ok) return sampleError(publicHttpsStatusName(response.status));
-            if (!marketSampleClockContinuous(initial, sent, received) || response.observedUtc < sent.second ||
-                response.observedUtc > received.second || response.httpStatus != 200)
+            if (!marketSampleClockContinuous(initial, sent, received)) {
+                const auto *problem = response.status == PublicHttpsStatus::Timeout ?
+                    publicHttpsStatusName(response.status) : "local clock changed during the sample";
+                return sampleError(problem);
+            }
+            if (response.status == PublicHttpsStatus::Cancelled || response.status == PublicHttpsStatus::InvalidObservationTime)
+                return sampleError(publicHttpsStatusName(response.status));
+            if (response.status == PublicHttpsStatus::Ok && (response.observedUtc < sent.second ||
+                response.observedUtc > received.second || response.httpStatus != 200))
                 return sampleError("invalid response observation time or HTTP status");
-            if (std::chrono::steady_clock::now() >= limits.parentDeadline)
-                return sampleError(publicHttpsStatusName(PublicHttpsStatus::Timeout));
+            const auto elapsed = received.first - initial.first;
+            if (elapsed >= marketRewardSampleMs || std::chrono::steady_clock::now() >= limits.parentDeadline)
+                response = marketSampleFailure(PublicHttpsStatus::Timeout);
             previous = received;
-            reply = {sent.second, response.observedUtc, received.second, std::move(response.body)};
+            capture.receipts[capture.count++] = {sent.second, received.second, elapsed, std::move(response)};
             return 0;
         };
 
-        MarketRewardReplies replies;
-        auto &[opening, indexed, closing] = replies;
-        if (const int error = take({PublicFeed::PearlMainnetTip}, opening)) return error;
-        const auto tip = parsePearlBlockbookTip(opening.body, opening.observedUtc, PearlRewardCutoff::WholeObservationSecond);
-        if (!lifetime.permitted()) return sampleError("helper ownership uncertain");
-        if (marketSampleStopped(stop)) return sampleError("sample cancelled", 130);
-        if (!tip.value) return reportPearlRewardFailure(tip);
-        if (const int error = take({PublicFeed::PearlIndexedBlockHash, 0, 0, tip.value->tipHeight}, indexed)) return error;
-        if (const int error = take({PublicFeed::PearlMainnetTip}, closing)) return error;
-        return reportPublicMarketReward(options.archiveName, replies, lifetime, stop);
+        if (const int error = take({PublicFeed::PearlMainnetTip})) return error;
+        const auto &opening = capture.receipts[0].response;
+        if (opening.status == PublicHttpsStatus::Ok) {
+            const auto tip = parsePearlBlockbookTip(opening.body, opening.observedUtc, PearlRewardCutoff::WholeObservationSecond);
+            if (tip.value) {
+                if (const int error = take({PublicFeed::PearlIndexedBlockHash, 0, 0, tip.value->tipHeight})) return error;
+                if (capture.receipts[1].response.status == PublicHttpsStatus::Ok) {
+                    if (const int error = take({PublicFeed::PearlMainnetTip})) return error;
+                }
+            }
+        }
+        return reportPublicMarketReward(options, capture, lifetime, stop);
     } catch (...) {
         if (!lifetime.permitted()) return sampleError("helper ownership uncertain");
         if (marketSampleStopped(stop)) return sampleError("sample cancelled", 130);

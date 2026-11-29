@@ -54,8 +54,9 @@ def main(cli, worker):
         assert expired.returncode == 0 and not expired.stdout and not expired.stderr, expired
         assert (root / "identity-requests").read_text().splitlines() == ["12"]
         assert not (root / "ticker-requests").exists()
-        cases += (("market-reward", ["--allow-public-reward", "--save-review", "capture.cmr"],
-                   "reward-requests", ["6", "9", "6"], "tip verified across three requests"),)
+        cases += tuple(("market-reward", ["--allow-public-reward", save, "capture.cmr"],
+                        "reward-requests", ["6", "9", "6"], "tip verified across three requests")
+                       for save in ("--save-review", "--save-sample"))
         for command, args, log, feeds, expected_report in cases:
             requests = root / log
             saving = "--save-review" in args or "--save-sample" in args

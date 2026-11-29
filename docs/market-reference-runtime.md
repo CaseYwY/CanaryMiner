@@ -519,7 +519,7 @@ resolver selector is visible to users with access to the command line. The encry
 requires a public HTTPS worker with libcurl 8.16 or later. Candidate packages use the pinned
 worker. [libcurl TLS version defaults](https://curl.se/libcurl/c/CURLOPT_SSLVERSION.html)
 
-New one-shot ticker, trade and candle archives store which DNS policy the invocation selected.
+New one-shot ticker, trade, candle and subsidy archives store which DNS policy the invocation selected.
 Replay identifies the system resolver, Cloudflare DoH or a custom resolver. The configured
 custom address is omitted from the archive and the report. Combined candle reviews count the
 selection in each original hour, and show how many older originals lack a record. A batch
@@ -562,7 +562,7 @@ For next height `h`, calculate the integer subsidy in grains by flooring
 PRL. The report covers scheduled consensus subsidy. Transaction fees, pool payouts, each miner's credited earnings
 and profit forecasts require their own data. [Pearl v1.5.8 subsidy implementation](https://github.com/pearl-research-labs/pearl/blob/3db05e0de0ca90c3a043abd927b968cf53bcd4c8/node/blockchain/validate.go) · [Pearl mainnet target interval](https://github.com/pearl-research-labs/pearl/blob/3db05e0de0ca90c3a043abd927b968cf53bcd4c8/node/chaincfg/params.go)
 
-Exit code 0 means a valid subsidy reference. Exit code 1 means a report write failed. Exit code 2 means invalid input flags, 3 means an unusable
+For live sampling or a raw status file, exit code 0 means a valid subsidy reference. Exit code 1 means a report write failed. Exit code 2 means invalid input flags, 3 means an unusable
 source or review, and 130 means a cancelled sample or review. A public sample with unconfirmed helper
 cleanup returns 3. A rejected response never supplies a subsidy or changes financial settings.
 
@@ -572,15 +572,30 @@ Run these commands from a trusted private local directory. The save name must be
 
 ```text
 canary-miner market-reward --allow-public-reward --save-review capture.cmr
+canary-miner market-reward --allow-public-reward --save-sample attempt.cmr
 canary-miner market-reward --open-review capture.cmr
 ```
 
-A save records all three original response bodies in request order, each request's start, observation and completion seconds, and the exact report in a version 2 archive. The SHA-256 checksum covers the entire record and detects local corruption. The response's origin depends on the original HTTPS request. Treat the archive as a local record. The optional resolver flag applies to the live request only. Capture publishes a new file after the responses pass the same checks as the live report. It preserves an existing archive or temporary sibling. If stdout fails after publication, the command returns 1 and the archive remains available for replay. After an uncertain publication, inspect both files before retrying.
+`--save-review` requires a verified three-request result. `--save-sample` can also keep a settled
+attempt that failed transport or subsidy validation. The command prints the reason and returns
+3 after saving a rejected attempt. It ends sampling at a transport failure or a rejected opening
+tip. A chain advance, reorganization or hash disagreement after three successful requests leaves
+all three responses available for offline review. Reports for rejected attempts contain no subsidy.
+Cancellation, an invalid observation clock, or an unconfirmed helper exit leaves no sample.
 
-Replay works without public HTTPS support. It validates the archive, checks the ordering and range
-of the recorded times, and repeats the height and hash checks at the original observation times.
-The recomputed report must match the saved report. Version 1 archives remain readable with their
-original status-only report. Capture and replay have no access to account payouts or income settings.
+Version 3 archives keep each attempted request in order, its original response or failure status,
+the recorded times, its HTTP code and Retry-After when available, and the exact report. The archive
+stores the selected DNS category. The resolver address does not appear in the DNS metadata or report.
+The SHA-256 checksum detects local corruption. The original HTTPS request supplies the transport
+evidence for response origin. Capture preserves existing archives and temporary siblings. If stdout
+fails after publication, the command returns 1 and the archive remains available. After an uncertain
+publication, inspect both files before retrying.
+
+Replay works without public HTTPS support. It validates request order and times, repeats the subsidy
+checks at the original observations, and verifies the recomputed report. Exit 0 confirms a valid
+local archive, including a valid record of a rejected attempt. Version 1 status-only and version 2
+three-request archives still reproduce their original reports. Capture and replay have no access
+to account payouts or income settings.
 
 ### Native ownership during one-shot ticker and hour sampling
 
