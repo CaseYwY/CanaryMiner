@@ -863,7 +863,7 @@ def main(cli, bundle=None, clock_fixture=None):
                                        cwd=changing_inputs)
 
             second_archive.write_bytes(seed_bytes)
-            run(*history_args, cwd=workspace, error="previous demand opening and closing readings")
+            run(*history_args, cwd=workspace, error="previous cycle opening and closing readings")
             second_archive.unlink()
             run(*history_args, cwd=workspace, error="archive gap")
             run(*roll_args, cwd=workspace, error="archive gap")
@@ -983,7 +983,7 @@ def main(cli, bundle=None, clock_fixture=None):
                    cutoff=mar15 + HOUR)
             absent("cutoff precedes the saved cutoff", cutoff=feb15 - MINUTE)
             absent("complete supply cycle", source="independent-prefix.cmr")
-            absent("requires a complete Octopus cycle or a separate monthly demand reset", source="demand.cmr")
+            absent("requires a recurring supply reset", source="demand.cmr")
             absent("rates in the saved declaration", extra=("--octopus-rates", "missing-rates.json"))
             old_tariff = (root / tariff_name).read_bytes()
             prepare(first, "--save-tariff", tariff_name, error="existing file was preserved")

@@ -441,7 +441,7 @@ qualification require separate evidence.
 
 #### Prepare the adjacent supply cycle
 
-When a saved review with an independent demand reset ends at a recurring supply close, replay it
+When a saved declared review ends at a monthly, two-month or annual supply close, replay it
 and prepare the next opening as a new local file.
 
 ```text
@@ -449,9 +449,11 @@ canary-miner meter-bill --prepare-next-cycle OLD.cmr --save-tariff NEXT.json
 canary-miner meter-bill --prepare-next-cycle OLD.cmr --save-register NEXT-READINGS.json
 ```
 
-The tariff keeps the declared rates, scope and clocks. Its new opening carries the open demand month's
-import, measured peaks and completed-month histories. Supply usage, posted demand fees and current-cycle
-tax and export amounts start at zero. Any unused, unexpired restricted credit keeps its original expiry.
+The tariff keeps the declared rates, scope and clocks. Supply usage, posted demand fees and
+current-cycle tax and export amounts start at zero. When demand follows the supply cycle, its current
+peak also starts at zero. A monthly historical floor carries forward the completed cycle's actual
+peak. With a separate demand reset, the opening carries the open demand month's import, measured peaks
+and completed-month histories. Any unused, unexpired restricted credit keeps its original expiry.
 The opening key contains the verified review's SHA-256. The declared import rates and any scheduled export
 rates must cover the next supply cycle without gaps. Calendar rates must also resolve without conflicts
 under the saved clock. A carried quantity with no exact decimal representation in the declaration format
@@ -475,19 +477,22 @@ canary-miner meter-bill --next-cycle-review OLD.cmr --intervals NEXT-READINGS.js
 canary-miner meter-bill --open-review NEXT.cmr --previous-cycle OLD.cmr
 ```
 
-This applies to recurring supply tariffs with a separate monthly demand reset. It derives
-the same opening and declared rates as `--prepare-next-cycle --save-tariff`. Readings must span
+The command derives the same opening and declared rates as `--prepare-next-cycle --save-tariff`.
+Readings must span
 exactly the next supply cycle, in the same meter format as the previous review. Cumulative
 readings must start at the previous absolute closing register, including the paired kVAh or
 export register. Opening the new archive recalculates the bill and checks that saved boundary.
 With `--previous-cycle`, it also replays the previous archive and derives the tariff and
 boundary again. You can include `--as-of-utc-ms` for a historical review and `--invoice` for
 a local comparison. The command preserves both archives and rejects a missing next-cycle rate.
+Reopening a successor for a tariff without a separate demand reset requires a reader with this update.
+Use a descriptive archive name for a direct review. The declared workspace creates the reserved
+`cycle-END.cmr` and `cycle-END.compared.cmr` names through roll-forward and invoice reconciliation.
 Use the separate Octopus workflow for captured supplier prices.
 
 #### Extend an expiring import rate schedule
 
-For a declared recurring tariff with a separate monthly demand reset, use
+For a declared recurring tariff, use
 `--declared-rates UPDATE.json` with either `--next-cycle-review` or
 `--prepare-next-cycle ... --save-tariff`. The rate update has four fields.
 
@@ -548,8 +553,8 @@ continuation from the original bill.
 #### Roll forward through staged declared cycles
 
 Keep a verified seed, its successor archives and their inputs in one private directory for
-the meter. The seed must cover one whole supply cycle and use a recurring tariff with a separate
-monthly demand reset. From that directory, run these commands.
+the meter. The seed must cover one whole declared monthly, two-month or annual supply cycle.
+From that directory, run these commands.
 
 ```text
 canary-miner meter-bill --roll-forward SEED.cmr

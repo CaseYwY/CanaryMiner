@@ -945,7 +945,7 @@ std::optional<PreviousMeterCycle> bindPreviousCycle(const ReviewOriginal &origin
                               std::move(*binding), std::move(registerEnd)};
 }
 
-std::string demandCycleOpeningKey(const std::string &archiveSha256) {
+std::string declaredCycleOpeningKey(const std::string &archiveSha256) {
     return "meter-next-" + archiveSha256;
 }
 
@@ -988,8 +988,8 @@ const char *verifyCycleLink(const ReviewOriginal &original, const MeterReview &r
     if (original.previousDeclaredCycle) {
         const auto &previous = *original.previousDeclaredCycle;
         const auto &declaration = review.declaration;
-        if (!declaration.plan.demandReset || review.prepaid || review.supplier ||
-            declaration.openingKey != demandCycleOpeningKey(previous.archiveSha256))
+        if (!declaration.resetSchedule || review.prepaid || review.supplier ||
+            declaration.openingKey != declaredCycleOpeningKey(previous.archiveSha256))
             return "saved tariff does not match the declared supply cycle link";
         if (const auto *problem = verifyDeclaredCycleReadings(declaration.opening, review.readings, previous))
             return problem;
@@ -1073,7 +1073,7 @@ bool writeOpeningAmount(JsonValue &field, const ElectricityAmount &amount) {
 
 bool writeDemandOpening(JsonValue &row, const char *peakField, const ElectricityAmount &peak,
                         const char *historyField, const std::vector<ElectricityAmount> &history,
-                        const DemandChargeRule &rule, const DemandResetSchedule &reset, int64_t boundary) {
+                        const DemandChargeRule &rule, const CivilClock &clock, unsigned day, int64_t boundary) {
     if (!writeOpeningAmount(nextTariffField(row, peakField), peak)) return false;
     if (history.empty()) return true;
     auto &items = nextTariffField(row, historyField).items;
@@ -1083,7 +1083,7 @@ bool writeDemandOpening(JsonValue &row, const char *peakField, const Electricity
         auto &item = items[i - 1];
         nextTariffField(item, "cycle_end_utc_ms").text = std::to_string(boundary);
         if (!writeOpeningAmount(nextTariffField(item, historyPeak), history[i - 1])) return false;
-        const auto month = civilMonthCycleAt(reset.clock, reset.day, boundary - 1);
+        const auto month = civilMonthCycleAt(clock, day, boundary - 1);
         if (month.status != CivilStatus::Ok || month.endUtcMs != boundary) return false;
         boundary = month.beginUtcMs;
     }
@@ -1288,13 +1288,15 @@ const char *checkDeclaredRenewalRoom(JsonValue root, const TariffPlan &prior, co
         "saved tariff and carried opening do not cover the next supply cycle";
 }
 
-const char *prepareNextDemandCycle(const ReviewOriginal &original, const MeterReview &earlier,
+const char *prepareNextDeclaredCycle(const ReviewOriginal &original, const MeterReview &earlier,
                                  const std::string &archiveSha256, bool registerOnly,
                                  const std::function<bool()> &stopped, PreparedMeterCycle &draft,
                                  const DeclaredRateUpdate *rates = nullptr, int64_t rateCutoff = 0,
                                  bool allowRetirement = true) {
     if (!earlier.ending || earlier.ending->throughUtcMs != earlier.ending->cycleEndUtcMs)
         return "previous review must end at a complete supply cycle";
+    if (!earlier.declaration.resetSchedule)
+        return "previous review requires a recurring supply reset";
     JsonValue root;
     if (!parseJsonStrict(original.tariff, &root, nullptr))
         return "saved tariff declaration unavailable or invalid";
@@ -1355,27 +1357,33 @@ const char *prepareNextDemandCycle(const ReviewOriginal &original, const MeterRe
     draft.bounds = {next.cycleBeginUtcMs, next.cycleEndUtcMs};
     const auto begin = std::to_string(next.cycleBeginUtcMs);
     auto &opening = nextTariffField(root, "opening");
-    nextTariffField(opening, "key").text = demandCycleOpeningKey(archiveSha256);
+    nextTariffField(opening, "key").text = declaredCycleOpeningKey(archiveSha256);
     nextTariffField(opening, "cycle_begin_utc_ms").text = begin;
     nextTariffField(opening, "cycle_end_utc_ms").text = std::to_string(next.cycleEndUtcMs);
     nextTariffField(opening, "through_utc_ms").text = begin;
     nextTariffField(opening, "imported_kwh").text = "0";
     nextTariffField(opening, "accrued_subtotal").text = "0";
-    const auto &reset = *declaration.plan.demandReset;
-    const auto month = civilMonthCycleAt(reset.clock, reset.day, next.throughUtcMs);
-    if (month.status != CivilStatus::Ok) return "open demand month unavailable in the saved clock";
-    // Only a newly completed history row can require later confirmation of the derived opening.
-    if (declaration.plan.hasDemandHistory() && month.beginUtcMs > static_cast<int64_t>(confirmedUtc * 1000))
-        nextTariffField(root, "confirmed_utc").text = std::to_string(month.beginUtcMs / 1000);
-    auto &billing = nextTariffField(opening, "demand_billing");
+    const auto &independent = declaration.plan.demandReset;
+    const auto &clock = independent ? independent->clock : declaration.resetSchedule->clock;
+    const auto day = independent ? independent->day : declaration.resetSchedule->day;
+    auto demandBoundary = next.cycleBeginUtcMs;
     constexpr auto exactError = "carried balance or demand cannot be represented exactly in a tariff declaration";
-    if (!writeOpeningAmount(nextTariffField(billing, "imported_kwh"), next.monthlyDemand->importedKwh)) return exactError;
-    nextTariffField(billing, "posted_subtotal").text = "0";
+    if (independent) {
+        const auto month = civilMonthCycleAt(clock, day, next.throughUtcMs);
+        if (month.status != CivilStatus::Ok) return "open demand month unavailable in the saved clock";
+        demandBoundary = month.beginUtcMs;
+        auto &billing = nextTariffField(opening, "demand_billing");
+        if (!writeOpeningAmount(nextTariffField(billing, "imported_kwh"), next.monthlyDemand->importedKwh)) return exactError;
+        nextTariffField(billing, "posted_subtotal").text = "0";
+    }
+    // Only a newly completed history row can require later confirmation of the derived opening.
+    if (declaration.plan.hasDemandHistory() && demandBoundary > static_cast<int64_t>(confirmedUtc * 1000))
+        nextTariffField(root, "confirmed_utc").text = std::to_string(demandBoundary / 1000);
     if (const auto &rule = declaration.plan.demandCharge) {
         const auto *peak = rule->apparent() ? "peak_demand_kva" : "peak_demand_kw";
         if (!writeDemandOpening(opening, peak, *next.peakDemand, "demand_history", next.demandHistory,
-                                *rule, reset, month.beginUtcMs)) return exactError;
-    } else {
+                                *rule, clock, day, demandBoundary)) return exactError;
+    } else if (!declaration.plan.demandCharges.empty()) {
         auto &rows = nextTariffField(opening, "demand_peaks").items;
         for (size_t i = 0; i < next.demandOpenings.size(); ++i) {
             const auto &state = next.demandOpenings[i];
@@ -1383,7 +1391,7 @@ const char *prepareNextDemandCycle(const ReviewOriginal &original, const MeterRe
                 return row.find("key")->text == state.key;
             });
             if (found == rows.end() || !writeDemandOpening(*found, "peak", state.peak, "history", state.history,
-                    declaration.plan.demandCharges[i].rule, reset, month.beginUtcMs)) return exactError;
+                    declaration.plan.demandCharges[i].rule, clock, day, demandBoundary)) return exactError;
         }
     }
     if (next.exports) {
@@ -1480,7 +1488,7 @@ const char *deriveSavedDeclaredCycle(const ReviewOriginal &predecessor, const Me
     if (!successor.declaredRates.empty() &&
         !decodeDeclaredRateUpdate(successor.declaredRates, link.archiveSha256, update))
         return "saved declared rate update is invalid or for a different previous review";
-    if (const auto *problem = prepareNextDemandCycle(predecessor, earlier, link.archiveSha256, false, stopped, draft,
+    if (const auto *problem = prepareNextDeclaredCycle(predecessor, earlier, link.archiveSha256, false, stopped, draft,
             successor.declaredRates.empty() ? nullptr : &update, successor.cutoff, successor.retiredDeclaredRates != 0))
         return problem;
     return draft.retiredDeclaredRates == successor.retiredDeclaredRates ? nullptr :
@@ -1503,13 +1511,12 @@ const char *verifyPreviousCycleArchive(const std::filesystem::path &path, const 
     if (const auto *problem = replaySavedReview(predecessor, now, lateReadingError, stopped, earlier)) return problem;
     if (original.previousDeclaredCycle) {
         const auto &link = *original.previousDeclaredCycle;
-        if (!earlier.declaration.plan.demandReset) return "previous cycle archive has no independent demand reset";
         PreparedMeterCycle draft;
         if (const auto *problem = deriveSavedDeclaredCycle(predecessor, earlier, original, link, stopped, draft))
             return problem;
         const auto derived = bindPreviousDeclaredCycle(predecessor, earlier, hash);
         if (!sameClosingRecord(derived, link) || draft.bytes != original.tariff)
-            return "previous cycle archive does not match the saved demand opening and closing readings";
+            return "previous cycle archive does not match the saved cycle opening and closing readings";
         return nullptr;
     }
     const auto derived = bindPreviousCycle(predecessor, earlier, hash);
@@ -2080,7 +2087,7 @@ const char *rollDeclaredCycles(const std::filesystem::path &seed, const std::fil
     const auto &opening = prior.declaration.opening;
     if (!prior.declaration.resetSchedule || prior.prepaid || prior.supplier || !prior.ending ||
         opening.throughUtcMs != opening.cycleBeginUtcMs || prior.ending->throughUtcMs != opening.cycleEndUtcMs)
-        return "declared recurring review requires one complete supply cycle and its independent demand reset";
+        return "declared recurring review requires one complete supply cycle under a recurring supply reset";
 
     std::error_code error;
     const auto seedClosing = opening.cycleEndUtcMs;
@@ -2255,7 +2262,7 @@ const char *rollDeclaredCycles(const std::filesystem::path &seed, const std::fil
             if (const auto *problem = deriveSavedDeclaredCycle(previous, prior, next, link, stopped, draft))
                 return problem;
             if (!next.previousDeclaredCycle || !sameClosingRecord(*next.previousDeclaredCycle, link) || next.tariff != draft.bytes)
-                return "recurring review successor does not match the previous demand opening and closing readings";
+                return "recurring review successor does not match the previous cycle opening and closing readings";
             if (!refreshClock()) return "local clock changed while reading the recurring successor";
             if (next.cutoff > cutoffAt())
                 return "successor archive is newer than the requested cutoff";
@@ -2269,7 +2276,7 @@ const char *rollDeclaredCycles(const std::filesystem::path &seed, const std::fil
         } else {
             if (!refreshClock()) return "local clock changed during the billing review";
             next.cutoff = cutoffAt();
-            if (const auto *problem = prepareNextDemandCycle(previous, prior, previousDigest, false, stopped, draft,
+            if (const auto *problem = prepareNextDeclaredCycle(previous, prior, previousDigest, false, stopped, draft,
                                                             stagedRates.empty() ? nullptr : &rateUpdate, next.cutoff)) {
                 if (watch && stagedRates.empty() && draft.awaitingDeclaredRates) {
                     BillOpening pendingOpening;
@@ -2550,7 +2557,7 @@ const char *rollMeterCycles(const std::filesystem::path &seed, const std::filesy
                                                  withInvoices ? &invoiceDetails : nullptr))
         return problem;
 
-    const bool declared = priorReview.declaration.plan.demandReset.has_value();
+    const bool declared = !priorReview.supplier;
     if (declared) {
         if (confirmImport || source || mode == RecurringMode::NextReadings || mode == RecurringMode::ScheduledReadings)
             return "this recurring review option requires an Octopus cycle";
@@ -2905,7 +2912,7 @@ int commandMeterBill(const MeterBillOptions &options, int argc, const char *cons
                   "canary-miner meter-bill --open-review FILE [--invoice FILE [--save-review NAME.cmr]] [--previous-cycle ARCHIVE]\n"
                   "canary-miner meter-bill --prepare-next-cycle ARCHIVE (--save-tariff NAME.json | --save-register NAME.json)\n"
                   "canary-miner meter-bill --next-cycle-review ARCHIVE --intervals FILE --save-review NAME.cmr\n"
-                  "    [--as-of-utc-ms MS] [--invoice FILE] (declared rates with a separate monthly demand reset)\n"
+                  "    [--as-of-utc-ms MS] [--invoice FILE] (declared recurring supply tariff)\n"
                   "canary-miner meter-bill --next-cycle-review ARCHIVE --intervals FILE --save-review NAME.cmr\n"
                   "    --octopus-rates FILE [--tariff FILE] [--as-of-utc-ms MS] [--invoice FILE]\n"
                   "canary-miner meter-bill --next-cycle-review ARCHIVE --intervals FILE --save-review NAME.cmr\n"
@@ -2932,7 +2939,7 @@ int commandMeterBill(const MeterBillOptions &options, int argc, const char *cons
                   "Demand requires complete aligned windows. Add a register reading wherever a demand boundary splits nonzero import.\n"
                   "Use --octopus-rates to apply captured public Agile or Go prices to a compatible tariff declaration.\n"
                   "Use --prepare-next-cycle to write the next tariff or starting register from a verified recurring review.\n"
-                  "Supports Octopus reviews and declared tariffs with a separate monthly demand reset.\n"
+                  "Supports Octopus reviews and declared monthly, two-month and annual tariffs.\n"
                   "Use --next-cycle-review for a complete adjacent supply cycle. Add --declared-rates FILE to extend an expiring import or export schedule.\n"
                   "Octopus next-cycle review requires a new rate capture. Live capture requires --allow-public-rates.\n"
                   "Roll forward uses cycle-END.readings.json and optional cycle-END.invoice.json.\n"
@@ -3141,15 +3148,17 @@ int commandMeterBill(const MeterBillOptions &options, int argc, const char *cons
                 if (const auto *problem = replaySavedReview(original, now, lateReadingError, stopped, earlier))
                     return fail(problem);
                 const bool registerOnly = options.saveRegisterArg != 0;
-                const bool independentDemand = earlier.declaration.plan.demandReset.has_value();
+                const bool declared = !earlier.supplier;
+                const auto *openingLabel = earlier.declaration.plan.demandReset ?
+                    "verified demand opening" : "verified cycle opening";
                 const auto archiveSha256 = sha256Hex(bytes);
                 PreparedMeterCycle draft;
-                if (independentDemand) {
-                    if (const auto *problem = prepareNextDemandCycle(original, earlier, archiveSha256, registerOnly,
+                if (declared) {
+                    if (const auto *problem = prepareNextDeclaredCycle(original, earlier, archiveSha256, registerOnly,
                                                                     stopped, draft, newDeclaredRates, now))
                         return fail(problem);
                 } else {
-                    if (newDeclaredRates) return fail("declared rate updates require an independent monthly demand reset");
+                    if (newDeclaredRates) return fail("declared rate updates require a declared recurring supply tariff");
                     const auto link = bindPreviousCycle(original, earlier, archiveSha256);
                     if (!link) return fail("previous review must be a complete recurring Octopus cycle and matching rate window");
                     if (const auto *problem = prepareNextOctopusCycle(original, earlier, *link, registerOnly, draft))
@@ -3163,18 +3172,19 @@ int commandMeterBill(const MeterBillOptions &options, int argc, const char *cons
                 if (saved != local_review_archive::ReviewSave::Written)
                     return refuse("could not create the next-cycle file; any existing file was preserved");
 
-                std::string report = independentDemand ? "Prepared next supply cycle [" : "Prepared next Octopus cycle [";
+                std::string report = declared ? "Prepared next supply cycle [" : "Prepared next Octopus cycle [";
                 report += std::to_string(draft.bounds.beginUtcMs) +
                     ", " + std::to_string(draft.bounds.endUtcMs) + ") UTC ms\n";
                 if (registerOnly) report += "Saved the opening register. Append the next cycle's cumulative readings.\n";
-                else if (newDeclaredRates && !newDeclaredRates->exportRates.empty())
-                    report += newDeclaredRates->revisions.empty() ?
-                        "Saved a tariff declaration with the verified demand opening and extended export schedule.\n" :
-                        "Saved a tariff declaration with the verified demand opening and extended import and export schedules.\n";
-                else if (newDeclaredRates)
-                    report += "Saved a tariff declaration with the verified demand opening and extended import schedule.\n";
-                else if (independentDemand)
-                    report += "Saved a tariff declaration with the verified demand opening and previously declared rates.\n";
+                else if (declared) {
+                    report += std::string("Saved a tariff declaration with the ") + openingLabel;
+                    if (newDeclaredRates && !newDeclaredRates->exportRates.empty())
+                        report += newDeclaredRates->revisions.empty() ? " and extended export schedule.\n" :
+                            " and extended import and export schedules.\n";
+                    else if (newDeclaredRates)
+                        report += " and extended import schedule.\n";
+                    else report += " and previously declared rates.\n";
+                }
                 else {
                     report += "Saved a tariff declaration. Payment method " + earlier.supplier->paymentMethod + "\n";
                     if (!draft.publicCapture) report += "The window exceeds the installed public rate capture bounds.\n";
@@ -3198,12 +3208,12 @@ int commandMeterBill(const MeterBillOptions &options, int argc, const char *cons
                 if (const auto *problem = replaySavedReview(original, now, lateReadingError, stopped, earlier,
                                                              extending ? &meterExact : nullptr))
                     return fail(problem);
-                if (nextCycle && earlier.declaration.plan.demandReset) {
+                if (nextCycle && !earlier.supplier) {
                     if (options.ratesArg || live)
-                        return fail("declared demand continuation uses the rates in the saved declaration");
+                        return fail("declared supply continuation uses the rates in the saved declaration");
                     PreparedMeterCycle draft;
                     const auto hash = sha256Hex(bytes);
-                    if (const auto *problem = prepareNextDemandCycle(original, earlier, hash, false, stopped, draft,
+                    if (const auto *problem = prepareNextDeclaredCycle(original, earlier, hash, false, stopped, draft,
                                                                     newDeclaredRates, cutoff))
                         return fail(problem);
                     auto link = bindPreviousDeclaredCycle(original, earlier, hash);
@@ -3213,12 +3223,10 @@ int commandMeterBill(const MeterBillOptions &options, int argc, const char *cons
                     original.declaredRates = std::move(declaredRateBytes);
                     original.retiredDeclaredRates = draft.retiredDeclaredRates;
                 } else if (nextCycle) {
-                    if (newDeclaredRates) return fail("declared rate updates require an independent monthly demand reset");
+                    if (newDeclaredRates) return fail("declared rate updates require a declared recurring supply tariff");
                     auto link = bindPreviousCycle(original, earlier, sha256Hex(bytes));
-                    if (!options.ratesArg && !live)
-                        return fail(link ? "Octopus next-cycle review requires a new rate capture" :
-                            "next-cycle review requires a complete Octopus cycle or a separate monthly demand reset");
                     if (!link) return fail("previous review must be a complete recurring Octopus cycle and matching rate window");
+                    if (!options.ratesArg && !live) return fail("Octopus next-cycle review requires a new rate capture");
                     PreparedMeterCycle draft;
                     if (!options.tariffArg) {
                         if (const auto *problem = prepareNextOctopusCycle(original, earlier, *link, false, draft))
