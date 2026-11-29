@@ -22,10 +22,11 @@ bool readTime(std::string_view value, int64_t &time) {
     return result.ec == std::errc() && result.ptr == end && time >= 0;
 }
 
-std::string candleBody(bool pearl, int64_t start, unsigned count) {
+std::string candleBody(bool pearl, int64_t start, unsigned count, bool prefixGap = false) {
     std::string body = pearl ? "[" : "{\"candles\":[";
     // Reverse order, with a possibly open boundary row. The in-window data uses two price levels.
     for (int i = static_cast<int>(count); i >= 0; --i) {
+        if (prefixGap && i == 12) continue;
         if (i != static_cast<int>(count)) body += ',';
         const auto at = start + i * 60;
         const std::string quoted = std::string("\"") + (i < 30 ? (pearl ? "2" : "0.5") : (pearl ? "4" : "1.5")) + '"';
@@ -183,7 +184,7 @@ int main(int argc, char **argv) {
     response.observedUtc = static_cast<uint64_t>(observed);
     if (krakenHour) {
         if (mode == "kraken-limited-json") response.body = R"({"error":["EAPI:Rate limit exceeded"]})";
-        else if (mode == "kraken-throttled")
+        else if (mode == "kraken-throttled" || mode == "prefix-gap-kraken-throttled")
             response.body = R"({"error":["EService: Throttled: )" + std::to_string(observed + 30) + R"("]})";
         else response.body = krakenHourBody(from, observed, mode);
         if (mode == "kraken-archive") {
@@ -196,7 +197,7 @@ int main(int argc, char **argv) {
         // Index 60 adds an end-boundary row. The gap fixtures end at index 58.
         const bool gap = pearl ? mode == "gap-pearl" : mode == "gap-fx" || mode == "slow-kraken" ||
                                                        mode.rfind("kraken-", 0) == 0;
-        response.body = candleBody(pearl, from, gap ? 58 : 60);
+        response.body = candleBody(pearl, from, gap ? 58 : 60, !pearl && mode == "prefix-gap-kraken-throttled");
         if (mode == "archive" || mode == "kraken-archive") {
             response.body += std::string(33000, ' ') + "\r\n";
             std::ofstream source(dir / (pearl ? "body-pearl" : "body-fx"), std::ios::binary);

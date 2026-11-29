@@ -50,6 +50,10 @@ inline bool publicHourEndSelectable(uint64_t initialUtc, uint64_t endUtc) {
     return endUtc > marketHourSeconds && endUtc % 60 == 0 && endUtc <= publicHourEnd(initialUtc);
 }
 
+inline unsigned publicHourChunks(unsigned minutes) {
+    return (minutes + marketHourMinutes - 1) / marketHourMinutes;
+}
+
 std::string publicHourCoverage(uint64_t end, uint64_t cutoff, const HourSample &pearl, const HourSample &coinbase,
                                const HourSample *kraken);
 
@@ -63,7 +67,8 @@ inline std::string publicHourCaptureTime(uint64_t cutoff) {
 }
 
 std::optional<std::string> encodePublicHourReview(const PublicHourOriginal &original, const std::string &report);
-int finishPublicHourBatch(const MarketHourOptions &options, uint64_t end, uint64_t cutoff, std::vector<std::string> originals,
+int finishPublicHourBatch(const MarketHourOptions &options, unsigned minutes, uint64_t end, uint64_t cutoff,
+                         std::vector<std::string> originals,
                          const volatile sig_atomic_t *stop, const std::function<bool()> &permitted);
 
 local_review_archive::ReviewSave savePublicHourReview(const std::string &name, const PublicHourOriginal &original,
