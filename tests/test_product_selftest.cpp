@@ -162,7 +162,8 @@ int main() {
         DeviceIdentity d = goodDevice();
         d.name = "NVIDIA GeForce RTX 5090";
         const SelftestReport r = run(&b, d);
-        CHECK(!r.ok() && r.steps.size() == 1 && b.created == 0 && has(r.steps[0].detail.c_str(), "supports NVIDIA Blackwell (RTX 50-series, SM120) only"));
+        CHECK(!r.ok() && r.steps.size() == 1 && b.created == 0 &&
+              has(r.steps[0].detail.c_str(), "outside CanaryMiner's exact SM120 model allowlist"));
         CHECK(has(r.text(d), "result: FAIL"));
     }
     // ---- wrong build for the device

@@ -1,8 +1,8 @@
 # CanaryMiner
 
 CanaryMiner is a GPU miner for **Pearl (PRL)**, written in CUDA C++ and released under the [MIT License](LICENSE).
-It mines Pearl only and supports NVIDIA Blackwell GPUs (RTX 50-series, SM120) only. Other GPUs, including Ada (RTX 40-series),
-are refused at start-up.
+This source tree admits the desktop NVIDIA GeForce RTX 5070, RTX 5070 Ti and RTX 5080 with CUDA compute capability 12.0.
+Run `canary-miner list-devices` to see which devices your installed build admits.
 
 It is a community miner maintained by one person, with an optional developer donation (on by default, one flag to turn
 off). This README says plainly what has and has not been tested.
@@ -12,7 +12,8 @@ off). This README says plainly what has and has not been tested.
 | | Status | Tested by the maintainer |
 |---|---|---|
 | RTX 5080 (Blackwell) | supported | yes: self-test, pool runs, donation windows, clean stop |
-| Other RTX 50-series (e.g. RTX 5070) | supported (same SM120 kernels) | not with this public build; the same kernels run on RTX 5070 in the maintainer's private miner |
+| RTX 5070 (Blackwell) | admitted by exact model | the same kernels run on RTX 5070 in the maintainer's private miner |
+| RTX 5070 Ti desktop (Blackwell) | admitted by exact model | see the [RTX 5070 Ti acceptance record](docs/architecture/execution-plan.md#rtx-5070-ti-device-admission) |
 | Linux x86-64 | supported | Ubuntu 24.04 (WSL2), RTX 5080, driver 616.92. The binary is built on Ubuntu 22.04 and needs glibc 2.34 or newer |
 | Windows 10/11 x64 | supported | Windows 11, RTX 5080, driver 616.92 |
 | Pools: F2Pool, Kryptex | qualified | yes, accepted shares with 0 rejects |
@@ -61,8 +62,9 @@ also in every release archive.
 
 ## Download
 
-Prebuilt binaries for RTX 50-series GPUs are on the [Releases page](https://github.com/bucnazty2020/CanaryMiner/releases),
-starting with v1.0.2 (v1.0.0 and v1.0.1 are source-only releases):
+Prebuilt binaries are on the [Releases page](https://github.com/bucnazty2020/CanaryMiner/releases), starting with v1.0.2
+(v1.0.0 and v1.0.1 are source-only releases). Model support depends on the release. RTX 5070 Ti admission requires a
+build that includes the change described above.
 
 - **Linux x86-64:** `canaryminer-<version>-linux-x86_64.tar.gz`. It needs glibc 2.34 or newer (Ubuntu 22.04, 24.04 and later).
 - **Windows 10/11 x64:** `canaryminer-<version>-windows-x86_64.zip`. The binary is not code-signed, so Windows SmartScreen or
@@ -87,7 +89,7 @@ the published checksum exactly.
 
 ### Requirements
 
-- Windows 10 or 11, 64-bit, and an NVIDIA RTX 50-series GPU.
+- Windows 10 or 11, 64-bit, and a GPU admitted by your CanaryMiner build.
 - An NVIDIA driver that supports CUDA 13.1 (616.92 or newer was tested).
 - The Microsoft Visual C++ 2015-2022 x64 runtime. If `canary-miner.exe` reports a missing DLL, install
   "Microsoft Visual C++ Redistributable (x64)" from Microsoft.
@@ -138,7 +140,7 @@ miner; see [GPU tuning](#gpu-tuning-clocks-power-fans).
 
 ### Requirements
 
-- x86-64 Linux with glibc 2.34 or newer (Ubuntu 22.04, 24.04 and later), and an NVIDIA RTX 50-series GPU.
+- x86-64 Linux with glibc 2.34 or newer (Ubuntu 22.04, 24.04 and later), and a GPU admitted by your CanaryMiner build.
 - An NVIDIA driver that supports CUDA 13.1 (616.92 or newer was tested). The driver's `libcuda.so.1` is the only NVIDIA
   library the miner needs; the CUDA toolkit is not needed.
 - The miner does not need root.
@@ -222,7 +224,7 @@ One command mines on every supported GPU. `--gpu-id` picks some of them: `all` (
 
 Each selected GPU runs in its own worker process with its own donation scheduler, state and log folder (`gpu-<index>`).
 A worker that exits unexpectedly is restarted after 10 seconds, at most 3 times an hour per GPU; the other GPUs keep mining.
-Ctrl-C stops every worker. GPUs that are not RTX 50-series are skipped.
+Ctrl-C stops every worker. Automatic selection skips devices outside the build's exact model and architecture requirements.
 
 ## GPU tuning (clocks, power, fans)
 
@@ -396,7 +398,7 @@ renamed fork must call itself.
 |---|---|
 | "Windows protected your PC" | The binary is not code-signed yet. Check the SHA-256, then **More info** and **Run anyway**. |
 | Missing DLL (Windows) | Install "Microsoft Visual C++ Redistributable (x64)". |
-| `no usable supported device` | Only RTX 50-series GPUs are supported. Update the driver (CUDA 13.1 support) and run `list-devices`. |
+| `no usable supported device` | Run `list-devices` to see the model and architecture verdict. Check that your driver supports CUDA 13.1. |
 | Low hashrate right after start | Normal; allow about 5 minutes. |
 | Pool keeps disconnecting | Check the pool host and port, your wallet or account, and your firewall. On F2Pool, use your account name, not a prl1 address. |
 | Rejected or invalid shares | Usually unstable tuning; go back to stock clocks. |

@@ -1,7 +1,7 @@
 CanaryMiner - help
 ==================
 
-CanaryMiner mines Pearl (PRL) on NVIDIA RTX 50-series GPUs (Blackwell). This file explains the everyday tasks in plain
+CanaryMiner mines Pearl (PRL) on selected desktop NVIDIA Blackwell GPUs. This file explains the everyday tasks in plain
 words. Every option is listed by:   canary-miner --help   (Windows: canary-miner.exe --help)
 
 Contents
@@ -89,7 +89,7 @@ Contents
       --gpu-id all        every supported GPU (the default)
 
   Each GPU runs in its own worker. If one stops unexpectedly it is restarted after 10 seconds (at most 3 times an hour)
-  while the others keep mining. Only RTX 50-series (Blackwell) GPUs are supported; other GPUs are skipped.
+  while the others keep mining. Automatic selection skips GPUs that list-devices reports as unsupported.
 
 
 6. Tune your GPUs (clocks, power, fans) with your own tools
@@ -230,8 +230,8 @@ Contents
   "Windows protected your PC"      The binary is not code-signed yet. Check the download's SHA-256 against SHA256SUMS
                                    from the release, then click "More info" and "Run anyway".
   Missing DLL on Windows           Install "Microsoft Visual C++ Redistributable (x64)" from Microsoft.
-  "no usable supported device"     Only RTX 50-series GPUs are supported. Update the NVIDIA driver (it must support
-                                   CUDA 13.1) and run  canary-miner list-devices  .
+  "no usable supported device"     Run  canary-miner list-devices  to check the model and architecture verdict.
+                                   Check that the NVIDIA driver supports CUDA 13.1.
   Low hashrate right after start   Normal: allow about 5 minutes for the hashrate to stabilize.
   Pool keeps disconnecting         Check the pool address and port, your wallet or account name, and your firewall.
   "F2Pool needs your F2Pool ..."   F2Pool logs in with your account name: --wallet YOUR_F2POOL_ACCOUNT.rig1

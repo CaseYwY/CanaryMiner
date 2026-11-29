@@ -1,9 +1,7 @@
 // Device identity and the allowlist.
 //
-// The allowlist is the Blackwell (SM120) SKU list: RTX 5070, RTX 5080, matched on the exact CUDA device name AND the
-// compute capability. Anything else (an Ada or Ampere card, a 5090, an unknown laptop part) is refused with a reason
-// before any kernel is loaded. Entries are "observed-private", not "qualified"; widening
-// the list is a code change that needs qualification evidence, never a config option.
+// The Blackwell (SM120) allowlist matches the exact CUDA device name and compute capability.
+// Unlisted models are refused before kernel setup. Adding a model requires evidence from that model.
 //
 // This header is pure host logic (no CUDA headers): the caller fills DeviceIdentity from cudaDeviceProp (the runtime API
 // is a thin layer over the driver API and reports the same UUID, PCI location and compute capability).
@@ -37,6 +35,7 @@ struct DeviceSku {
 inline const DeviceSku *deviceAllowlist(size_t *count) {
     static const DeviceSku kSkus[] = {
         {"NVIDIA GeForce RTX 5070", 12, 0, "SM120"},
+        {"NVIDIA GeForce RTX 5070 Ti", 12, 0, "SM120"},
         {"NVIDIA GeForce RTX 5080", 12, 0, "SM120"},
     };
     *count = sizeof(kSkus) / sizeof(kSkus[0]);
@@ -58,8 +57,8 @@ inline DeviceVerdict checkDevice(const DeviceIdentity &d, int compiledCc = 0) {
     for (size_t i = 0; i < n; ++i)
         if (d.name == skus[i].name) hit = &skus[i];
     if (!hit) {
-        v.reason = "CanaryMiner supports NVIDIA Blackwell (RTX 50-series, SM120) only; '" + d.name + "' (compute capability " + std::to_string(d.ccMajor) + "." +
-                   std::to_string(d.ccMinor) + ") is refused";
+        v.reason = "'" + d.name + "' (compute capability " + std::to_string(d.ccMajor) + "." +
+                   std::to_string(d.ccMinor) + ") is outside CanaryMiner's exact SM120 model allowlist";
         return v;
     }
     if (d.ccMajor != hit->ccMajor || d.ccMinor != hit->ccMinor) {

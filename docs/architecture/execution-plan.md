@@ -139,6 +139,12 @@ The [TLS candidate packer](../pool-tls-candidate.md#build-inputs-and-archive-cre
 
 The [installed preflight command](../pool-tls-runtime.md#read-a-preflight-result-in-release-checks) reports a machine-readable TLS outcome and reason with `--json`. The strict alias and saved-configuration paths share the existing trust and cleanup rules. The receipt describes a single verified handshake. Pool authentication, accepted shares, GPU and donation TLS qualification remain open.
 
+## RTX 5070 Ti device admission
+
+The exact desktop CUDA model `NVIDIA GeForce RTX 5070 Ti` is eligible with compute capability 12.0 and the existing SM120 build. This applies to `list-devices`, `selftest` and ordinary device selection. The model, capability and compiled-architecture checks retain their exact matching rules.
+
+The CPU device test fails four admission checks before the change and passes all 37 afterward on MSVC and GCC. A Windows TLS-candidate build reports the physical device as eligible in `list-devices`. Its `selftest --devices 0 --json` exits 0 in 50.31 seconds with a measured peak temperature of 67 °C. The production kernel completes a zero-target attempt and two offline Regtest attempts. Each Regtest attempt produces a proof. The miner accepts the exact host-rechecked result and rejects the altered nonce. Physical Linux CUDA and live TLS authorization, share submission and donation remain separate acceptance work.
+
 ## Current handoff
 
 - The fork contains P-01 at `ab208e8`; its source/tests and honest limitations are in `docs/settings-validation.md`.
