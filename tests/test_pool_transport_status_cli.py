@@ -31,11 +31,23 @@ def run_cases(command_for_port, *, env=None, cwd=None, record=None):
         ("slow-response", {"state": "verified_tls", "error": "none", "port": 8048, "age_ms": 4800}, 0.3,
          "First user pool transport: Unknown", ""),
     ]
+    donor = {"enabled": True, "state": "donation", "window_active": True, "note": "CPU fixture"}
+    donor_tls = {"state": "verified_tls", "error": "none", "port": 9443, "age_ms": 0}
+    for name, donation, label in (
+        ("donation-verified", {**donor, "transport": donor_tls}, "Donation pool transport: Verified TLS (port 9443)"),
+        ("donation-legacy", donor, "Donation pool transport: Unknown"),
+        ("donation-inactive", {**donor, "state": "user", "window_active": False, "transport": donor_tls}, ""),
+    ):
+        cases.append((name, {"state": "plaintext", "error": "none", "port": 7048, "age_ms": 0}, 0,
+                      "First user pool transport: Plaintext (port 7048)", "", donation, label))
     results = []
-    for name, transport, delay, expected, expected_error in cases:
+    for name, transport, delay, expected, expected_error, *donation_case in cases:
         document = copy.deepcopy(base)
         if transport is not None:
             document["pool"]["transport"] = transport
+        expected_donation = ""
+        if donation_case:
+            document["donation"], expected_donation = donation_case
         payload = json.dumps(document, separators=(",", ":")).encode("utf-8")
         requests = []
         failures = []
@@ -90,7 +102,11 @@ def run_cases(command_for_port, *, env=None, cwd=None, record=None):
             assert expected_error in output, (name, output)
         else:
             assert "Transport error:" not in output, (name, output)
-        if name != "verified":
+        if expected_donation:
+            assert expected_donation in output and output.count("Donation pool transport:") == 1, (name, output)
+        else:
+            assert "Donation pool transport:" not in output, (name, output)
+        if "Verified TLS" not in expected + expected_donation:
             assert "Verified TLS" not in output, (name, output)
         if name == "slow-response":
             assert elapsed >= delay, (name, elapsed)

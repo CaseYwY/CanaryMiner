@@ -1703,6 +1703,7 @@ int main(int argc, char **argv) {
             statsPublisher.update([&](StatsSnapshot *snap) {
                 snap->fee.state = f.windowActive ? "donation" : "user";
                 snap->fee.windowActive = f.windowActive;
+                if (!f.windowActive) snap->fee.transport = {};
                 snap->fee.cycle = f.cycle;
                 snap->fee.userSeconds = f.userMs / 1000;
                 snap->fee.feeSeconds = f.feeMs / 1000;

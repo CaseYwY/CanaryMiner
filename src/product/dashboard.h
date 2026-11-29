@@ -61,6 +61,8 @@ struct DashGpu {
     unsigned coreMhz = 0, memMhz = 0;  // 0 = not available
     double sampleAgeS = -1;            // seconds since the last stats sample; negative = never sampled
     StatsOutcomes outcomes;
+    bool donationWindowActive = false;
+    StatsPoolTransport donationTransport;
 };
 
 struct DashEvent {
@@ -91,6 +93,8 @@ struct DashModel {
     AcceptedHistoryView history;
     bool forceResumeActive = false;      // memory-only user override is currently overriding a known pause
     bool forceResumeAvailable = false;   // a known game/economic pause can be overridden with [R]
+    bool donationWindowActive = false;
+    StatsPoolTransport donationTransport;
 };
 
 /** What the terminal shows: the page, the scroll position, and the terminal size and colour. */
@@ -257,6 +261,16 @@ inline Line titleLine(const DashModel &m) {
     return Line{Seg{"(o> ", birdTone(m)}, Seg{"CanaryMiner " + m.version + "  -  " + m.worker, Tone::Canary}};
 }
 
+inline void appendDonationTransport(std::vector<Line> &out, const StatsPoolTransport &transport,
+                                    size_t width, const std::string &indent, bool showError) {
+    const auto now = poolTransportNowMs();
+    for (const auto &line : wrapText(indent + donationTransportText(transport, now), width))
+        out.push_back(one(line, poolTransportTone(transport, now)));
+    const auto error = donationTransportErrorText(transport, now);
+    if (showError && !error.empty())
+        for (const auto &line : wrapText(indent + error, width)) out.push_back(one(line, Tone::Amber));
+}
+
 /** Main page: header, HARDWARE, SESSION SHARES, RECENT EVENTS. Widths: 80 drops Submitted and Retired; 100 and wider is full. */
 inline std::vector<Line> mainPage(const DashModel &m, size_t w, bool showEvents = true, bool showDonationLink = false) {
     const bool wide = w >= 100, full = w >= 79;
@@ -278,6 +292,7 @@ inline std::vector<Line> mainPage(const DashModel &m, size_t w, bool showEvents 
     for (const auto &line : wrapText(poolTransportText(m.poolTransport), w)) out.push_back(one(line, poolTransportTone(m.poolTransport)));
     const auto transportError=poolTransportErrorText(m.poolTransport);
     if(!transportError.empty())for(const auto &line:wrapText(transportError,w))out.push_back(one(line,Tone::Amber));
+    if (m.donationWindowActive) appendDonationTransport(out, m.donationTransport, w, {}, true);
     if (m.forceResumeActive)
         out.push_back(Line{Seg{"FORCE RESUME ON", Tone::Red},
                            Seg{"  game/economic pause overridden; safety, cooling, fault and stop still win", Tone::Plain}});
@@ -438,6 +453,8 @@ inline std::vector<Line> detailsPage(const DashModel &m, size_t w, const UiPrefe
             out.push_back(one(line,poolTransportTone(g.poolTransport)));
         const auto transportError=poolTransportErrorText(g.poolTransport);
         if(options.detailsErrors&&!transportError.empty())for(const auto &line:wrapText("  "+transportError,w))out.push_back(one(line,Tone::Amber));
+        if (options.detailsPool && g.donationWindowActive)
+            appendDonationTransport(out, g.donationTransport, w, "  ", options.detailsErrors);
         const bool faulty = g.state == "Error" || g.state == "Restarting";
         if (options.detailsErrors)
             out.push_back(one("  Last error: " + (faulty && !g.detail.empty() ? g.detail : std::string("none")), faulty ? Tone::Amber : Tone::Dark));
@@ -619,10 +636,18 @@ inline std::string renderPlainSummary(const DashModel &m, time_t now) {
             ", 1s resolution, donation excluded, observed coverage only" + (h.gaps ? ", gaps" : "") +
             (h.clockAdjusted ? ", clock adjusted" : "");
     }
+    std::string donationTransport;
+    if (m.donationWindowActive) {
+        const auto observed = poolTransportNowMs();
+        donationTransport = " | " + donationTransportText(m.donationTransport, observed);
+        const auto error = donationTransportErrorText(m.donationTransport, observed);
+        if (!error.empty()) donationTransport += " | " + error;
+    }
     return "[" + utcClock(now) + "] Current " + fixed(rate, 1) + " TH/s | average " + fixed(avg, 1) + " TH/s | accepted " +
            std::to_string(accepted) + " rejected " + std::to_string(rejected) + " | " + states + " | donation " +
            (m.donationOn ? std::string("on") : std::string("off")) + " | " + poolTransportText(m.poolTransport) +
-           (poolTransportErrorText(m.poolTransport).empty()?std::string{}:" | "+poolTransportErrorText(m.poolTransport)) + history;
+           (poolTransportErrorText(m.poolTransport).empty()?std::string{}:" | "+poolTransportErrorText(m.poolTransport)) +
+           donationTransport + history;
 }
 
 // ---- terminal helpers

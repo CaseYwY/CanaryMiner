@@ -148,29 +148,38 @@ void transportDuringCleanup(){
     volatile sig_atomic_t stop=0;Probe probe;FleetState fleet;
     std::atomic<bool> naturalExit{false},joinEntered{false},releaseJoin{false};
     fleet.naturalExit=&naturalExit;fleet.joinEntered=&joinEntered;fleet.releaseJoin=&releaseJoin;
-    auto o=options(stop,probe,fleet);o.apiEnabled=true;
+    auto o=options(stop,probe,fleet);o.apiEnabled=true;o.donationOn=true;
     StatsServer port;std::string error;CHECK(port.start("127.0.0.1",0,[]{return "{}";},"{}",&error));o.apiPort=port.port();port.stop();
     class CurrentReader final:public DisplaySampleReader{
     public:DisplaySampleReading read(size_t,const std::atomic<bool> &)override{
         DisplaySampleReading r;r.statsBegan=r.statsObserved=r.powerBegan=r.powerFinished=displaySampleTime();
-        StatsSnapshot s;s.state="running";s.poolState="mining";s.poolTransport={{PoolTransportSecurity::VerifiedTls,PoolTransportError::None,8048,r.statsBegan.monotonicMs},false};r.stats=s;return r;
+        StatsSnapshot s;s.state="running";s.poolState="mining";s.poolTransport={{PoolTransportSecurity::VerifiedTls,PoolTransportError::None,8048,r.statsBegan.monotonicMs},false};
+        s.fee.windowActive=true;s.fee.state="donation";
+        s.fee.transport={{PoolTransportSecurity::VerifiedTls,PoolTransportError::None,9443,r.statsBegan.monotonicMs},false};
+        r.stats=s;return r;
     }};
     o.displaySampleFactory=[](const auto &)->std::unique_ptr<DisplaySampleReader>{return std::make_unique<CurrentReader>();};
     const int apiPort=o.apiPort;bool sawVerified=false,heldResponse=false,revoked=false;uint64_t heldAge=UINT64_MAX;
+    const auto transportState=[](const JsonValue &root, const char *member) {
+        const auto *pool=root.find(member);const auto *transport=pool?pool->find("transport"):nullptr;
+        const auto *state=transport?transport->find("state"):nullptr;
+        return state?state->text:std::string{};
+    };
     std::thread observer([&]{
         const auto until=poolTransportNowMs()+5000;uint64_t seen=0;
         while(poolTransportNowMs()<until){int code=0;std::string body,diagnostic;JsonValue root;
             if(httpGetLocal("127.0.0.1",apiPort,"/api/v1/stats",&code,&body,&diagnostic,1)&&code==200&&parseJsonStrict(body,&root,&diagnostic)){
-                const auto *pool=root.find("pool");const auto *transport=pool?pool->find("transport"):nullptr;const auto *state=transport?transport->find("state"):nullptr;
-                if(state&&state->text=="verified_tls"){sawVerified=true;seen=poolTransportNowMs();break;}}
+                if(transportState(root,"pool")=="verified_tls"&&transportState(root,"donation")=="verified_tls"){
+                    sawVerified=true;seen=poolTransportNowMs();break;}}
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
         }
         naturalExit=true;
         const auto deadline=poolTransportNowMs()+3000;while(!joinEntered&&poolTransportNowMs()<deadline)std::this_thread::sleep_for(std::chrono::milliseconds(5));
         if(joinEntered){int code=0;std::string body,diagnostic;JsonValue root;
             heldResponse=httpGetLocal("127.0.0.1",apiPort,"/api/v1/stats",&code,&body,&diagnostic,1)&&code==200&&parseJsonStrict(body,&root,&diagnostic);
-            if(heldResponse){const auto *pool=root.find("pool");const auto *transport=pool?pool->find("transport"):nullptr;const auto *state=transport?transport->find("state"):nullptr;
-                revoked=root.find("state")&&root.find("state")->text=="draining"&&state&&state->text=="unknown";}
+            if(heldResponse)
+                revoked=root.find("state")&&root.find("state")->text=="draining"&&
+                    transportState(root,"pool")=="unknown"&&transportState(root,"donation")=="unknown";
             heldAge=poolTransportNowMs()-seen;
         }
         releaseJoin=true;

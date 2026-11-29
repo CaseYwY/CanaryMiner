@@ -462,7 +462,19 @@ int main() {
         u1.submitted = 5; u1.acknowledged = 5; u1.accepted = 4; u1.stale = 1; u1.uptimeSeconds = 100;
         user.onReport(u1, g);
         user.foldRun();
+        const auto secure = [] {
+            return PoolTransportObservation{PoolTransportSecurity::VerifiedTls, PoolTransportError::None, 9443,
+                                            poolTransportNowMs()};
+        };
+        pub.update([](StatsSnapshot *s) { s->fee.windowActive = true; s->fee.state = "donation"; });
+        feeObs.onPoolTransportObservation(secure());
+        CHECK(pub.snapshot().fee.transport.observation.security == PoolTransportSecurity::Unknown);
         feeObs.boundary(true);
+        const auto seen = secure();
+        feeObs.onPoolTransportObservation(seen);
+        CHECK(pub.snapshot().poolTransport.observation.security == PoolTransportSecurity::Disconnected);
+        CHECK(pub.snapshot(seen.observedMonoMs + 4999).fee.transport.observation.effectivePort == 9443);
+        CHECK(pub.snapshot(seen.observedMonoMs + 5000).fee.transport.observation.security == PoolTransportSecurity::Unknown);
         MinerStats f1;
         f1.submitted = 3; f1.acknowledged = 3; f1.accepted = 2; f1.poolRejected = 1;
         feeObs.onReport(f1, g);
@@ -470,6 +482,10 @@ int main() {
         CHECK(snap.fee.outcomes.accepted == 2 && snap.fee.outcomes.rejected == 1 && snap.fee.outcomes.submitted == 3);
         CHECK(statsTotals(snap).accepted == 4 && statsTotals(snap).submitted == 5 && statsTotals(snap).rejected == 0);
         feeObs.boundary(false);
+        feeObs.onPoolTransportObservation(secure());
+        const auto closed = pub.snapshot().fee;
+        CHECK(closed.transport.observation.security == PoolTransportSecurity::Unknown);
+        CHECK(!closed.windowActive && closed.state == "user");
         MinerStats u2;
         u2.submitted = 2; u2.acknowledged = 2; u2.accepted = 2; u2.uptimeSeconds = 50;
         user.onReport(u2, g);
@@ -490,15 +506,30 @@ int main() {
 
     // ---- the published status follows the window
     {
-        Rig rig(2 * kMin, "fee-status");
-        rig.sim.stopAtMs = 5 * kMin;
-        CHECK(rig.go() == 0);
+        const auto dir = makeScratchDir("fee-status");
+        Sim sim;
+        sim.stopAtMs = 5 * kMin;
+        FixedRandom rng(2 * kMin);
+        GuardRestartBudget budget;
+        auto deps = sim.deps();
+        bool windowOpen = false, sawLaneEnd = false;
+        deps.feeWindowBoundary = [&](bool opening) { windowOpen = opening; };
+        deps.log = [&](const std::string &line) {
+            if (line.rfind("lane end: donation window", 0) == 0) {
+                CHECK(!windowOpen);
+                sawLaneEnd = true;
+            }
+        };
+        FeeSession session(productFeePolicy(), &rng, FeeStateFile(dir), kDest, deps);
+        session.load();
+        CHECK(runOuterLoop(userOptions(), &session, deps, &budget, 0, 1) == 0 && sawLaneEnd);
         bool sawActive = false, sawInactiveAfter = false;
-        for (const auto &s : rig.sim.published) {
+        for (const auto &s : sim.published) {
             if (s.windowActive) sawActive = true;
             else if (sawActive) sawInactiveAfter = true;
         }
         CHECK(sawActive && sawInactiveAfter);
+        std::filesystem::remove_all(dir);
     }
 
     // ---- the donation is ON by default; --no-donation and "donation": false make it inert: no scheduler, no window, no state file

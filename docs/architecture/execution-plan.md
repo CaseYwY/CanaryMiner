@@ -73,6 +73,8 @@ At `1278d24`, the complete Linux/WSL `tools/test_all.sh` passed with 622 CTests 
 
 The [independent donation TLS path](../pool-donation-tls.md) accepts only a separately reviewed fixed donation peer in TLS-enabled ordinary builds. Runtime and worker options preserve the donation lane's own authority and refuse any inherited fallback. Production keeps the approved donor port unset until F2Pool and the donation account are qualified.
 
+P-12ab [observes the active donation transport separately](../pool-donation-tls.md#observe-the-donation-connection) in native status, the Dashboard and local stats. It uses the donation run's callback, reports known active workers with the existing age bound, and revokes observations at window and worker boundaries. Real donation TLS qualification remains open.
+
 ## P-12m explicit migration review
 
 [P-12m](../pool-tls-migration.md) adds an explicit review and save for the configured legacy Kryptex US first pool. The existing preference owner saves a strict same-host declaration for the next explicit start, with fallback disabled and the ordinary startup checks intact. The pinned Linux gate passed 626 entries with one environment skip, and the original skipped test passed 35 checks separately. Actual Windows and Linux idle settings each passed three migration scenarios.

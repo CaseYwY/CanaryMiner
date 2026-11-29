@@ -201,10 +201,11 @@ class FeeSession {
         lock.unlock();  // the run below calls the hooks, which take the lock; never hold it across the run
         deps_.log("lane start: donation window");
         const int rc = deps_.run(feeOpt);
+        const uint64_t t1 = deps_.nowMs();
+        if (deps_.feeWindowBoundary) deps_.feeWindowBoundary(false);
         deps_.log("lane end: donation window rc=" + std::to_string(rc));
         lock.lock();
         inWindow_ = false;
-        const uint64_t t1 = deps_.nowMs();
         sched_.advance(t1, false, true, true);  // credit the last stretch to the window it belonged to, then stop the clock
 
         std::string result;
@@ -224,7 +225,6 @@ class FeeSession {
         }
         // Back to user mode (a no-op after a failure or a completed window); the unmet part is carried as debt by the scheduler.
         sched_.advance(t1, false, true);
-        if (deps_.feeWindowBoundary) deps_.feeWindowBoundary(false);
         const uint64_t mined = sched_.state().feeMs - std::min(sched_.state().feeMs, feeMsAtStart_);
         std::string line = "donation window: closed after " + std::to_string((t1 - t0) / 1000) + " s, mined " + std::to_string(mined / 1000) +
                            " s, result " + result;
