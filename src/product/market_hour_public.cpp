@@ -12,13 +12,131 @@ namespace om {
 namespace {
 
 using namespace market_detail;
+using Status = MarketCaptureStatus;
+enum class HourReadMode { Display, Archive, Scheduled };
+
+struct PublicHourRead {
+    PublicHourOriginal original;
+    HourSample pearl, coinbase;
+    std::optional<HourSample> kraken;
+
+    bool providerStopped() const {
+        return pearl.batchStop != BatchProviderStop::None || coinbase.batchStop != BatchProviderStop::None ||
+               (kraken && kraken->batchStop != BatchProviderStop::None);
+    }
+};
+
+template<class Fetch, class Interrupt>
+std::optional<Status> readPublicHour(PublicHourRead &hour, const MarketClock &clock, MarketSampleClock initial,
+                                    MarketSampleClock &previous, const Fetch &fetch, const Interrupt &interrupt,
+                                    bool allowFallback, HourReadMode mode) {
+    const auto end = hour.original.endUtc;
+    const auto start = end - marketHourSeconds;
+    const bool scheduled = mode == HourReadMode::Scheduled;
+    const auto read = [&](PublicFeed source, HourFeed decoder, HourSample &sample, PublicHourReceipt &receipt)
+        -> std::optional<Status> {
+        if (const auto stopped = interrupt()) return stopped;
+        const auto sent = clock();
+        if (!marketSampleClockContinuous(initial, previous, sent)) return Status::ClockFault;
+        if (const auto stopped = interrupt()) return stopped;
+        auto response = fetch(PublicJsonRequest{source, static_cast<int64_t>(start), static_cast<int64_t>(end)});
+        if (response.status == PublicHttpsStatus::Unreaped) return Status::Unreaped;
+        const auto stopped = interrupt();
+        if (stopped && (!scheduled || *stopped == Status::Revoked)) return stopped;
+        if (scheduled && publicHourTransportStop(response) != BatchProviderStop::None)
+            return Status::ProviderStopped;
+        // An in-flight Kraken reply can carry a backoff envelope even after a ticket expires.
+        if (stopped && (decoder != HourFeed::KrakenFx || response.status != PublicHttpsStatus::Ok)) return stopped;
+        if (mode != HourReadMode::Display && response.status == PublicHttpsStatus::Cancelled) return Status::Cancelled;
+        const auto received = clock();
+        if (!marketSampleClockContinuous(initial, sent, received)) return stopped.value_or(Status::ClockFault);
+        previous = received;
+        receipt = {sent.second, received.second, std::move(response)};
+        sample = decodePublicHourReply(receipt, decoder, start, end);
+        if (scheduled && sample.batchStop != BatchProviderStop::None) return Status::ProviderStopped;
+        return stopped;
+    };
+    auto &original = hour.original;
+    if (auto failure = read(PublicFeed::MexcPearlHour, HourFeed::MexcPearl, hour.pearl, original.pearl)) return failure;
+    if (auto failure = read(PublicFeed::CoinbaseUsdtHour, HourFeed::CoinbaseFx, hour.coinbase, original.coinbase)) return failure;
+    if (allowFallback && canFallbackHourFx(hour.pearl, hour.coinbase))
+        return read(PublicFeed::KrakenUsdtCandles, HourFeed::KrakenFx, hour.kraken.emplace(), original.kraken.emplace());
+    return {};
+}
+
+template<class Interrupt>
+void waitBetweenHours(const Interrupt &interrupt) {
+    // Leave one second after the last receipt before another round can use any provider.
+    const auto next = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+    while (!interrupt() && std::chrono::steady_clock::now() < next)
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+}
+
+bool appendCaptureEvidence(std::string &report, const PublicHourOriginal &original, uint64_t cutoff) {
+    report += publicHourCaptureTime(cutoff);
+    return appendMarketAssetEvidence(report, "MEXC Pearl spot pair", PublicFeed::MexcPearlPair,
+                                     original.pearl.response, original.pearl.sentUtc, original.pearl.receivedUtc);
+}
 
 int hourError(const char *message, int code = 3) {
     std::fprintf(stderr, "market-hour: %s\n", message);
     return code;
 }
 
+int hourCaptureError(Status error) {
+    if (error == Status::Unreaped) return hourError("helper ownership uncertain");
+    if (error == Status::Cancelled) return hourError("sample cancelled", 130);
+    return hourError("local clock changed during sampling");
+}
+
 }  // namespace
+
+MarketCaptureResult captureMarketReference(const MarketCaptureWindow &window, const MarketFetch &fetch,
+                                           const MarketClock &clock, const NativeProcessLifetime &lifetime,
+                                           const std::atomic<bool> &cancel, PublicHttpsLimits limits, bool krakenFallback) {
+    const auto interrupt = [&]() -> std::optional<Status> {
+        if (!lifetime.permitted()) return Status::Revoked;
+        if (cancel.load()) return Status::Cancelled;
+        if (std::chrono::steady_clock::now() >= limits.parentDeadline) return Status::Timeout;
+        return {};
+    };
+    if (auto stopped = interrupt()) return {*stopped, {}};
+    if (!clock || !fetch || window.endUtc <= window.startUtc ||
+        window.endUtc - window.startUtc > maxPublicWindowMinutes * 60)
+        return {};
+    const auto initial = clock();
+    const auto minutes = static_cast<unsigned>((window.endUtc - window.startUtc) / 60);
+    const auto valid = publicMarketCaptureWindow(initial.second, minutes, window.endUtc);
+    if (!valid || !(*valid == window)) return {};
+    const auto chunks = publicHourChunks(minutes);
+    std::vector<std::string> originals;
+    originals.reserve(chunks);
+    auto previous = initial;
+    limits.bodyBytes = (std::min)(limits.bodyBytes, marketHourBodyBytes);
+    const auto read = [&](const PublicJsonRequest &request) { return fetch(request, cancel, limits); };
+    for (unsigned remaining = chunks; remaining; --remaining) {
+        PublicHourRead hour;
+        auto &original = hour.original;
+        original.initialUtc = initial.second;
+        original.endUtc = window.endUtc - (remaining - 1) * marketHourSeconds;
+        original.requestedWindow = true;
+        original.captureFallbackAllowed = krakenFallback;
+        if (auto failure = readPublicHour(hour, clock, initial, previous, read, interrupt, krakenFallback, HourReadMode::Scheduled))
+            return {*failure, {}};
+        std::string report;
+        renderPublicHour(original.endUtc, previous.second, hour.pearl, hour.coinbase,
+                         hour.kraken ? &*hour.kraken : nullptr, report, true, true);
+        if (!appendCaptureEvidence(report, original, previous.second)) return {};
+        auto bytes = encodePublicHourReview(original, report);
+        if (!bytes) return {};
+        originals.push_back(std::move(*bytes));
+        if (remaining > 1) waitBetweenHours(interrupt);
+    }
+    if (auto stopped = interrupt()) return {*stopped, {}};
+    auto result = replayCapturedMarketReference(minutes, window.endUtc, previous.second, std::move(originals));
+    if (auto stopped = interrupt()) return {*stopped, {}};
+    return result;
+}
 
 int commandPublicMarketHour(const MarketHourOptions &options, const std::filesystem::path &module,
                             int argc, const char *const *argv,
@@ -34,13 +152,14 @@ int commandPublicMarketHour(const MarketHourOptions &options, const std::filesys
     if (!nativePublicMarketHourInvocation(options, argc, argv))
         return hourError("exact --allow-public-candles required", 2);
     if (marketSampleStopped(stop)) return hourError("sample cancelled", 130);
-    const auto ownershipUncertain = [] { return hourError("helper ownership uncertain"); };
+    const auto ownershipUncertain = [] { return hourCaptureError(Status::Unreaped); };
     NativeProcessLifetime lifetime;
     if (!lifetime.begin()) return ownershipUncertain();
     try {
         const auto helper = installedPublicTickerHelper(module);
         if (helper.empty()) return hourError("installed helper path unavailable");
-        const auto initial = marketSystemClock();
+        const MarketClock clock = marketSystemClock;
+        const auto initial = clock();
         const auto latest = publicHourEnd(initial.second);
         if (!latest) return hourError("local UTC clock unavailable");
         const bool requestedWindow = options.publicEndFlag != 0;
@@ -53,53 +172,34 @@ int commandPublicMarketHour(const MarketHourOptions &options, const std::filesys
         limits.bodyBytes = marketHourBodyBytes;
         limits.dnsServer = options.dnsServer;
         auto previous = initial;
-        const auto sample = [&](PublicFeed source, HourFeed decoder, uint64_t hourEnd,
-                                HourSample &result, PublicHourReceipt &receipt) {
-            if (!lifetime.permitted()) return ownershipUncertain();
-            if (marketSampleStopped(stop)) return hourError("sample cancelled", 130);
-            const auto sent = marketSystemClock();
-            if (!marketSampleClockContinuous(initial, previous, sent))
-                return hourError("local clock changed during sampling");
-            const auto start = hourEnd - marketHourSeconds;
-            const PublicJsonRequest request{source, static_cast<int64_t>(start), static_cast<int64_t>(hourEnd)};
-            auto reply = awaitPublicMarketReply(fetch, request, limits, lifetime, stop);
-            if (reply.status == PublicHttpsStatus::Unreaped || !lifetime.permitted()) return ownershipUncertain();
-            if (marketSampleStopped(stop) || (preserveIncomplete && reply.status == PublicHttpsStatus::Cancelled))
-                return hourError("sample cancelled", 130);
-            const auto received = marketSystemClock();
-            if (!marketSampleClockContinuous(initial, sent, received))
-                return hourError("local clock changed during sampling");
-            previous = received;
-            PublicHourReceipt observed{sent.second, received.second, std::move(reply)};
-            result = decodePublicHourReply(observed, decoder, start, hourEnd);
-            if (keepOriginal) receipt = std::move(observed);
-            return 0;
+        const auto sample = [&](const PublicJsonRequest &request) {
+            return awaitPublicMarketReply(fetch, request, limits, lifetime, stop);
+        };
+        const auto interrupt = [&]() -> std::optional<Status> {
+            if (!lifetime.permitted()) return Status::Unreaped;
+            if (marketSampleStopped(stop)) return Status::Cancelled;
+            return {};
         };
 
         std::vector<std::string> originals;
         if (batch) originals.reserve(chunks);
-        const auto stopped = [&] { return marketSampleStopped(stop) || !lifetime.permitted(); };
+        const auto stopped = [&] { return interrupt().has_value(); };
         for (unsigned remaining = chunks; remaining; --remaining) {
             const auto hourEnd = end - (remaining - 1) * marketHourSeconds;
-            HourSample pearl, coinbase;
-            PublicHourOriginal original;
+            PublicHourRead hour;
+            auto &original = hour.original;
+            const auto &pearl = hour.pearl;
+            const auto &coinbase = hour.coinbase;
             original.initialUtc = initial.second;
             original.endUtc = hourEnd;
             original.requestedWindow = requestedWindow || batch;
             if (preserveIncomplete) original.captureFallbackAllowed = allowFallback;
-            if (const int result = sample(PublicFeed::MexcPearlHour, HourFeed::MexcPearl, hourEnd, pearl, original.pearl))
-                return result;
-            if (const int result = sample(PublicFeed::CoinbaseUsdtHour, HourFeed::CoinbaseFx, hourEnd, coinbase, original.coinbase))
-                return result;
-            std::optional<HourSample> kraken;
-            if (allowFallback && canFallbackHourFx(pearl, coinbase)) {
-                if (const int result = sample(PublicFeed::KrakenUsdtCandles, HourFeed::KrakenFx, hourEnd,
-                                              kraken.emplace(), original.kraken.emplace()))
-                    return result;
-            }
+            if (const auto failure = readPublicHour(hour, clock, initial, previous, sample, interrupt,
+                                                    allowFallback, preserveIncomplete ? HourReadMode::Archive : HourReadMode::Display))
+                return hourCaptureError(*failure);
 
             std::string report;
-            const auto *fallback = kraken ? &*kraken : nullptr;
+            const auto *fallback = hour.kraken ? &*hour.kraken : nullptr;
             const bool complete = renderPublicHour(hourEnd, previous.second, pearl, coinbase, fallback, report,
                                                    preserveIncomplete, original.requestedWindow);
             if (!lifetime.permitted()) return ownershipUncertain();
@@ -111,9 +211,7 @@ int commandPublicMarketHour(const MarketHourOptions &options, const std::filesys
                     std::fputs(details.c_str(), stderr);
                     return 3;
                 }
-                report += publicHourCaptureTime(previous.second);
-                const bool validEvidence = appendMarketAssetEvidence(report, "MEXC Pearl spot pair", PublicFeed::MexcPearlPair,
-                    original.pearl.response, original.pearl.sentUtc, original.pearl.receivedUtc);
+                const bool validEvidence = appendCaptureEvidence(report, original, previous.second);
                 if (!lifetime.permitted()) return ownershipUncertain();
                 if (marketSampleStopped(stop)) return hourError("sample cancelled", 130);
                 if (!validEvidence) return hourError("could not save public hour: invalid MEXC pair metadata evidence");
@@ -138,14 +236,8 @@ int commandPublicMarketHour(const MarketHourOptions &options, const std::filesys
                 return complete ? 0 : 3;
             }
 
-            if (pearl.batchStop != BatchProviderStop::None || coinbase.batchStop != BatchProviderStop::None ||
-                (fallback && fallback->batchStop != BatchProviderStop::None)) break;
-            if (remaining > 1) {
-                // Leave one second after the last receipt before another round can use any provider.
-                const auto next = std::chrono::steady_clock::now() + std::chrono::seconds(1);
-                while (!stopped() && std::chrono::steady_clock::now() < next)
-                    std::this_thread::sleep_for(std::chrono::milliseconds(20));
-            }
+            if (hour.providerStopped()) break;
+            if (remaining > 1) waitBetweenHours(interrupt);
         }
         return finishPublicHourBatch(options, minutes, end, previous.second, std::move(originals), stop,
                                      [&] { return lifetime.permitted(); });

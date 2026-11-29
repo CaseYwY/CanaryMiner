@@ -20,7 +20,8 @@ int main(){
         [](auto &p){p.marketRefreshMs=59999;},[](auto &p){p.marketRefreshMs=86400001;},[](auto &p){p.evaluationMs=999;},[](auto &p){p.evaluationMs=86400001;},
         [](auto &p){p.retestReviewMs=1;},[](auto &p){p.retestReviewMs=2592000001ULL;},[](auto &p){p.retryMs=999;},[](auto &p){p.retryMs=3600001;},
         [](auto &p){p.operationTimeoutMs=499;},[](auto &p){p.operationTimeoutMs=60001;},[](auto &p){p.maximumRetries=4;},
-        [](auto &p){p.marketLookbackMinutes=0;},[](auto &p){p.marketLookbackMinutes=720;}}){
+        [](auto &p){p.marketLookbackMinutes=0;},[](auto &p){p.marketLookbackMinutes=720;},
+        [](auto &p){p.marketOperationTimeoutMs=499;},[](auto &p){p.marketOperationTimeoutMs=600001;}}){
         auto p=policy();change(p);OptimizationSchedule invalid(p,session,token);CHECK(!validOptimizationSchedulePolicy(p)&&!invalid.start(at(0))&&invalid.snapshot().state==S::Faulted);}
     // Initial market/evaluation requests have independent flights and schedules. Retesting starts as a later review reminder.
     {OptimizationSchedule q(policy(),session,token);CHECK(q.snapshot().state==S::Dormant&&empty(q.poll(at(0)))&&q.start(at(0))&&!q.start(at(0)));

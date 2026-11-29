@@ -17,6 +17,7 @@ struct OptimizationSchedulePolicy {
     uint64_t retryMs=30000,operationTimeoutMs=10000;
     unsigned maximumRetries=3;
     unsigned marketLookbackMinutes=defaultEconomicMarketMinutes;
+    uint64_t marketOperationTimeoutMs=0; // zero uses the common operation budget
 };
 bool validOptimizationSchedulePolicy(const OptimizationSchedulePolicy &policy);
 struct OptimizationTicket {

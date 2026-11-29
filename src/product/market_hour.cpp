@@ -533,7 +533,8 @@ struct CombinedMinutes {
 };
 
 const char *combinePublicReviews(const CombinedPublicReview &input, uint64_t clock, std::string &report,
-                                 bool &complete, const volatile sig_atomic_t *stop, std::string *liveStop = nullptr) {
+                                 bool &complete, const volatile sig_atomic_t *stop, std::string *liveStop = nullptr,
+                                 CapturedMarketReference *reference = nullptr) {
     using namespace market_detail;
     const uint64_t duration = static_cast<uint64_t>(input.minutes) * 60;
     if (!duration || input.endUtc <= duration || input.cutoffUtc < input.endUtc || input.cutoffUtc > clock)
@@ -596,6 +597,8 @@ const char *combinePublicReviews(const CombinedPublicReview &input, uint64_t clo
     if (fx && result.status == MarketDataStatus::Arithmetic)
         result = accumulateMinuteWindow<ReviewMinute>(spec, prl, nullptr);
     complete = result.tokenUsd.has_value();
+    if (reference && complete)
+        *reference = {result, fx == &fallback ? PublicFeed::KrakenUsdtCandles : PublicFeed::CoinbaseUsdtHour, lastCapture};
     report = "Historical candidate from replayed public hour archives. Candle finality is unverified.\n";
     report += "UTC seconds [" + std::to_string(spec.startUtc) + ", " + std::to_string(spec.endUtc) +
         "). Historical review cutoff UTC " + std::to_string(input.cutoffUtc) + "\n";
@@ -792,6 +795,14 @@ int reviewHour(const MarketHourOptions &options, const std::filesystem::path &pa
 
 }  // namespace
 
+market_detail::BatchProviderStop market_detail::publicHourTransportStop(const PublicJsonResponse &reply) {
+    if (reply.httpStatus == 401 || reply.httpStatus == 403 || reply.httpStatus == 451)
+        return BatchProviderStop::AccessRefused;
+    if (reply.httpStatus == 429 || (reply.status != PublicHttpsStatus::Ok && reply.retryAfterSeconds))
+        return BatchProviderStop::Backoff;
+    return BatchProviderStop::None;
+}
+
 market_detail::HourSample market_detail::decodePublicHourReply(const PublicHourReceipt &receipt, HourFeed feed,
                                                                uint64_t start, uint64_t end) {
     HourSample sample;
@@ -799,10 +810,7 @@ market_detail::HourSample market_detail::decodePublicHourReply(const PublicHourR
     sample.httpStatus = reply.httpStatus;
     sample.retryAfterSeconds = reply.retryAfterSeconds;
     using BatchStop = market_detail::BatchProviderStop;
-    if (reply.httpStatus == 401 || reply.httpStatus == 403 || reply.httpStatus == 451)
-        sample.batchStop = BatchStop::AccessRefused;
-    else if (reply.httpStatus == 429 || (reply.status != PublicHttpsStatus::Ok && reply.retryAfterSeconds))
-        sample.batchStop = BatchStop::Backoff;
+    sample.batchStop = publicHourTransportStop(reply);
     if (reply.status != PublicHttpsStatus::Ok) {
         sample.problem = reply.httpStatus == 429 ? "provider rate limited the request" : publicHttpsStatusName(reply.status);
     } else if (reply.httpStatus != 200) {
@@ -923,6 +931,23 @@ std::optional<std::string> market_detail::encodePublicHourReview(const PublicHou
     body += sha256Hex(body) + '\n';
     if (body.size() > maxPublicArchiveBytes) return std::nullopt;
     return body;
+}
+
+MarketCaptureResult market_detail::replayCapturedMarketReference(unsigned minutes, uint64_t end, uint64_t cutoff,
+                                                                 std::vector<std::string> originals) {
+    CombinedPublicReview review;
+    review.endUtc = end;
+    review.cutoffUtc = cutoff;
+    review.minutes = minutes;
+    review.sample = review.minuteSample = true;
+    review.originals = std::move(originals);
+    std::string report;
+    bool complete = false;
+    CapturedMarketReference reference;
+    if (combinePublicReviews(review, cutoff, report, complete, nullptr, nullptr, &reference))
+        return {MarketCaptureStatus::Invalid, {}};
+    if (!complete) return {MarketCaptureStatus::Incomplete, {}};
+    return {MarketCaptureStatus::Complete, std::move(reference)};
 }
 
 local_review_archive::ReviewSave market_detail::savePublicHourReview(const std::string &name,
