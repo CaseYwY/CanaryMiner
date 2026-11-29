@@ -26,6 +26,7 @@ struct MeterBillOptions {
     RecurringMode recurringMode = RecurringMode::None;
     unsigned watchSeconds = 0;
     int prepareCycleArg = 0, saveTariffArg = 0, saveRegisterArg = 0;
+    int declaredRatesArg = 0;
     int allowPublicRatesArg = 0, dnsServerArg = 0;
     int importPagesArg = 0, confirmImportArg = 0, saveReadingsArg = 0;
     std::string outputName, dnsServer;
@@ -69,6 +70,7 @@ inline bool parseMeterBillCli(int argc, const char *const *argv, int begin, Mete
             if (name == "--tariff" && !options.tariffArg) options.tariffArg = i+1;
             else if (name == "--intervals" && !options.intervalsArg) options.intervalsArg = i+1;
             else if (name == "--octopus-rates" && !options.ratesArg) options.ratesArg = i+1;
+            else if (name == "--declared-rates" && !options.declaredRatesArg) options.declaredRatesArg = i+1;
             else if (name == "--dns-server" && !options.dnsServerArg && validPublicDnsServer(value)) {
                 options.dnsServerArg = i+1;
                 options.dnsServer = value;
@@ -113,6 +115,9 @@ inline bool parseMeterBillCli(int argc, const char *const *argv, int begin, Mete
             } else return false;
             i += 2;
         }
+        if (options.declaredRatesArg &&
+            ((!options.nextCycleArg && !(options.prepareCycleArg && options.saveTariffArg)) ||
+             options.ratesArg || options.tariffArg || options.allowPublicRatesArg)) return false;
         if (options.importPagesArg) {
             if (operands != 7 || !options.tariffArg || !options.confirmImportArg || !options.saveReadingsArg ||
                 options.quietWatchArg) return false;
@@ -135,7 +140,8 @@ inline bool parseMeterBillCli(int argc, const char *const *argv, int begin, Mete
                                 (options.watchArg ? 2 : 0) + (options.quietWatchArg ? 1 : 0) +
                                 (options.watchInvoicesArg ? 1 : 0)) return false;
         } else if (options.prepareCycleArg) {
-            if (operands != 4 || (!options.saveTariffArg && !options.saveRegisterArg)) return false;
+            if (operands != 4 + (options.declaredRatesArg ? 2 : 0) ||
+                (!options.saveTariffArg && !options.saveRegisterArg)) return false;
         } else if (options.saveTariffArg || options.saveRegisterArg) return false;
         else if (options.archiveArg) {
             if ((options.saveArg && !options.invoiceArg) ||

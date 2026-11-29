@@ -485,6 +485,36 @@ boundary again. You can include `--as-of-utc-ms` for a historical review and `--
 a local comparison. The command preserves both archives and rejects a missing next-cycle rate.
 Use the separate Octopus workflow for captured supplier prices.
 
+#### Extend an expiring import rate schedule
+
+For a declared recurring tariff with a separate monthly demand reset, use
+`--declared-rates UPDATE.json` with either `--next-cycle-review` or
+`--prepare-next-cycle ... --save-tariff`. The rate update has four fields.
+
+- `schema_version` is `1`.
+- `previous_review_sha256` is the SHA-256 of the complete preceding `.cmr`.
+- `confirmed_utc` is the UTC second when you reviewed the new rates. It must be
+  at least the preceding declaration's confirmation and at or before this review's cutoff.
+- `revisions` is a nonempty array in the same format as `plan.revisions`.
+  Start at the last saved rate's exclusive end. Each row must join the next
+  without a gap or overlap. End exactly at the next supply close. Publication
+  times must be at or before confirmation. The declaration still allows up to
+  16 combined revisions.
+
+All-units tariffs require a single revision and cannot use rate appends.
+
+The update adds future import rate rows to the verified declaration and carries
+over the same demand opening and register boundaries. Existing rate rows, meter
+scope, reset schedule, demand rates and other settlement rules come from the
+preceding archive. The version 8 successor saves the original update bytes,
+the resulting tariff and the preceding archive hash. Replaying with
+`--previous-cycle` rederives that tariff and the meter boundaries, so the update
+file can be removed after a successful save. To open the successor, use a
+build that supports version 8. Existing version 7 archives still replay.
+If the carried demand history closes after the rate confirmation, the resulting
+tariff uses that later close as its overall confirmation. The archived update
+keeps the original rate confirmation.
+
 #### Roll forward through staged declared cycles
 
 Keep a verified seed, its successor archives and their inputs in one private directory for
@@ -516,6 +546,14 @@ to reproduce a historical cutoff. Each check reads at most 120 successors and cr
 continue beyond the replay limit. The command uses rates in the saved declaration and needs complete
 rate coverage for each new period. Account import and public rate capture apply to the
 Octopus workflow.
+
+If the saved import rate schedule expires, also stage a reviewed
+`cycle-END.declared-rates.json` using the format above. A watcher with complete
+readings and capacity for another revision can wait for this file. At the
+revision limit the watcher reports the exhausted schedule and exits.
+Publish a complete update by renaming it into
+place. The command rechecks the staged rate file before publishing the archive,
+including whether it appeared after the initial read.
 
 Cycle history replays the chain without saving a file and shows the exact estimated supply
 total across the verified cycles. Separate export payments are reported in each invoice review.
