@@ -27,6 +27,7 @@ struct PublicHourOriginal {
     std::optional<PublicHourReceipt> kraken;
     std::optional<bool> captureFallbackAllowed; // present only in a sample archive
     bool withIdentityEvidence = false;
+    bool requestedWindow = false;
 };
 
 inline bool canFallbackHourFx(const HourSample &pearl, const HourSample &coinbase) {
@@ -39,13 +40,17 @@ inline uint64_t publicHourEnd(uint64_t initialUtc) {
         ? (initialUtc - settlementGuardSeconds) / 60 * 60 : 0;
 }
 
+inline bool publicHourEndSelectable(uint64_t initialUtc, uint64_t endUtc) {
+    return endUtc > marketHourSeconds && endUtc % 60 == 0 && endUtc <= publicHourEnd(initialUtc);
+}
+
 std::string publicHourCoverage(uint64_t end, uint64_t cutoff, const HourSample &pearl, const HourSample &coinbase,
                                const HourSample *kraken);
 
 HourSample decodePublicHourReply(const PublicHourReceipt &receipt, HourFeed feed, uint64_t start, uint64_t end);
 
 bool renderPublicHour(uint64_t end, uint64_t cutoff, const HourSample &pearl, const HourSample &coinbase,
-                      const HourSample *kraken, std::string &report, bool capture = false);
+                      const HourSample *kraken, std::string &report, bool capture = false, bool requestedWindow = false);
 
 inline std::string publicHourCaptureTime(uint64_t cutoff) {
     return "Capture UTC " + std::to_string(cutoff) + " (ages at capture)\n";

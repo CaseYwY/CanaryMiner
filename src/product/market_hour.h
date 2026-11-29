@@ -23,6 +23,7 @@ struct MarketHourOptions {
     int saveFlag = 0;
     int dnsFlag = 0;
     int krakenFallbackFlag = 0;
+    int publicEndFlag = 0;
     uint64_t windowEndUtc = 0;
     uint64_t reviewCutoffUtc = 0;
     unsigned windowMinutes = 0;
@@ -48,7 +49,7 @@ inline bool parseMarketHourCli(int argc,const char *const *argv,int begin,Market
     MarketHourOptions parsed;
     if (count==1 && (option=="--help" || option=="-h")) {
         parsed.action=MarketHourAction::Help;
-    } else if (option=="--allow-public-candles" && count<=6) {
+    } else if (option=="--allow-public-candles" && count<=8) {
         parsed.action=MarketHourAction::PublicSample;
         for (int i=begin+1;i<argc;++i) {
             const std::string_view flag(argv[i]);
@@ -66,6 +67,8 @@ inline bool parseMarketHourCli(int argc,const char *const *argv,int begin,Market
             } else if (!parsed.dnsFlag && flag=="--dns-server" && validPublicDnsServer(value)) {
                 parsed.dnsServer=value;
                 parsed.dnsFlag=i;
+            } else if (!parsed.publicEndFlag && flag=="--end-utc" && marketHourNumber(value, parsed.windowEndUtc)) {
+                parsed.publicEndFlag=i;
             } else return false;
             ++i;
         }
