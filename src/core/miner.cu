@@ -161,6 +161,32 @@ int main(int argc, char **argv) {
             std::puts(poolTlsCheckHelp);
             return kExitOk;
         }
+        if (cli.poolTlsCheckJson &&
+            !nativeCliArguments(argc, argv, {{1, "pool-tls-check"}, {2, cli.configArg ? "--config" : "--pool"},
+                                              {argc - 1, "--json"}})) {
+            std::fputs("pool-tls-check: invalid command or option. See pool-tls-check --help\n", stderr);
+            return kExitUsage;
+        }
+        const auto report = [&](int code, const char *reason, const char *text = nullptr) {
+            if (cli.poolTlsCheckJson) {
+#if defined(SIGPIPE)
+                signal(SIGPIPE, SIG_IGN); // Preserve the exit code if the JSON reader closes its pipe.
+#endif
+                const char *status = "failed";
+                if (code == kExitOk) status = "verified";
+                else if (code == kExitUsage) status = "invalid";
+                else if (code == kExitFaultLatched) status = "cleanup_unconfirmed";
+                else if (code == 130) status = "cancelled";
+                if (std::printf("{\"schema\":\"canaryminer-pool-tls-check-v1\",\"status\":\"%s\",\"reason\":\"%s\"}\n",
+                                status, reason) < 0 || std::fflush(stdout) != 0) {
+                    std::fputs("pool-tls-check: could not write JSON result\n", stderr);
+                    return code == kExitOk ? kExitRuntime : code;
+                }
+            } else if (text) {
+                std::fputs(text, code == kExitOk ? stdout : stderr);
+            }
+            return code;
+        };
         PoolSecurityEndpoint endpoint;
         const auto &spec = cli.poolTlsCheckSpec;
         if (cli.configArg) {
@@ -169,8 +195,8 @@ int main(int argc, char **argv) {
             const auto *preset = findPoolTlsPreset(spec);
             if (!nativeCliArguments(argc, argv, {{1, "pool-tls-check"}, {2, "--pool"}, {3, spec}}) ||
                 !parsePoolSecurityUrl(preset ? preset->tlsUrl : spec, &endpoint) || !endpoint.tls) {
-                std::fputs("pool-tls-check: supply one TLS URL with a DNS name and port or a strict TLS preset. See pool-tls-check --help\n", stderr);
-                return kExitUsage;
+                return report(kExitUsage, "invalid_endpoint",
+                    "pool-tls-check: supply one TLS URL with a DNS name and port or a strict TLS preset. See pool-tls-check --help\n");
             }
         }
 #if defined(CANARY_ENABLE_POOL_TLS_RUNTIME) && CANARY_ENABLE_POOL_TLS_RUNTIME
@@ -185,35 +211,29 @@ int main(int argc, char **argv) {
             StartupConfig startup;
             std::string configError;
             const auto loaded = inspectStartupConfig(cli.ov.configPath, &g_stop, false, &startup, &configError);
-            if (!nativeProcessEpochCurrent(epoch)) return kExitFaultLatched;
-            if (loaded == StartupConfigStatus::Stopped || g_stop) return 130;
-            if (loaded != StartupConfigStatus::Ready || !validateConfig(startup.config, false, nullptr)) {
-                std::fputs("pool-tls-check: config unavailable or invalid\n", stderr);
-                return kExitConfig;
-            }
+            if (!nativeProcessEpochCurrent(epoch)) return report(kExitFaultLatched, "cleanup_unconfirmed");
+            if (loaded == StartupConfigStatus::Stopped || g_stop) return report(130, "cancelled");
+            if (loaded != StartupConfigStatus::Ready || !validateConfig(startup.config, false, nullptr))
+                return report(kExitConfig, "invalid_config", "pool-tls-check: config unavailable or invalid\n");
             PreRunPreferences saved;
             const auto inspected = inspectPreRunPreferences(startup.config.stateDir, &g_stop,
                                                            PreRunPreferencesMode::PoolOnly, &saved);
-            if (!nativeProcessEpochCurrent(epoch)) return kExitFaultLatched;
-            if (inspected == PreRunPreferencesStatus::Stopped || g_stop) return 130;
-            if (inspected != PreRunPreferencesStatus::Ready) return kExitConfig;
+            if (!nativeProcessEpochCurrent(epoch)) return report(kExitFaultLatched, "cleanup_unconfirmed");
+            if (inspected == PreRunPreferencesStatus::Stopped || g_stop) return report(130, "cancelled");
+            if (inspected != PreRunPreferencesStatus::Ready) return report(kExitConfig, "preferences_unavailable");
             PoolTlsRuntimePolicy policy;
             if (!resolvePoolTlsRuntimePolicy(startup.config, saved.pool, !startup.config.tuning.requested(),
                                              poolTlsRuntimeAvailable(), &policy, &configError)) {
-                std::fprintf(stderr, "pool-tls-check: %s\n", configError.c_str());
-                return kExitConfig;
+                return report(kExitConfig, "policy", ("pool-tls-check: " + configError + "\n").c_str());
             }
-            if (!policy.tls || !policy.fallbackUrl.empty()) {
-                std::fputs("pool-tls-check: the first user pool requires TLS without a plaintext fallback\n", stderr);
-                return kExitConfig;
-            }
+            if (!policy.tls || !policy.fallbackUrl.empty())
+                return report(kExitConfig, "strict_tls_required",
+                    "pool-tls-check: the first user pool requires TLS without a plaintext fallback\n");
             endpoint = {std::move(policy.host), policy.port, true};
         }
         const auto helper = poolTlsRuntimeWorkerPath();
-        if (helper.empty()) {
-            std::fputs("pool-tls-check: cannot locate the installed TLS worker\n", stderr);
-            return kExitConfig;
-        }
+        if (helper.empty())
+            return report(kExitConfig, "worker_unavailable", "pool-tls-check: cannot locate the installed TLS worker\n");
         PoolTransportObservation observation;
         {
             PoolTlsCheckRequest request;
@@ -225,25 +245,18 @@ int main(int argc, char **argv) {
             transport.open(endpoint.host, static_cast<int>(endpoint.port));
             observation = transport.observation();
         }
-        if (!nativeProcessEpochCurrent(epoch)) {
-            std::fputs("pool-tls-check: TLS worker cleanup could not be confirmed\n", stderr);
-            return kExitFaultLatched;
-        }
-        if (g_stop || observation.error == PoolTransportError::Cancelled) {
-            std::fputs("pool-tls-check: cancelled\n", stderr);
-            return 130;
-        }
-        if (observation.security == PoolTransportSecurity::VerifiedTls && observation.error == PoolTransportError::None) {
-            std::puts("Pool TLS check: certificate and hostname verified. Connection closed.");
-            return kExitOk;
-        }
-        const auto reason = poolTransportErrorName(observation.error);
-        std::fprintf(stderr, "pool-tls-check: %s\n",
-                     reason && observation.error != PoolTransportError::None ? reason : "unavailable");
+        if (!nativeProcessEpochCurrent(epoch))
+            return report(kExitFaultLatched, "cleanup_unconfirmed", "pool-tls-check: TLS worker cleanup could not be confirmed\n");
+        if (g_stop || observation.error == PoolTransportError::Cancelled)
+            return report(130, "cancelled", "pool-tls-check: cancelled\n");
+        if (observation.security == PoolTransportSecurity::VerifiedTls && observation.error == PoolTransportError::None)
+            return report(kExitOk, "none", "Pool TLS check: certificate and hostname verified. Connection closed.\n");
+        const auto namedError = poolTransportErrorName(observation.error);
+        const char *reason = namedError && observation.error != PoolTransportError::None ? namedError : "unavailable";
+        return report(kExitConfig, reason, (std::string("pool-tls-check: ") + reason + "\n").c_str());
 #else
-        std::fputs("pool-tls-check: the pool TLS runtime is unavailable in this build\n", stderr);
+        return report(kExitConfig, "runtime_unavailable", "pool-tls-check: the pool TLS runtime is unavailable in this build\n");
 #endif
-        return kExitConfig;
     }
     if (cli.command == Command::MeterRates) {
         if (!nativeOctopusRateInvocation(cli.meterRates, argc, argv)) {

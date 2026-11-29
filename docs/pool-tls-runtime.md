@@ -48,6 +48,26 @@ Use the same working directory as the planned mining launch so a relative `state
 
 The check verifies the resolved TLS peer and closes the connection. It leaves the config and declarations intact. A subsequent mining session resolves its own configuration, opens a fresh connection and authenticates separately.
 
+### Read a preflight result in release checks
+
+Append `--json` to either form. For example:
+
+```text
+canary-miner pool-tls-check --pool kryptex-hk-tls --json
+```
+
+The command writes one `canaryminer-pool-tls-check-v1` object to standard output. A verified connection produces
+`{"schema":"canaryminer-pool-tls-check-v1","status":"verified","reason":"none"}`.
+The exit code remains authoritative. A completed failure uses `failed` (exit 3) with a
+bounded reason such as `runtime_unavailable`, `strict_tls_required`, `dns`, or
+`verification`. A rejected endpoint uses `invalid` (exit 2). An interrupted
+check uses `cancelled` (exit 130) after confirmed cleanup, or `cleanup_unconfirmed`
+(exit 8) if helper retirement could not be confirmed. Argument syntax errors
+report usage on standard error. Diagnostics may also appear on standard error.
+If writing the JSON fails, the command reports an output error and returns exit 1
+for a verified connection. Other exit codes retain their meanings.
+The JSON omits endpoint names, local paths, configuration contents, and account data.
+
 ## Connection and failure behavior
 
 The actual `runMiner` source construction owns a `PoolTlsRuntimeTransport` for the complete `PearlPoolSource` lifetime. Each open creates a fresh one-attempt process transport. The old helper is closed and settled first; the shared native admission epoch prevents replacement after unresolved ownership. Normal close permits a new TLS connection. Stop or loss of the original epoch permanently revokes this runtime owner. A caller from another scope cannot close or cancel the original owner's connection.
