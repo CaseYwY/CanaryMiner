@@ -260,12 +260,25 @@ class FeeStatsObserver final : public RunObserver {
    public:
     explicit FeeStatsObserver(StatsPublisher *pub) : pub_(pub) {}
 
+    void onPoolTransportObservation(const PoolTransportObservation &observation) noexcept override {
+        try {
+            pub_->update([&](StatsSnapshot *snap) {
+                if (windowOpen_ && snap->state == "running" && donationWindowObserved(snap->fee))
+                    snap->fee.transport = currentPoolTransport({observation, false}, poolTransportNowMs());
+            });
+        } catch (...) { /* A failed display update leaves the original observation to expire. */ }
+    }
+
     void onReport(const MinerStats &s, const GpuTelemetry &) override {
         last_ = StatsObserver::statsOutcomesFromRun(s);
         publish();
     }
     /** A window opened (true) or closed (false): fold the finished window's counters into the carried fee totals. */
     void boundary(bool opening) {
+        pub_->update([&](StatsSnapshot *snap) {
+            windowOpen_ = opening;
+            snap->fee.transport = {};
+        });
         StatsObserver::carryInto(&carry_, last_);
         carry_.pending = 0;
         if (!opening) {
@@ -282,6 +295,7 @@ class FeeStatsObserver final : public RunObserver {
    private:
     StatsPublisher *pub_;
     StatsOutcomes last_, carry_;
+    bool windowOpen_ = false;  // read and written under the publisher lock
     void publish() {
         StatsOutcomes o = carry_;
         StatsObserver::carryInto(&o, last_);

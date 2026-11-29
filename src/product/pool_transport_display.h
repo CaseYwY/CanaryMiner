@@ -22,6 +22,25 @@ inline std::string poolTransportErrorText(StatsPoolTransport value, uint64_t now
     return value.observation.error==PoolTransportError::None?std::string{}:
         i18n::poolTransportEnglish(i18n::PoolTransportMessageKey::Error,{{"code",poolTransportErrorName(value.observation.error)}});
 }
+inline std::string donationTransportText(StatsPoolTransport value, uint64_t nowMs = poolTransportNowMs()) {
+    value = currentPoolTransport(value, nowMs);
+    const std::string label = "Donation pool transport: ";
+    if (value.mixed) return label + "Mixed";
+    switch (value.observation.security) {
+    case PoolTransportSecurity::Disconnected: return label + "Disconnected";
+    case PoolTransportSecurity::Connecting: return label + "Connecting";
+    case PoolTransportSecurity::VerifiedTls:
+        return label + "Verified TLS (port " + std::to_string(value.observation.effectivePort) + ")";
+    case PoolTransportSecurity::Plaintext:
+        return label + "Plaintext (port " + std::to_string(value.observation.effectivePort) + ")";
+    default: return label + "Unknown";
+    }
+}
+inline std::string donationTransportErrorText(StatsPoolTransport value, uint64_t nowMs = poolTransportNowMs()) {
+    const auto error = currentPoolTransport(value, nowMs).observation.error;
+    return error == PoolTransportError::None ? std::string{} :
+        std::string("Donation transport error: ") + poolTransportErrorName(error);
+}
 inline Tone poolTransportTone(StatsPoolTransport value, uint64_t nowMs = poolTransportNowMs()) {
     value=currentPoolTransport(value,nowMs);
     if(value.mixed||value.observation.security==PoolTransportSecurity::Plaintext||value.observation.error!=PoolTransportError::None)return Tone::Amber;

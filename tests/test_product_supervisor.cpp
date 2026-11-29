@@ -85,7 +85,16 @@ int fakeHistoryChild(int argc, char **argv) {
             const auto now=poolTransportNowMs();
             if(scenario!=lastScenario){lastScenario=scenario;frozenObservation=now;}
             stats.poolTransport={};
+            stats.fee.state="user";stats.fee.windowActive=false;stats.fee.transport={};
             if(scenario=="malformed")return std::string("not a stats document");
+            if(scenario.rfind("donation-",0)==0){
+                stats.poolTransport.observation={PoolTransportSecurity::Plaintext,PoolTransportError::None,7048,now};
+                stats.fee.state="donation";stats.fee.windowActive=true;
+                stats.fee.transport.observation=scenario=="donation-error"?
+                    PoolTransportObservation{PoolTransportSecurity::Disconnected,PoolTransportError::Verification,0,now}:
+                    PoolTransportObservation{PoolTransportSecurity::VerifiedTls,PoolTransportError::None,9443,
+                                             scenario=="donation-stale"?frozenObservation:now};
+            }
             if(scenario=="verified"||scenario=="stale")stats.poolTransport.observation={PoolTransportSecurity::VerifiedTls,PoolTransportError::None,8048,scenario=="stale"?frozenObservation:now};
             else if(scenario=="plaintext"){
                 uint16_t plaintextPort=0;
@@ -990,6 +999,32 @@ static void testTransportAggregation() {
     views[1]=views[0];CHECK(observe(now,"draining").observation.security==PoolTransportSecurity::Unknown);
     CHECK(observe(now,"stopped").observation.security==PoolTransportSecurity::Unknown);
     CHECK(observe(now+5000).observation.security==PoolTransportSecurity::Unknown);
+    const auto active = [&](WorkerView &view, PoolTransportSecurity security, uint16_t port) {
+        view.stats.fee.enabled = true;
+        view.stats.fee.state = "donation";
+        view.stats.fee.windowActive = true;
+        view.stats.fee.transport = {{security, PoolTransportError::None, port, now-20}, false};
+    };
+    for (auto &view : views) view.donationWindowObservedMs = now-10;
+    auto donation = [&](const std::string &state="running") { return aggregateSnapshot(options, views, 1, state, now).fee.transport; };
+    CHECK(donation().observation.security == PoolTransportSecurity::Unknown);
+    active(views[0], PoolTransportSecurity::VerifiedTls, 9443);
+    CHECK(donation().observation.effectivePort == 9443 && observe().observation.effectivePort == 8048);
+    active(views[1], PoolTransportSecurity::Plaintext, 3333);
+    CHECK(donation().mixed && !observe().mixed);
+    views[1].stats.fee.transport.observation.observedMonoMs = now-5000;
+    CHECK(donation().observation.security == PoolTransportSecurity::Unknown && !donation().mixed);
+    views[1].stats.fee.windowActive = false; views[1].stats.fee.state = "user";
+    CHECK(donation().observation.effectivePort == 9443);
+    views[1].donationWindowObservedMs = now-4999;
+    CHECK(donation().observation.observedMonoMs == now-4999 &&
+          currentPoolTransport(donation(), now+1).observation.effectivePort == 0);
+    views[1].donationWindowObservedMs = now-5000;  // a slow response can complete now with older window evidence
+    CHECK(donation().observation.effectivePort == 0 && observe().observation.effectivePort == 8048);
+    views[1].donationWindowObservedMs = now-10;
+    CHECK(donation("draining").observation.effectivePort == 0);
+    views[1].stats.fee.windowStatusKnown = false;
+    CHECK(donation().observation.effectivePort == 0);
     views.pop_back();CHECK(observe().observation.security==PoolTransportSecurity::Unknown);
 }
 
@@ -1043,7 +1078,7 @@ int main(int argc, char **argv) {
         if(std::string(argv[1])=="--pool-transport-session-test"){
             options.userArgs.insert(options.userArgs.end(),{"--fixture-pool-transport",(std::filesystem::path(argv[2])/"fixture-pool-transport.txt").u8string()});
             options.poolEndpoint="pool-fixture.test:8048";options.resolvedPoolTlsUrl="stratum+ssl://pool-fixture.test:8048";
-            options.donationOn=false;options.noEnergy=true;options.noMarket=true;
+            options.donationOn=true;options.noEnergy=true;options.noMarket=true;
         }
         if(std::string(argv[1])=="--pool-tls-migration-session-test"){
             std::ifstream input(std::filesystem::path(argv[2])/"config.json",std::ios::binary);

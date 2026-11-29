@@ -85,9 +85,21 @@ def main():
         try:
             until("[S]", "Verified TLS")
             checks += 1
+            scenario("donation-verified")
+            until("First user pool transport: Plaintext (port 7048)", "Donation pool transport: Verified TLS (port 9443)")
             floor = send(b"d")
-            until("Verified TLS", "DETAILS", after=floor)
-            checks += 1
+            until("DETAILS", "Donation pool transport: Verified TLS (port 9443)", after=floor)
+            scenario("donation-error")
+            frame = until("Donation pool transport: Disconnected", "Donation transport error: verification")
+            assert "Verified TLS" not in frame
+            scenario("donation-stale")
+            until("Donation pool transport: Verified TLS (port 9443)")
+            frame = until("Donation pool transport: Unknown", timeout=12)
+            assert "9443" not in frame and "Plaintext (port 7048)" in frame
+            scenario("verified")
+            frame = until("DETAILS", "First user pool transport: Verified TLS (port 8048)")
+            assert "Donation pool transport" not in frame
+            checks += 7
             floor = send(b"s")
             until("CanaryMiner / Settings", after=floor)
             floor = send(b"\x1b[C" * 6 + b"\t\r")

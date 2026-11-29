@@ -197,21 +197,43 @@ struct WorkerView {
     double minedRateSum = 0;   // sum of rate * seconds while the pool state is mining
     double minedSeconds = 0;
     uint64_t lastRateMs = 0;
+    uint64_t donationWindowObservedMs = 0;  // anchored at HTTP request start
 };
 
-inline StatsPoolTransport workerPoolTransport(const WorkerView &view, uint64_t nowMs) {
-    if (!view.haveStats || view.stats.state != "running" || !view.lastSampleMs || nowMs < view.lastSampleMs ||
-        nowMs - view.lastSampleMs >= kPoolTransportObservationMaxAgeMs || view.state == "Stopped" ||
-        view.state == "Restarting" || view.state == "Error") return {};
-    return currentPoolTransport(view.stats.poolTransport, nowMs);
+inline bool workerPoolStatsCurrent(const WorkerView &view, uint64_t nowMs) {
+    return view.haveStats && view.stats.state == "running" && view.lastSampleMs && nowMs >= view.lastSampleMs &&
+        nowMs - view.lastSampleMs < kPoolTransportObservationMaxAgeMs && view.state != "Stopped" &&
+        view.state != "Restarting" && view.state != "Error";
 }
 
-inline StatsPoolTransport aggregatePoolTransport(const std::vector<WorkerView> &views, uint64_t nowMs) {
+inline bool workerDonationWindowCurrent(const WorkerView &view, uint64_t nowMs) {
+    const auto observed = view.donationWindowObservedMs;
+    return workerPoolStatsCurrent(view, nowMs) && view.stats.fee.windowStatusKnown && observed &&
+        nowMs >= observed && nowMs - observed < kPoolTransportObservationMaxAgeMs;
+}
+
+inline void revokePoolObservations(StatsSnapshot &snapshot) {
+    snapshot.poolTransport = {};
+    snapshot.fee.transport = {};
+    snapshot.fee.windowStatusKnown = false;
+}
+
+enum class ObservedPoolLane { User, Donation };
+
+inline StatsPoolTransport aggregatePoolTransport(const std::vector<WorkerView> &views, uint64_t nowMs,
+                                                 ObservedPoolLane lane = ObservedPoolLane::User) {
     if (views.empty()) return {};
     StatsPoolTransport result;
     bool first = true, mixed = false;
+    uint64_t oldestWindow = nowMs;
     for (const auto &view : views) {
-        const auto current = workerPoolTransport(view, nowMs);
+        if (lane == ObservedPoolLane::Donation) {
+            if (!workerDonationWindowCurrent(view, nowMs)) return {};
+            oldestWindow = std::min(oldestWindow, view.donationWindowObservedMs);
+            if (!donationWindowObserved(view.stats.fee)) continue;
+        } else if (!workerPoolStatsCurrent(view, nowMs)) return {};
+        const auto current = currentPoolTransport(lane == ObservedPoolLane::Donation ?
+                                                  view.stats.fee.transport : view.stats.poolTransport, nowMs);
         const auto &o = current.observation;
         if (!current.mixed && o.security == PoolTransportSecurity::Unknown) return {};
         if (first) { result = current; first = false; }
@@ -222,6 +244,8 @@ inline StatsPoolTransport aggregatePoolTransport(const std::vector<WorkerView> &
         }
         mixed = mixed || current.mixed;
     }
+    if (lane == ObservedPoolLane::Donation)
+        result.observation.observedMonoMs = std::min(result.observation.observedMonoMs, oldestWindow);
     if (mixed) result = {{PoolTransportSecurity::Unknown, PoolTransportError::None, 0, result.observation.observedMonoMs}, true};
     return result;
 }
@@ -250,8 +274,10 @@ inline StatsSnapshot aggregateSnapshot(const SupervisorOptions &opt, const std::
     s.poolEndpoint = opt.poolEndpoint;
     s.poolPreset = opt.poolPreset;
     s.poolState = "connecting";
-    if (state == "running" && (opt.seeds.empty() || opt.seeds.size() == views.size()))
+    if (state == "running" && (opt.seeds.empty() || opt.seeds.size() == views.size())) {
         s.poolTransport = aggregatePoolTransport(views, nowMs);
+        if (opt.donationOn) s.fee.transport = aggregatePoolTransport(views, nowMs, ObservedPoolLane::Donation);
+    }
     bool anyMining = false;
     StatsFee &f = s.fee;
     f.enabled = opt.donationOn;
@@ -308,6 +334,7 @@ inline DashModel dashboardModel(const SupervisorOptions &opt, const std::vector<
     m.sessionSeconds = static_cast<uint64_t>(uptimeSeconds);
     m.donationOn = opt.donationOn;
     m.donation = agg.fee.outcomes;
+    m.donationTransport = agg.fee.transport;
     m.events.assign(events.begin(), events.end());
     m.log.assign(log.begin(), log.end());
     bool anyUp = false, allStopped = !views.empty(), allError = !views.empty();
@@ -321,7 +348,13 @@ inline DashModel dashboardModel(const SupervisorOptions &opt, const std::vector<
         g.pciBus = v.seed.pciBus;
         g.detail = v.detail;
         g.poolState = v.haveStats ? v.stats.poolState : std::string("-");
-        g.poolTransport = agg.state == "running" ? workerPoolTransport(v, nowMs) : StatsPoolTransport{};
+        if (agg.state == "running" && workerPoolStatsCurrent(v, nowMs)) {
+            g.poolTransport = currentPoolTransport(v.stats.poolTransport, nowMs);
+            if (opt.donationOn && workerDonationWindowCurrent(v, nowMs) && donationWindowObserved(v.stats.fee)) {
+                g.donationWindowActive = m.donationWindowActive = true;
+                g.donationTransport = currentPoolTransport(v.stats.fee.transport, nowMs);
+            }
+        }
         g.restarts = v.restarts;
         // A sample can land after `nowMs` was read: clamp instead of wrapping around.
         if (v.lastSampleMs) g.sampleAgeS = nowMs > v.lastSampleMs ? static_cast<double>(nowMs - v.lastSampleMs) / 1000.0 : 0.0;
@@ -552,7 +585,7 @@ class Supervisor {
             if(sessionActivated_&&!stopping&&intent_.permits(sessionToken_)&&!(opt_.stop&&*opt_.stop)){
                 if(sampling_.faulted()&&!samplingFaultReported){samplingFaultReported=true;
                     if(energyCapture_)energyCapture_->markGap(sessionToken_.epoch);
-                    for(auto &w:workers_){w->view.telValid=false;w->view.lastRateMs=0;w->view.stats.poolTransport={};}
+                    for(auto &w:workers_){w->view.telValid=false;w->view.lastRateMs=0;revokePoolObservations(w->view.stats);}
                     addEvent("Background display sampling stopped; prior observations retain their original age.");}
                 if(now>=nextSample&&!sampling_.pending())sampling_.request(sampleGenerations);
             }
@@ -869,7 +902,7 @@ class Supervisor {
         if (!intent_.permits(sessionToken_)) return;
         Worker &w = *workers_[i];
         w.restartPending = false;
-        w.view.stats.poolTransport = {};
+        revokePoolObservations(w.view.stats);
         w.view.telValid=false;w.view.lastRateMs=0;
         ++w.historyGeneration;
         w.historySeen = w.historyOutage = false;
@@ -911,7 +944,7 @@ class Supervisor {
         intent_.stop();  // every pending result/retry from this epoch loses permission before draining
         settings_.tariff.stopComparison();
         // HTTP remains reachable during optional joins: revoke its published observation before any cleanup can wait.
-        publisher_.update([](StatsSnapshot *snapshot){snapshot->poolTransport={};snapshot->state="draining";});
+        publisher_.update([](StatsSnapshot *snapshot){revokePoolObservations(*snapshot);snapshot->state="draining";});
         if(output_)output_->requestStop(ConsoleCleanup::SupervisorStopped);
         if(fleet_)fleet_->requestStop();
         sampling_.requestStop();
@@ -923,7 +956,7 @@ class Supervisor {
         if(energyCapture_)energyCapture_->requestStop();
         addEvent("stopping: draining every GPU");
         for (auto &w : workers_) {
-            w->view.stats.poolTransport = {};
+            revokePoolObservations(w->view.stats);
             w->restartPending = false;
             w->stopping = true;
             if (w->proc && !w->proc->finished()) w->proc->closeStdin();
@@ -933,7 +966,7 @@ class Supervisor {
     /** A worker ended: a stop is recorded; anything else is restarted after 10 s while the 3-per-hour budget allows it. */
     void onExit(size_t i, int code, uint64_t now, bool stopping, const std::string &spawnError = std::string()) {
         Worker &w = *workers_[i];
-        w.view.stats.poolTransport = {};
+        revokePoolObservations(w.view.stats);
         if(energyCapture_)energyCapture_->markGap(sessionToken_.epoch);
         if (stopping || w.stopping) {
             w.view.state = "Stopped";
@@ -978,7 +1011,7 @@ class Supervisor {
     /** Applies one original, generation-matched background observation; no HTTP or driver calls. */
     void sample(size_t i,const DisplaySampleReading &reading) {
         Worker &w = *workers_[i];
-        w.view.stats.poolTransport = {}; // A failed/malformed response revokes the previous positive observation immediately.
+        revokePoolObservations(w.view.stats); // A failed/malformed response revokes both previous observations.
         bool historySample = false;
         const auto now=displaySampleTime();
         if(reading.stats&&displaySampleOrdered(reading.statsObserved,now)){
@@ -997,8 +1030,12 @@ class Supervisor {
             observe(w, snap);
             w.view.stats = snap;
             if (!displaySampleInterval(reading.statsBegan, reading.statsObserved, kPoolTransportObservationMaxAgeMs))
-                w.view.stats.poolTransport = {};
-            else w.view.stats.poolTransport = currentPoolTransport(snap.poolTransport, now.monotonicMs);
+                revokePoolObservations(w.view.stats);
+            else {
+                w.view.stats.poolTransport = currentPoolTransport(snap.poolTransport, now.monotonicMs);
+                w.view.stats.fee.transport = currentPoolTransport(snap.fee.transport, now.monotonicMs);
+                w.view.donationWindowObservedMs = reading.statsBegan.monotonicMs;
+            }
             w.view.haveStats = true;
             w.view.lastSampleMs = reading.statsObserved.monotonicMs;
         }
@@ -1090,7 +1127,7 @@ class Supervisor {
         std::vector<WorkerView> views;
         for (auto &w : workers_) views.push_back(w->view);
         StatsSnapshot agg = aggregateSnapshot(opt_, views, static_cast<double>(now - t0) / 1000.0, state, now);
-        if (!intent_.permits(sessionToken_) || (opt_.stop && *opt_.stop)) agg.poolTransport = {};
+        if (!intent_.permits(sessionToken_) || (opt_.stop && *opt_.stop)) revokePoolObservations(agg);
         publisher_.update([&](StatsSnapshot *s) { *s = agg; });
     }
 
@@ -1100,8 +1137,8 @@ class Supervisor {
         const double up = static_cast<double>(now - t0) / 1000.0;
         StatsSnapshot agg = aggregateSnapshot(opt_, views, up, "running", now);
         if (!intent_.permits(sessionToken_) || (opt_.stop && *opt_.stop)) {
-            agg.poolTransport = {};
-            for (auto &view : views) view.stats.poolTransport = {};
+            revokePoolObservations(agg);
+            for (auto &view : views) revokePoolObservations(view.stats);
         }
         DashModel model = dashboardModel(opt_, views, agg, up, now, events_, log_);
         model.logEntries.assign(logEntries_.begin(), logEntries_.end());

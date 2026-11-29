@@ -1,6 +1,6 @@
 # Current user-pool transport status
 
-P-12l adds read-only connection status to the ordinary dashboard, Details, Pools/TLS settings, `status` command and local stats API. It covers the first user pool. It does not change connection policy, saved declarations, fallback consent or donation routing.
+P-12l adds read-only first-user-pool connection status to the ordinary dashboard, Details, Pools/TLS settings, `status` command and local stats API. Active donation windows have their own [connection observation](pool-donation-tls.md#observe-the-donation-connection).
 
 ## Meaning of the display
 

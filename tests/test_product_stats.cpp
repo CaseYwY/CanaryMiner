@@ -105,6 +105,31 @@ static void testPoolTransport() {
     value.poolTransport={{PoolTransportSecurity::Unknown,PoolTransportError::None,0,began},true};
     CHECK(parseJsonStrict(statsToJson(value,began+100),&wire,&error)&&statsFromJson(wire,&decoded,&error,began+200));
     CHECK(decoded.poolTransport.mixed&&has(statsToJson(decoded,began+300),"\"state\":\"mixed\""));
+    value.poolTransport = {{PoolTransportSecurity::Plaintext, PoolTransportError::None, 7048, began}, false};
+    value.fee.windowActive = true;
+    value.fee.state = "donation";
+    value.fee.transport = {{PoolTransportSecurity::VerifiedTls, PoolTransportError::None, 9443, began}, false};
+    CHECK(parseJsonStrict(statsToJson(value, began + 1000), &wire, &error) && statsFromJson(wire, &decoded, &error, 20000));
+    CHECK(decoded.poolTransport.observation.effectivePort == 7048 && donationWindowObserved(decoded.fee));
+    CHECK(decoded.fee.transport.observation.effectivePort == 9443 && decoded.fee.transport.observation.observedMonoMs == 19000);
+    value.fee.windowActive = false;
+    CHECK(!has(statsToJson(value, began + 1000), "9443") && has(statsToJson(value, began + 1000), "7048"));
+    for (const auto *fields : {"", "\"enabled\":true,\"state\":\"donation\",",
+            "\"enabled\":true,\"state\":\"user\",\"window_active\":true,",
+            "\"enabled\":false,\"state\":\"donation\",\"window_active\":true,",
+            "\"enabled\":false,\"state\":\"user\",\"window_active\":false,",
+            "\"enabled\":true,\"state\":\"off\",\"window_active\":false,"}) {
+        const auto bad = std::string("{\"schema\":\"canaryminer-stats-v1\",\"state\":\"running\",\"donation\":{") +
+            fields + "\"transport\":{\"state\":\"verified_tls\",\"error\":\"none\",\"port\":9443,\"age_ms\":10}}}";
+        CHECK(parseJsonStrict(bad, &wire, &error) && statsFromJson(wire, &decoded, &error, 20000));
+        CHECK(!decoded.fee.windowStatusKnown && decoded.fee.transport.observation.effectivePort == 0);
+    }
+    CHECK(parseJsonStrict(R"({"schema":"canaryminer-stats-v1","state":"running","donation":{"enabled":true,"state":"donation","window_active":true}})",
+                          &wire, &error) && statsFromJson(wire, &decoded, &error, 20000));
+    CHECK(donationWindowObserved(decoded.fee) && decoded.fee.transport.observation.security == PoolTransportSecurity::Unknown);
+    CHECK(parseJsonStrict(R"({"schema":"canaryminer-stats-v1","state":"running","donation":{"enabled":true,"state":"donation","window_active":true,"transport":{"state":"verified_tls","error":"none","port":9443,"age_ms":1,"extra":"PRIVATE-data"}}})",
+                          &wire, &error) && statsFromJson(wire, &decoded, &error, 20000));
+    CHECK(donationWindowObserved(decoded.fee) && decoded.fee.transport.observation.security == PoolTransportSecurity::Unknown);
     StatsPublisher publisher;StatsObserver observer(&publisher,{},"pool-fixture.test:8048","");
     const auto now=poolTransportNowMs();observer.onPoolTransportObservation({PoolTransportSecurity::VerifiedTls,PoolTransportError::None,8048,now});
     CHECK(publisher.snapshot(now+4999).poolTransport.observation.security==PoolTransportSecurity::VerifiedTls);
@@ -133,10 +158,14 @@ static void testPoolTransport() {
     CHECK(platformInit());StatsServer server;std::atomic<bool> delayed{true};
     CHECK(server.start("127.0.0.1",0,[&]{auto s=sample();const auto at=poolTransportNowMs();
         s.poolTransport={{PoolTransportSecurity::VerifiedTls,PoolTransportError::None,8048,at-(delayed?4800:0)},false};
+        s.fee.state = "donation"; s.fee.windowActive = true;
+        s.fee.transport={{PoolTransportSecurity::VerifiedTls,PoolTransportError::None,9443,at-(delayed?4800:0)},false};
         auto text=statsToJson(s,at);if(delayed)std::this_thread::sleep_for(std::chrono::milliseconds(300));return text;},"{}",&error));
     ProductConfig cfg;cfg.api.port=server.port();const auto aged=captureStatus(cfg);
-    CHECK(has(aged,"First user pool transport: Unknown")&&!has(aged,"Verified TLS"));
-    delayed=false;const auto fresh=captureStatus(cfg);CHECK(has(fresh,"Verified TLS (port 8048)"));
+    CHECK(has(aged,"First user pool transport: Unknown")&&has(aged,"Donation pool transport: Unknown")&&!has(aged,"Verified TLS"));
+    delayed=false;const auto fresh=captureStatus(cfg);
+    CHECK(has(fresh,"First user pool transport: Verified TLS (port 8048)") &&
+          has(fresh,"Donation pool transport: Verified TLS (port 9443)"));
     server.stop();platformShutdown();
 }
 

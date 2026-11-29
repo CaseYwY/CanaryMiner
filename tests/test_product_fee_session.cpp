@@ -462,7 +462,19 @@ int main() {
         u1.submitted = 5; u1.acknowledged = 5; u1.accepted = 4; u1.stale = 1; u1.uptimeSeconds = 100;
         user.onReport(u1, g);
         user.foldRun();
+        const auto secure = [] {
+            return PoolTransportObservation{PoolTransportSecurity::VerifiedTls, PoolTransportError::None, 9443,
+                                            poolTransportNowMs()};
+        };
+        pub.update([](StatsSnapshot *s) { s->fee.windowActive = true; s->fee.state = "donation"; });
+        feeObs.onPoolTransportObservation(secure());
+        CHECK(pub.snapshot().fee.transport.observation.security == PoolTransportSecurity::Unknown);
         feeObs.boundary(true);
+        const auto seen = secure();
+        feeObs.onPoolTransportObservation(seen);
+        CHECK(pub.snapshot().poolTransport.observation.security == PoolTransportSecurity::Disconnected);
+        CHECK(pub.snapshot(seen.observedMonoMs + 4999).fee.transport.observation.effectivePort == 9443);
+        CHECK(pub.snapshot(seen.observedMonoMs + 5000).fee.transport.observation.security == PoolTransportSecurity::Unknown);
         MinerStats f1;
         f1.submitted = 3; f1.acknowledged = 3; f1.accepted = 2; f1.poolRejected = 1;
         feeObs.onReport(f1, g);
@@ -470,6 +482,9 @@ int main() {
         CHECK(snap.fee.outcomes.accepted == 2 && snap.fee.outcomes.rejected == 1 && snap.fee.outcomes.submitted == 3);
         CHECK(statsTotals(snap).accepted == 4 && statsTotals(snap).submitted == 5 && statsTotals(snap).rejected == 0);
         feeObs.boundary(false);
+        feeObs.onPoolTransportObservation(secure());
+        CHECK(pub.snapshot().fee.transport.observation.security == PoolTransportSecurity::Unknown);
+        pub.update([](StatsSnapshot *s) { s->fee.windowActive = false; s->fee.state = "user"; });
         MinerStats u2;
         u2.submitted = 2; u2.acknowledged = 2; u2.accepted = 2; u2.uptimeSeconds = 50;
         user.onReport(u2, g);

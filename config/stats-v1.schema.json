@@ -72,6 +72,10 @@
         "windows_completed": { "type": "integer" },
         "pool": { "type": "string" },
         "login": { "type": "string" },
+        "transport": {
+          "$ref": "#/properties/pool/properties/transport",
+          "description": "Optional current donation-pool observation during a reported active donation window. Missing, expired or inapplicable data is unknown."
+        },
         "outcomes": { "$ref": "#/$defs/outcomes" },
         "note": { "type": "string" }
       }
