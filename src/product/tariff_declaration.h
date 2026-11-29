@@ -8,6 +8,7 @@
 namespace om {
 constexpr size_t tariffDeclarationMaxBytes=65536;
 constexpr size_t tariffDeclarationMaxRevisions = 16;
+constexpr size_t tariffDeclarationMaxCollectionRows = 512;
 constexpr uint64_t tariffDeclarationLatestVersion=20;
 inline constexpr char finalDisplayRounding[] = "final_display_only";
 inline constexpr char meterHalfHourRounding[] = "meter_import_half_hour_kwh_half_even_2";
@@ -35,6 +36,7 @@ struct TariffDeclaration {
     BillOpening opening;
     std::optional<TariffResetSchedule> resetSchedule;
     std::optional<SeasonalAllowance> seasonalAllowance;
+    size_t collectionRows = 0;  // Total rows charged to the declaration's collection limit.
     DailyFeeAllocation dailyFeeAllocation() const {
         return resetSchedule ? resetSchedule->dailyFeeAllocation : DailyFeeAllocation::WholeDay;
     }
