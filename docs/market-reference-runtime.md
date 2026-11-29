@@ -423,6 +423,31 @@ times. Reopening them works offline. Gather adjacent hours by choosing end times
 3,600 seconds apart. Combine eight complete hours to review 480 minutes. The
 report labels the result historical, with candle finality unverified.
 
+### Capture a historical window in one command
+
+Add `--hours 8` for 480 consecutive minutes. Choose 2 to 8 hours. The command
+freezes the final UTC boundary at startup, then requests each hour from oldest
+to newest. With `--end-utc END`, it uses that boundary. Otherwise it uses the
+latest boundary allowed by the five-second guard.
+
+```text
+canary-miner market-hour --allow-public-candles --hours 8 --end-utc END --save-review window.cmh
+```
+
+The command uses the same helper and provider checks for each hour. It leaves
+at least one second between hourly requests. A provider throttle, a retry delay
+on an unsuccessful response or an HTTP access refusal stops further hours after
+the current hour. The report identifies the provider and any HTTP error status and
+retry delay. The command sends no retries.
+One complete, aligned FX series is required across the whole window for a USD mean.
+
+`--save-review` writes one version 8 archive only when both means are available.
+`--save-sample` writes a version 9 archive containing the attempted hours, even
+if the batch is incomplete. No separate hour files are written. An incomplete
+batch exits with 3, and opening its saved sample recalculates the report offline.
+Cancellation or uncertain helper cleanup prevents publication. This explicit
+command supplies a historical market reference. Economic mode still defaults off.
+
 ### Combine saved public hours
 
 Use up to 16 original version 5 or 7 public hour archives to review 1 to 719

@@ -3,10 +3,15 @@
 #include "local_review_archive.h"
 #include "market_hour_payload.h"
 
+#include <csignal>
 #include <functional>
 #include <optional>
 
+namespace om { struct MarketHourOptions; }
+
 namespace om::market_detail {
+
+enum class BatchProviderStop { None, Backoff, AccessRefused };
 
 struct HourSample {
     const char *problem = nullptr;
@@ -14,6 +19,7 @@ struct HourSample {
     std::vector<ReviewMinute> minutes;
     long httpStatus = 0;
     unsigned retryAfterSeconds = 0;
+    BatchProviderStop batchStop = BatchProviderStop::None;
 };
 
 struct PublicHourReceipt {
@@ -55,6 +61,10 @@ bool renderPublicHour(uint64_t end, uint64_t cutoff, const HourSample &pearl, co
 inline std::string publicHourCaptureTime(uint64_t cutoff) {
     return "Capture UTC " + std::to_string(cutoff) + " (ages at capture)\n";
 }
+
+std::optional<std::string> encodePublicHourReview(const PublicHourOriginal &original, const std::string &report);
+int finishPublicHourBatch(const MarketHourOptions &options, uint64_t end, uint64_t cutoff, std::vector<std::string> originals,
+                         const volatile sig_atomic_t *stop, const std::function<bool()> &permitted);
 
 local_review_archive::ReviewSave savePublicHourReview(const std::string &name, const PublicHourOriginal &original,
                                                       const std::string &report,

@@ -61,14 +61,14 @@ def main(cli_path, fixture, enabled, sample_only=False):
         sample_archive = operator / "sample.cmh"
         capture = (allow, "--save-sample", sample_archive.name)
 
-        def call(command, *args):
-            result = subprocess.run([cli, command, *args], cwd=operator, capture_output=True, text=True, timeout=8)
+        def call(command, *args, timeout=8):
+            result = subprocess.run([cli, command, *args], cwd=operator, capture_output=True, text=True, timeout=timeout)
             assert all(private not in result.stdout + result.stderr for private in
                        ("private-sentinel", "FORBIDDEN_DEVICE_SETUP")), result
             return result
 
-        def run(*args):
-            return call("market-hour", *args)
+        def run(*args, timeout=8):
+            return call("market-hour", *args, timeout=timeout)
 
         def launched(expected, requested_end=None):
             rows = [line.split() for line in requests.read_text(encoding="ascii").splitlines()]
@@ -101,7 +101,10 @@ def main(cli_path, fixture, enabled, sample_only=False):
                           ("--end-utc", "1700000040"), (allow, "--end-utc"), (allow, "--end-utc", "0"),
                           (allow, "--end-utc", "01700000040"), (allow, "--end-utc", "\uff11"),
                           (allow, "--end-utc", "1700000040", "--end-utc", "1700000040"),
-                          ("--open-review", archive.name, "--end-utc", "1700000040")):
+                          ("--open-review", archive.name, "--end-utc", "1700000040"),
+                          (allow, "--hours"), (allow, "--hours", "1"), (allow, "--hours", "9"),
+                          (allow, "--hours", "08"), (allow, "--hour\uff53", "8"), ("--hours", "8"),
+                          (allow, "--hours", "2", "--hours", "8"), ("--open-review", archive.name, "--hours", "2")):
             result = run(*arguments)
             assert result.returncode == 2 and not result.stdout and not requests.exists(), result
         result = call("market-hou\uff52", allow)
@@ -201,7 +204,7 @@ def main(cli_path, fixture, enabled, sample_only=False):
         assert not resolver_requests.exists()
         if not enabled:
             for args in ((allow,), save, capture, (allow, *dns), (allow, fallback, *dns),
-                         (allow, "--end-utc", "1700000040")):
+                         (allow, "--end-utc", "1700000040"), (allow, "--hours", "8")):
                 result = run(*args)
                 assert result.returncode == 3 and not result.stdout and "HTTPS unavailable in this build" in result.stderr
             assert not requests.exists()
@@ -252,6 +255,118 @@ def main(cli_path, fixture, enabled, sample_only=False):
         sample_archive.unlink()
         identity_requests.unlink()
         identity_scenario.unlink()
+
+        batch_end = (int(time.time()) - 5) // 60 * 60 - 3600
+        batch_archive = operator / "batch.cmh"
+        batch = run(allow, "--hours", "8", "--end-utc", str(batch_end), "--save-review", batch_archive.name,
+                    timeout=45)
+        assert batch.returncode == 0 and "1680 / 480" in batch.stdout and not batch.stderr, batch
+        batch_rows = [line.split() for line in requests.read_text(encoding="ascii").splitlines()]
+        assert batch_rows == [
+            [feed, str(batch_end - 3600 * (8 - i)), str(batch_end - 3600 * (7 - i))]
+            for i in range(8) for feed in ("4", "5")
+        ], batch_rows
+        requests.unlink()
+        identity_requests.unlink()
+        assert batch_archive.read_bytes().startswith(b"CANARY-MARKET-HOUR-REVIEW-8\n")
+        batch_replay = run("--open-review", batch_archive.name)
+        assert batch_replay.returncode == 0 and batch_replay.stdout == batch.stdout and not batch_replay.stderr
+        assert not requests.exists()
+        batch_archive.unlink()
+        print("Historical public batch: 8 hours collected and replayed in one command")
+
+        too_early = run(allow, "--hours", "8", "--end-utc", "28800", "--save-review", batch_archive.name)
+        assert too_early.returncode == 3 and not too_early.stdout and not batch_archive.exists()
+        assert not requests.exists() and not identity_requests.exists()
+
+        # An explicit fallback is tried only on eligible hours and never splices FX sources.
+        scenario.write_text("gap-fx", encoding="ascii")
+        fallback_batch = run(allow, "--hours", "2", fallback, "--end-utc", str(batch_end), timeout=16)
+        assert fallback_batch.returncode == 0 and "960 / 120" in fallback_batch.stdout, fallback_batch
+        rows = [line.split() for line in requests.read_text(encoding="ascii").splitlines()]
+        assert rows == [[feed, str(batch_end - 3600 * (2 - i)), str(batch_end - 3600 * (1 - i))]
+                        for i in range(2) for feed in ("4", "5", "3")], rows
+        requests.unlink()
+        identity_requests.unlink()
+
+        for mode, feeds, detail in (
+            ("limited", ["4", "5"], "Coinbase USDT/USD: provider requested backoff. HTTP 429. Retry-After 1 s"),
+            ("kraken-throttled", ["4", "5", "3"], "Kraken USDT/USD fallback: provider requested backoff"),
+            ("forbidden", ["4", "5"], "Coinbase USDT/USD: provider refused access. HTTP 403"),
+            ("restricted", ["4", "5"], "Coinbase USDT/USD: provider refused access. HTTP 451"),
+        ):
+            scenario.write_text(mode, encoding="ascii")
+            opts = (allow, "--hours", "3", "--end-utc", str(batch_end), fallback)
+            sampled = run(*opts, "--save-sample", batch_archive.name)
+            assert sampled.returncode == 3 and not sampled.stderr, sampled
+            assert "Original public hours 1" in sampled.stdout
+            assert "Remaining hours withheld after a provider response." in sampled.stdout and detail in sampled.stdout
+            launched(feeds, batch_end - 7200)
+            assert identity_requests.read_text(encoding="ascii").splitlines() == ["13"]
+            identity_requests.unlink()
+            raw = batch_archive.read_bytes()
+            assert raw.startswith(b"CANARY-MARKET-HOUR-REVIEW-9\n")
+            batch_replay = run("--open-review", batch_archive.name)
+            assert batch_replay.returncode == 0 and batch_replay.stdout == sampled.stdout and not batch_replay.stderr
+            if mode == "limited":
+                header, end, minutes, cutoff, count, size, remainder = raw[:-65].split(b"\n", 6)
+                inner_size = int(size)
+                inner, report = remainder[:inner_size], remainder[inner_size:]
+                inn_header, _, inn_end, inn_rest = inner[:-65].split(b"\n", 3)
+                shifted_end = int(end) + 3600
+                forged_inner = signed(b"\n".join((inn_header, str(shifted_end + 1).encode(), inn_end, inn_rest)))
+                forged = signed(b"\n".join((header, str(shifted_end).encode(), str(int(minutes) + 60).encode(),
+                                            cutoff, count, str(len(forged_inner)).encode(), forged_inner + report)))
+                batch_archive.write_bytes(forged)
+                refused = run("--open-review", batch_archive.name)
+                assert refused.returncode == 3 and "end was unavailable at command startup" in refused.stderr, refused
+            batch_archive.unlink()
+            incomplete = run(*opts, "--save-review", batch_archive.name)
+            assert incomplete.returncode == 3 and not incomplete.stdout and "complete aligned" in incomplete.stderr
+            assert detail in incomplete.stderr
+            launched(feeds, batch_end - 7200)
+            identity_requests.unlink()
+            assert not batch_archive.exists() and not batch_archive.with_suffix(".cmh.tmp").exists()
+        scenario.unlink()
+
+        # An implicit end is frozen at the newest eligible UTC boundary.
+        implicit = run(allow, "--hours", "2", "--save-sample", batch_archive.name, timeout=16)
+        assert implicit.returncode == 0 and "Sample result: complete" in implicit.stdout, implicit
+        match = re.search(r"UTC seconds \[([0-9]+), ([0-9]+)\)", implicit.stdout)
+        begin, end = map(int, match.groups())
+        assert end - begin == 7200 and 5 <= int(time.time()) - end <= 90
+        assert requests.read_text(encoding="ascii").splitlines() == [
+            f"{feed} {hour} {hour + 3600}" for hour in (begin, begin + 3600) for feed in ("4", "5")
+        ]
+        requests.unlink()
+        identity_requests.unlink()
+        assert batch_archive.read_bytes().startswith(b"CANARY-MARKET-HOUR-REVIEW-9\n")
+        assert run("--open-review", batch_archive.name).stdout == implicit.stdout
+        batch_archive.unlink()
+
+        if os.name != "nt":
+            with subprocess.Popen([cli, "market-hour", allow, "--hours", "3", "--end-utc", str(batch_end),
+                                   "--save-sample", batch_archive.name], cwd=operator,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as child:
+                try:
+                    deadline = time.monotonic() + 5
+                    while time.monotonic() < deadline:
+                        if requests.exists() and any(line.startswith("5 ") for line in requests.read_text().splitlines()):
+                            break
+                        assert child.poll() is None
+                        time.sleep(0.02)
+                    else:
+                        raise AssertionError("batch did not reach the first FX request")
+                    child.send_signal(signal.SIGINT)
+                    out, err = child.communicate(timeout=4)
+                    assert child.returncode == 130 and not out and "sample cancelled" in err
+                finally:
+                    if child.poll() is None:
+                        child.kill()
+                        child.wait(timeout=3)
+            launched(["4", "5"], batch_end - 7200)
+            identity_requests.unlink()
+            assert not batch_archive.exists() and not batch_archive.with_suffix(".cmh.tmp").exists()
 
         # Collect the eight requested UTC hours now, then reconstruct the historical mean offline.
         historical_end = (int(time.time()) - 5) // 60 * 60 - 3600
