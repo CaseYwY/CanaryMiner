@@ -6,11 +6,13 @@ constexpr uint64_t day=86400000;constexpr int64_t lastUtc=253402300799999LL;
 bool instant(int64_t t){return t>=0&&t<=lastUtc;}
 }
 bool validOptimizationSchedulePolicy(const OptimizationSchedulePolicy &p){
-    return p.marketRefreshMs>=60000&&p.marketRefreshMs<=day&&p.evaluationMs>=1000&&p.evaluationMs<=day&&
+    const bool validMarket=p.suppressMarket||
+        (p.marketRefreshMs>=minEconomicMarketRefreshSeconds*1000ULL&&p.marketRefreshMs<=maxMarketRefreshSeconds*1000ULL&&
+         p.marketLookbackMinutes>=1&&p.marketLookbackMinutes<=maxPublicWindowMinutes&&
+         (!p.marketOperationTimeoutMs||(p.marketOperationTimeoutMs>=500&&p.marketOperationTimeoutMs<=600000)));
+    return validMarket&&p.evaluationMs>=1000&&p.evaluationMs<=day&&
         (!p.retestReviewMs||(p.retestReviewMs>=60000&&p.retestReviewMs<=30*day))&&p.retryMs>=1000&&p.retryMs<=3600000&&
-        p.operationTimeoutMs>=500&&p.operationTimeoutMs<=60000&&p.maximumRetries<=3&&
-        p.marketLookbackMinutes>=1&&p.marketLookbackMinutes<=maxPublicWindowMinutes&&
-        (!p.marketOperationTimeoutMs||(p.marketOperationTimeoutMs>=500&&p.marketOperationTimeoutMs<=600000));
+        p.operationTimeoutMs>=500&&p.operationTimeoutMs<=60000&&p.maximumRetries<=3;
 }
 uint64_t OptimizationSchedule::interval(size_t lane)const{return lane==0?policy_.marketRefreshMs:lane==1?policy_.evaluationMs:policy_.retestReviewMs;}
 void OptimizationSchedule::halt(State state)const{snapshot_.state=state;for(auto &lane:snapshot_.lanes)if(lane.pending)lane.cancellationRequested=true;}
@@ -35,7 +37,9 @@ bool OptimizationSchedule::start(OptimizationTime now){
     if(!validOptimizationSchedulePolicy(policy_)){halt(State::Faulted);return false;}
     if(!instant(now.utcMs)){halt(State::ClockFault);return false;}
     snapshot_.generation=token_.epoch;anchor_=last_=now;snapshot_.state=State::Running;
-    for(size_t i=0;i<3;++i){auto &lane=snapshot_.lanes[i];lane.enabled=i!=2||policy_.retestReviewMs;lane.dueMonoMs=now.monotonicMs;
+    for(size_t i=0;i<3;++i){auto &lane=snapshot_.lanes[i];
+        lane.enabled=i==0?!policy_.suppressMarket:(i==1||policy_.retestReviewMs);
+        lane.dueMonoMs=now.monotonicMs;
         if(lane.enabled&&i==2&&!later(now.monotonicMs,interval(i),lane.dueMonoMs))return false;}
     return true;
 }

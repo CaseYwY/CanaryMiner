@@ -21,7 +21,7 @@ def main():
     cli, held_read, held_write, lost_ack, ordinary = [Path(p).resolve() for p in sys.argv[1:6]]
     cases = (('read-q', held_read), ('read-signal', held_read), ('write-q', held_write),
              ('lost-ack', lost_ack), ('missing-helper', None), ('malformed-ui', ordinary),
-             ('market-refresh', ordinary))
+             ('market-refresh', ordinary), ('economic-timing', ordinary))
     for name, helper in cases:
         with tempfile.TemporaryDirectory(prefix='canary-preferences-idle-') as directory:
             root = Path(directory)
@@ -85,6 +85,38 @@ def main():
                     os.write(master, b'q')
                     child.wait(timeout=4)
                     assert child.returncode == 0 and not target.exists()
+                elif name == 'economic-timing':
+                    runtime = state / 'runtime-preferences.json'
+                    wait(lambda: b'CanaryMiner / Settings' in transcript)
+                    transcript = b''
+                    os.write(master, b'\x1b[C' * 3 + b'\t' + b'\x1b[B' * 4 + b'\r')
+                    wait(lambda: b'CanaryMiner / Economic market timing' in transcript)
+                    assert b'Refresh 3600 s' in transcript and b'Lookback 480 min' in transcript
+                    transcript = b''
+                    os.write(master, b'\r59\r')
+                    wait(lambda: b'Enter 60 to 86400 s.' in transcript)
+                    assert not runtime.exists()
+                    transcript = b''
+                    os.write(master, b'\x1b')
+                    wait(lambda: b'> Refresh 3600 s' in transcript)
+                    transcript = b''
+                    os.write(master, b'\r75\r\t\r61\rv')
+                    wait(lambda: b'Economic refresh 3600 -> 75 s' in transcript and
+                                 b'Economic lookback 480 -> 61 min' in transcript)
+                    assert not runtime.exists()
+                    os.write(master, b'\r')
+                    wait(lambda: b'Timing saved.' in transcript)
+                    assert json.loads(runtime.read_text()) == dict(schema_version=1, work_wait_ms=0, history_enabled=True,
+                        economic_market_refresh_seconds=75, economic_market_lookback_minutes=61)
+                    transcript = b''
+                    os.write(master, b'\x1b')
+                    wait(lambda: b'CanaryMiner / Settings' in transcript)
+                    transcript = b''
+                    os.write(master, b'\r')
+                    wait(lambda: b'Refresh 75 s' in transcript and b'Lookback 61 min' in transcript)
+                    os.write(master, b'q')
+                    child.wait(timeout=4)
+                    assert child.returncode == 0 and not target.exists()
                 elif name in ('missing-helper', 'malformed-ui'):
                     wait(lambda: child.poll() is not None)
                     assert child.returncode == 3
@@ -124,7 +156,7 @@ def main():
                 for other in ('runtime-preferences.json', 'game-preferences.json', 'pool-security-preferences.json',
                               'language-preferences.json', 'manual-market-preferences.json',
                               'electricity-preferences.json', 'tariff-declaration.json'):
-                    if name == 'market-refresh' and other == 'runtime-preferences.json':
+                    if name in ('market-refresh', 'economic-timing') and other == 'runtime-preferences.json':
                         continue
                     assert not (state / other).exists(), name + ': unrelated preference was written'
             finally:
@@ -136,7 +168,7 @@ def main():
                         child.kill()
                         child.wait(timeout=3)
                 os.close(master)
-    print('preferences_idle_terminal: six actual idle ownership cases and a market refresh save/reopen; no mining worker')
+    print('preferences_idle_terminal: six idle ownership cases plus public and economic timing saves and reloads')
 
 
 if __name__ == '__main__':

@@ -820,7 +820,12 @@ class Supervisor {
         try{
             if(opt_.workerFleetFactory){
                 fleet_=opt_.workerFleetFactory(intent_,sessionToken_);
-                if(!current()||!fleet_||!fleet_->start(static_cast<unsigned>(workers_.size()),supervisorControlTime())||!current())return false;
+                if(!current()||!fleet_)return false;
+                const auto &runtime=opt_.runtimeContext.effective;
+                const auto timing=runtime.economicModeRequested&&!opt_.noMarket?
+                    std::optional<EconomicMarketTiming>{runtime.economicMarketTiming}:std::nullopt;
+                if(!fleet_->prepareEconomicMarket(timing,opt_.noMarket)||!current()||
+                   !fleet_->start(static_cast<unsigned>(workers_.size()),supervisorControlTime())||!current())return false;
             }
             if(opt_.dashboard&&!opt_.noMarket){
                 if(!manualKnown_)addEvent("Manual source state unavailable; manual and requested public references both withheld for this session.");

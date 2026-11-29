@@ -14,6 +14,7 @@ struct EconomicEvaluationPolicy {
     OptimizationSchedulePolicy schedule;
     EconomicUsePolicy result;
     EconomicMarketSource market;
+    std::optional<EconomicMarketTiming> marketTiming; // explicit session copy of the saved timing, when supplied
 };
 enum class EconomicEvaluationState { Dormant, Disabled, Running, Stopped, ClockFault, Faulted };
 enum class EconomicSubmission { Accepted, Busy, WrongTicket, WrongContext, Invalid, Expired, Inactive };

@@ -1,9 +1,11 @@
 // Optional supervisor-owned control seam. Every callback is memory-only except stop(), which joins after revocation.
 #pragma once
+#include "economic_market_timing.h"
 #include "game_guard.h"
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <vector>
 namespace om {
 struct WorkerSafetyEvidence {
@@ -28,6 +30,8 @@ struct WorkerFleetSnapshot {
 class WorkerFleet {
    public:
     virtual ~WorkerFleet()=default;
+    // A configured fleet may accept saved Market timing or suppress Market work before start().
+    virtual bool prepareEconomicMarket(std::optional<EconomicMarketTiming>,bool) {return true;}
     virtual bool start(unsigned slots,GameGuardTime now)=0;
     virtual bool launch(unsigned slot,std::filesystem::path exe,std::vector<std::string> args,unsigned drainMs,GameGuardTime now)=0;
     virtual void tick(GameGuardTime now,const WorkerFleetEvidence &)=0;

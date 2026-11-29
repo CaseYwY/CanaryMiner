@@ -15,7 +15,7 @@ namespace om {
 
 enum class RuntimeSettingsResult { None, Close, Quit };
 enum class RuntimeSettingsPage { Browse, EditWait, Review, Leave, EditRefresh };
-enum class RuntimeSettingsSection { Controls, History, PublicTickers, MarketRefresh };
+enum class RuntimeSettingsSection { Controls, History, PublicTickers, MarketRefresh, EconomicMarketTiming };
 
 class RuntimeSettingsPanel {
    public:
@@ -40,7 +40,8 @@ class RuntimeSettingsPanel {
         active = draft = value;
         page = RuntimeSettingsPage::Browse;
         using TickerKey=i18n::MarketTickerSettingsKey;
-        message = section_ == RuntimeSettingsSection::MarketRefresh ? i18n::marketTickerSettingsEnglish(TickerKey::RefreshSaved) :
+        message = isEconomicTiming() ? i18n::marketTickerSettingsEnglish(TickerKey::EconomicTimingSaved) :
+            section_ == RuntimeSettingsSection::MarketRefresh ? i18n::marketTickerSettingsEnglish(TickerKey::RefreshSaved) :
             section_ == RuntimeSettingsSection::PublicTickers ? i18n::marketTickerSettingsEnglish(TickerKey::SaveNotice) :
             economyChanged ? i18n::marketReadinessEnglish(i18n::MarketReadinessMessageKey::EconomySaved) :
             i18n::runtimePanelEnglish(i18n::RuntimePanelMessageKey::Saved);
@@ -52,11 +53,11 @@ class RuntimeSettingsPanel {
             if (key == 27) { page = RuntimeSettingsPage::Browse; message.clear(); }
             else if (key == '\r' || key == '\n') {
                 unsigned value = 0;
-                if (!(refresh ? parseRefresh(input, value) : parseWorkWaitMs(input, &value))) {
-                    message = refresh ? i18n::marketTickerSettingsEnglish(i18n::MarketTickerSettingsKey::RefreshInvalid) :
+                if (!(refresh ? parseTiming(input, value) : parseWorkWaitMs(input, &value))) {
+                    message = refresh ? i18n::marketTickerSettingsEnglish(timingRange()) :
                         i18n::runtimePanelEnglish(i18n::RuntimePanelMessageKey::InvalidWait);
                 } else {
-                    if (refresh) selectedRefresh() = value;
+                    if (refresh) selectedTiming() = value;
                     else draft.workWaitMs = value;
                     page = RuntimeSettingsPage::Browse;
                     message.clear();
@@ -98,10 +99,10 @@ class RuntimeSettingsPanel {
                 draft.publicTickersRequested = !draft.publicTickersRequested;
                 message.clear();
             }
-        } else if (section_ == RuntimeSettingsSection::MarketRefresh) {
+        } else if (section_ == RuntimeSettingsSection::MarketRefresh || isEconomicTiming()) {
             if (key == kKeyUp || key == kKeyDown || key == '\t' || key == kKeyBackTab) field = field ? 0 : 1;
             else if (key == ' ' || key == '\r' || key == '\n') {
-                input = std::to_string(selectedRefresh());
+                input = std::to_string(selectedTiming());
                 replaceInput = true;
                 page = RuntimeSettingsPage::EditRefresh;
                 message.clear();
@@ -130,11 +131,13 @@ class RuntimeSettingsPanel {
         const bool compact = width < 50 || (rows > 0 && rows < 20);
         const bool publicTickers=section_==RuntimeSettingsSection::PublicTickers;
         const bool refresh=section_==RuntimeSettingsSection::MarketRefresh;
+        const bool economicTiming=isEconomicTiming();
         const bool narrowTickers=publicTickers&&width<50;
-        const bool narrowRefresh=refresh&&width<50;
+        const bool narrowRefresh=(refresh||economicTiming)&&width<50;
         const auto tickerTitle=narrowTickers?(page==RuntimeSettingsPage::Review?TickerKey::CompactReview:TickerKey::CompactTitle):TickerKey::Title;
         const auto refreshTitle=narrowRefresh?(page==RuntimeSettingsPage::Review?TickerKey::RefreshCompactReview:TickerKey::RefreshCompactTitle):TickerKey::RefreshTitle;
-        const auto title=refresh?marketTickerSettingsEnglish(refreshTitle):publicTickers?marketTickerSettingsEnglish(tickerTitle):
+        const auto economicTitle=narrowRefresh?(page==RuntimeSettingsPage::Review?TickerKey::EconomicTimingReview:TickerKey::EconomicTimingCompact):TickerKey::EconomicTimingTitle;
+        const auto title=economicTiming?marketTickerSettingsEnglish(economicTitle):refresh?marketTickerSettingsEnglish(refreshTitle):publicTickers?marketTickerSettingsEnglish(tickerTitle):
             i18n::runtimePanelEnglish(compact?PanelKey::TitleCompact:PanelKey::TitleFull);
         std::vector<std::string> body = {title + (dirty()?i18n::runtimePanelEnglish(PanelKey::UnsavedSuffix):std::string{})};
         auto line = [&](const std::string &text) { body.push_back(text); };
@@ -143,13 +146,32 @@ class RuntimeSettingsPanel {
             line(i18n::runtimePanelEnglish(PanelKey::EditExplanation));
             line(i18n::runtimePanelEnglish(PanelKey::EditKeys));
         } else if (page == RuntimeSettingsPage::EditRefresh) {
-            line(marketTickerSettingsEnglish(field==0?TickerKey::RefreshLatest:TickerKey::RefreshHour,
+            if(economicTiming)line(economicTimingField(field));
+            else line(marketTickerSettingsEnglish(field==0?TickerKey::RefreshLatest:TickerKey::RefreshHour,
                 {{"seconds",std::to_string(field==0?draft.marketRefresh.latestSeconds:draft.marketRefresh.hourSeconds)}}));
             line(i18n::runtimePanelEnglishInput(input));
-            line(marketTickerSettingsEnglish(TickerKey::RefreshPrompt));
+            line(marketTickerSettingsEnglish(economicTiming?timingRange():TickerKey::RefreshPrompt));
             line(i18n::runtimePanelEnglish(PanelKey::EditKeys));
         } else if (page == RuntimeSettingsPage::Leave) {
             line(i18n::runtimePanelEnglish(PanelKey::LeaveTitle)); line(i18n::runtimePanelEnglish(PanelKey::LeaveKeys));
+        } else if (economicTiming) {
+            const auto &configured=draft.economicMarketTiming;
+            const auto &saved=active.economicMarketTiming;
+            if(page==RuntimeSettingsPage::Review){
+                if(!narrowRefresh)line(i18n::runtimePanelEnglish(PanelKey::ReviewHeading));
+                if(configured==saved)line(i18n::runtimePanelEnglish(PanelKey::NoChanges));
+                if(configured.refreshSeconds!=saved.refreshSeconds)
+                    line(marketTickerSettingsEnglish(narrowRefresh?TickerKey::EconomicRefreshShortChange:TickerKey::EconomicRefreshChange,
+                        {{"before",std::to_string(saved.refreshSeconds)},{"after",std::to_string(configured.refreshSeconds)}}));
+                if(configured.lookbackMinutes!=saved.lookbackMinutes)
+                    line(marketTickerSettingsEnglish(narrowRefresh?TickerKey::EconomicLookbackShortChange:TickerKey::EconomicLookbackChange,
+                        {{"before",std::to_string(saved.lookbackMinutes)},{"after",std::to_string(configured.lookbackMinutes)}}));
+            }else{
+                line(std::string(field==0?"> ":"  ")+economicTimingField(0));
+                line(std::string(field==1?"> ":"  ")+economicTimingField(1));
+            }
+            line(marketTickerSettingsEnglish(narrowRefresh?TickerKey::EconomicTimingNextCompact:TickerKey::EconomicTimingNext));
+            if(context.cliNoMarket)line(marketTickerSettingsEnglish(narrowRefresh?TickerKey::CompactCliBlocked:TickerKey::CliBlocked));
         } else if (refresh) {
             const auto &configured=draft.marketRefresh;
             if(page==RuntimeSettingsPage::Review){
@@ -238,11 +260,11 @@ class RuntimeSettingsPanel {
         }
         const bool editing=page==RuntimeSettingsPage::EditWait||page==RuntimeSettingsPage::EditRefresh;
         std::string footer=i18n::runtimePanelEnglish(editing?PanelKey::FooterEdit:page==RuntimeSettingsPage::Review?PanelKey::FooterReview:PanelKey::FooterBrowse);
-        if(refresh&&page==RuntimeSettingsPage::Browse)
+        if((refresh||economicTiming)&&page==RuntimeSettingsPage::Browse)
             footer=marketTickerSettingsEnglish(narrowRefresh?TickerKey::RefreshCompactFooter:TickerKey::RefreshFooter);
         if(publicTickers&&page==RuntimeSettingsPage::Browse)
             footer=marketTickerSettingsEnglish(narrowTickers?TickerKey::CompactFooter:TickerKey::Footer);
-        if((publicTickers||refresh)&&page==RuntimeSettingsPage::Review)
+        if((publicTickers||refresh||economicTiming)&&page==RuntimeSettingsPage::Review)
             footer=marketTickerSettingsEnglish(narrowTickers||narrowRefresh?TickerKey::CompactReviewFooter:TickerKey::ReviewFooter);
         const auto footerRows = wrapText(footer, width);
         const size_t budget = rows > 0 ? static_cast<size_t>(std::max(1, rows - static_cast<int>(footerRows.size()) - 2)) : 1000;
@@ -261,11 +283,27 @@ class RuntimeSettingsPanel {
     }
    private:
     RuntimeSettingsSection section_=RuntimeSettingsSection::Controls;
-    unsigned &selectedRefresh() { return field==0?draft.marketRefresh.latestSeconds:draft.marketRefresh.hourSeconds; }
-    static bool parseRefresh(const std::string &text, unsigned &seconds) {
+    bool isEconomicTiming() const {return section_==RuntimeSettingsSection::EconomicMarketTiming;}
+    unsigned &selectedTiming() {
+        if(isEconomicTiming())return field==0?draft.economicMarketTiming.refreshSeconds:draft.economicMarketTiming.lookbackMinutes;
+        return field==0?draft.marketRefresh.latestSeconds:draft.marketRefresh.hourSeconds;
+    }
+    i18n::MarketTickerSettingsKey timingRange() const {
+        using Key=i18n::MarketTickerSettingsKey;
+        if(!isEconomicTiming())return Key::RefreshInvalid;
+        return field==0?Key::EconomicRefreshRange:Key::EconomicLookbackRange;
+    }
+    std::string economicTimingField(unsigned index) const {
+        using Key=i18n::MarketTickerSettingsKey;
+        return index==0?i18n::marketTickerSettingsEnglish(Key::EconomicRefresh,{{"seconds",std::to_string(draft.economicMarketTiming.refreshSeconds)}}):
+            i18n::marketTickerSettingsEnglish(Key::EconomicLookback,{{"minutes",std::to_string(draft.economicMarketTiming.lookbackMinutes)}});
+    }
+    bool parseTiming(const std::string &text, unsigned &number) const {
         const auto end=text.data()+text.size();
-        const auto parsed=std::from_chars(text.data(),end,seconds);
-        return parsed.ec==std::errc{}&&parsed.ptr==end&&validMarketRefreshSeconds(seconds)&&text.size()<=5;
+        const auto parsed=std::from_chars(text.data(),end,number);
+        const auto minimum=isEconomicTiming()&&field==0?minEconomicMarketRefreshSeconds:minMarketRefreshSeconds;
+        const auto maximum=isEconomicTiming()&&field==1?maxPublicWindowMinutes:maxMarketRefreshSeconds;
+        return parsed.ec==std::errc{}&&parsed.ptr==end&&number>=minimum&&number<=maximum&&text.size()<=5;
     }
     static std::string on(bool value) { return i18n::uiFieldEnglish(value?i18n::UiFieldMessageKey::On:i18n::UiFieldMessageKey::Off); }
 };

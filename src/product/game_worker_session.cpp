@@ -219,6 +219,16 @@ GameWorkerSession::GameWorkerSession(std::filesystem::path identity,std::filesys
     GameDetectionPolicy detection,GameGuardPolicy game,GameProfitBinding binding,GameWorkerPolicy policy,const SessionIntent &intent,SessionToken token,std::vector<GameEconomicPolicy> economics)
     :impl_(new Impl(std::move(identity),std::move(detector),std::move(target),detection,game,std::move(binding),policy,intent,token,std::move(economics))){}
 GameWorkerSession::~GameWorkerSession(){stop();}
+bool GameWorkerSession::prepareEconomicMarket(std::optional<EconomicMarketTiming> timing,bool suppressed){
+    auto &p=*impl_;
+    if(!p.intent.permits(p.token)||p.attempted||(!suppressed&&timing&&!timing->valid()))return false;
+    for(auto &policy:p.economics){
+        auto &evaluation=policy.evaluation;
+        if(suppressed)evaluation.schedule.suppressMarket=true;
+        else if(timing)evaluation.marketTiming=timing;
+    }
+    return true;
+}
 bool GameWorkerSession::start(unsigned count,GameGuardTime now){
     auto &p=*impl_;if(p.foreign()||p.attempted)return false;p.attempted=true;
     if(!p.nativeLife.begin()){p.halt(WorkerFleetState::Stopped);return false;}

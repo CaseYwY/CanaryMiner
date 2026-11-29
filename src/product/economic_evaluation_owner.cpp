@@ -18,8 +18,12 @@ bool conditionsEqual(const WorkProfileConditions &a,const WorkProfileConditions 
     a.gameStateKnown==b.gameStateKnown&&a.gameActive==b.gameActive&&a.fault==b.fault&&a.drift==b.drift;}
 OptimizationSchedulePolicy schedulePolicy(const EconomicEvaluationPolicy &policy){
     auto schedule=policy.schedule;
+    if(policy.marketTiming){
+        schedule.marketRefreshMs=policy.marketTiming->refreshSeconds*1000ULL;
+        schedule.marketLookbackMinutes=policy.marketTiming->lookbackMinutes;
+    }
     // Eight hours include provider pacing and inter-hour spacing before network time is counted.
-    if(policy.market.fetch&&!schedule.marketOperationTimeoutMs)schedule.marketOperationTimeoutMs=120000;
+    if(!schedule.suppressMarket&&policy.market.fetch&&!schedule.marketOperationTimeoutMs)schedule.marketOperationTimeoutMs=120000;
     return schedule;
 }
 }
@@ -151,7 +155,7 @@ struct EconomicEvaluationOwner::Impl {
         }
     }
     void serviceMarket(OptimizationTime now,OptimizationSchedulePoll &out){
-        if(!policy.market.fetch)return;
+        if(policy.schedule.suppressMarket||!policy.market.fetch)return;
         const auto cancellation=std::exchange(out.cancellations[0],std::nullopt);
         if(cancellation||view.state!=S::Running)cancelMarket();
 #if defined(CANARY_ECONOMIC_MARKET_TESTING)
@@ -195,7 +199,7 @@ bool EconomicEvaluationOwner::start(OptimizationTime now){auto &p=*impl_;if(p.at
     if(!p.intent.permits(p.token)){p.halt(S::Stopped);return false;}
     if(!p.policy.enabled){p.view.state=S::Disabled;return false;}
     if(!p.policy.schedule.enabled||!p.policy.result.enabled||!p.policy.result.maximumResultAgeMs||p.policy.result.maximumResultAgeMs>86400000||
-        (p.policy.market.fetch&&!p.policy.market.clock)){p.halt(S::Faulted);return false;}
+        (!p.policy.schedule.suppressMarket&&p.policy.market.fetch&&!p.policy.market.clock)){p.halt(S::Faulted);return false;}
     if(!p.nativeLife.begin()){p.halt(S::Stopped);return false;}
     if(!p.schedule.start(now)){p.view.state=p.schedule.snapshot().state==Q::ClockFault?S::ClockFault:S::Faulted;return false;}
     p.anchor=p.last=now;p.view.state=S::Running;

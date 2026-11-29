@@ -89,10 +89,13 @@ class SettingsPanel {
             return result;}();
         return names;
     }
-    int fields() const { return group == 8 ? 6 : group == 2 ? 5 : group == 0 || group == 3 ? 4 :
+    int fields() const { return group == 8 ? 6 : group == 2 || group == 3 ? 5 : group == 0 ? 4 :
         (group == 1 || group == 5 || group == 6 || group == 7) ? 1 : group == 9 ? 5 : group == 10 ? 7 : 0; }
     RuntimeSettingsSection runtimeSection() const {
-        if (group == 3) return field == 3 ? RuntimeSettingsSection::MarketRefresh : RuntimeSettingsSection::PublicTickers;
+        if (group == 3) {
+            if (field == 4) return RuntimeSettingsSection::EconomicMarketTiming;
+            return field == 3 ? RuntimeSettingsSection::MarketRefresh : RuntimeSettingsSection::PublicTickers;
+        }
         return group == 8 ? RuntimeSettingsSection::History : RuntimeSettingsSection::Controls;
     }
     void updateCreditReview(){if(credit.visible&&creditAccess.snapshot)credit.update(creditAccess.snapshot());}
@@ -166,7 +169,7 @@ class SettingsPanel {
             else if (group == 1 || (group == 8 && field == 1)) return SettingsResult::OpenRuntime;
             else if (group == 3 && field == 0) return SettingsResult::OpenManualMarket;
             else if (group == 3 && field == 1) marketReadiness.open();
-            else if (group == 3 && (field == 2 || field == 3)) return SettingsResult::OpenRuntime;
+            else if (group == 3 && field >= 2) return SettingsResult::OpenRuntime;
             else if (group == 5) return SettingsResult::OpenGame;
             else if (group == 6) return SettingsResult::OpenPoolSecurity;
             else if (group == 7) return SettingsResult::OpenLanguage;
@@ -241,7 +244,7 @@ class SettingsPanel {
             body.push_back(one(i18n::settingsEnglish(ShellKey::Unsaved), Tone::Canary));
             body.push_back(one(i18n::settingsEnglish(ShellKey::LeaveKeys)));
         } else {
-            const auto content = fieldsText();
+            const auto content = fieldsText(width);
             if (width >= 80 && !compact) {
                 const size_t count = std::max(groups().size(), content.size());
                 for (size_t i = 0; i < count; ++i) {
@@ -298,7 +301,7 @@ class SettingsPanel {
             else message = i18n::settingsActionEnglish(i18n::SettingsActionMessageKey::RawDrain);
         } else message = i18n::settingsActionEnglish(i18n::SettingsActionMessageKey::NotChanged);
     }
-    std::vector<dash_detail::Seg> fieldsText() const {
+    std::vector<dash_detail::Seg> fieldsText(size_t width) const {
         using namespace dash_detail;
         using FieldKey=i18n::UiFieldMessageKey;
         using ActionKey=i18n::SettingsActionMessageKey;
@@ -334,6 +337,8 @@ class SettingsPanel {
             row(1, i18n::marketReadinessEnglish(i18n::MarketReadinessMessageKey::Entry));
             row(2, i18n::marketTickerSettingsEnglish(i18n::MarketTickerSettingsKey::Entry));
             row(3, i18n::marketTickerSettingsEnglish(i18n::MarketTickerSettingsKey::RefreshEntry));
+            using TickerKey=i18n::MarketTickerSettingsKey;
+            row(4, i18n::marketTickerSettingsEnglish(width<34?TickerKey::EconomicTimingCompact:TickerKey::EconomicTimingEntry));
             result.push_back({i18n::settingsActionEnglish(ActionKey::DeclaredMarket), Tone::Plain});
             result.push_back({i18n::settingsActionEnglish(ActionKey::NoMarket), Tone::Plain});
         } else if (group == 5) {

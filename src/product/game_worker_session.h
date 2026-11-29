@@ -40,6 +40,7 @@ class GameWorkerSession final:public WorkerFleet {
         GameDetectionPolicy detection,GameGuardPolicy game,GameProfitBinding binding,GameWorkerPolicy policy,const SessionIntent &,SessionToken,
         std::vector<GameEconomicPolicy> economics={}); // empty preserves non-economic control; otherwise one frozen policy per slot
     ~GameWorkerSession()override;
+    bool prepareEconomicMarket(std::optional<EconomicMarketTiming> timing,bool suppressed)override;
     GameWorkerSession(const GameWorkerSession &)=delete;
     GameWorkerSession &operator=(const GameWorkerSession &)=delete;
     bool start(unsigned slots,GameGuardTime)override;

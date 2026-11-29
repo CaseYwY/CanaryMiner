@@ -167,6 +167,15 @@ class RuntimePreferencesSchemaTests(unittest.TestCase):
                 self.assertEqual(validate({'schema_version': 1, field: seconds}, schema, schema), [])
             for invalid in (0, -1, 86401, 1.2, True, '60', None):
                 self.assertTrue(validate({'schema_version': 1, field: invalid}, schema, schema))
+        for field, low, default, high in (
+            ('economic_market_refresh_seconds', 60, 3600, 86400),
+            ('economic_market_lookback_minutes', 1, 480, 719),
+        ):
+            self.assertEqual(schema['properties'][field]['default'], default)
+            for valid in (low, default, high):
+                self.assertEqual(validate({'schema_version': 1, field: valid}, schema, schema), [])
+            for invalid in (low - 1, high + 1, 60.5, True, '60', None):
+                self.assertTrue(validate({'schema_version': 1, field: invalid}, schema, schema))
         for requested in (True, False):
             self.assertEqual(validate({'schema_version': 1, 'economic_mode_requested': requested}, schema, schema), [])
             self.assertEqual(validate({'schema_version': 1, 'public_tickers_requested': requested}, schema, schema), [])
