@@ -137,6 +137,8 @@ struct MonthlyDemandOpening {
     ElectricityAmount importedKwh;  // current demand month only
     ElectricityAmount postedSubtotal;  // closed demand fees within this supply cycle
 };
+inline constexpr size_t maxExportRates = 256;
+
 struct ExportPaymentRule {
     int64_t publishedUtcMs = 0;
     ExactDecimal ratePerKwh;

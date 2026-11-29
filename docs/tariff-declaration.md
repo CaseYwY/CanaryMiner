@@ -523,6 +523,28 @@ If the carried demand history closes after the rate confirmation, the resulting
 tariff uses that later close as its overall confirmation. The archived update
 keeps the original rate confirmation.
 
+#### Extend an expiring export rate schedule
+
+Use `--declared-rates UPDATE.json` with the same next-cycle commands. Version 2
+keeps the preceding archive hash, confirmation time and `revisions` fields,
+and adds a nonempty `export_rates` array. Enter `"revisions": []` when only
+export rates need to change. To extend both schedules, include the new import
+revisions in the same update.
+
+Each export row has `begin_utc_ms`, `end_utc_ms`, `published_utc_ms` and
+`rate_per_kwh`, the same format as `plan.export_payment.dynamic`. The
+preceding tariff must already declare a scheduled export payment. Start at
+the end of its last rate, join every row without a gap or overlap, and end
+at the next supply close. Every new row must have been published by the
+update's confirmation. Rates can be negative.
+
+Export rows ending at or before the new supply opening stay in the preceding
+archive. The new schedule retains any row crossing that opening and holds up
+to 256 rows. Paired cumulative readings must still start at both previous
+closing registers. The current reader verifies the original update against
+the saved schedule. Reopen with `--previous-cycle` to verify the full
+continuation from the original bill.
+
 #### Roll forward through staged declared cycles
 
 Keep a verified seed, its successor archives and their inputs in one private directory for
@@ -555,11 +577,10 @@ continue beyond the replay limit. The command uses rates in the saved declaratio
 rate coverage for each new period. Account import and public rate capture apply to the
 Octopus workflow.
 
-If the saved import rate schedule expires, also stage a reviewed
-`cycle-END.declared-rates.json` using the format above. A watcher with complete
-readings can wait for this file when at least one new revision can fit after
-dropping old rows. If all 16 retained revisions are still needed, it reports
-the exhausted schedule and exits.
+If the saved import or export rate schedule expires, also stage a reviewed
+`cycle-END.declared-rates.json` using the matching format above. A watcher with
+complete readings can wait for this file when a new rate can fit after dropping
+old rows. Updates that exceed the tariff limits are refused.
 Publish a complete update by renaming it into
 place. The command rechecks the staged rate file before publishing the archive,
 including whether it appeared after the initial read.

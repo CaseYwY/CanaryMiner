@@ -13,7 +13,7 @@ bool sameTariffBandThresholds(const std::vector<TariffBand> &left, const std::ve
 
 namespace {
 constexpr int64_t lastUtcMs = 253402300799999LL, minuteMs = 60000, dayMs = 1440 * minuteMs;
-constexpr size_t maxTrace = 100000, maxCuts = 200000, maxExportRates = 256;
+constexpr size_t maxTrace = 100000, maxCuts = 200000;
 bool instant(int64_t t) { return t >= 0 && t <= lastUtcMs; }
 ExactDecimal number(int64_t n) { ExactDecimal value; ExactDecimal::parse(std::to_string(n),&value); return value; }
 bool accumulate(ExactDecimal &a, const ExactDecimal &b) { return a.add(b,&a); }

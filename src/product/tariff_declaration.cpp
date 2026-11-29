@@ -952,7 +952,7 @@ bool decodeTariffDeclaration(const JsonValue &root,TariffDeclaration *out,Tariff
             const std::string path="plan.export_payment.dynamic";
             keys(*exportRule,"plan.export_payment",{"dynamic"});
             const auto &rows=*exportRule->find("dynamic");
-            boundedArray(rows,path,256,total);
+            boundedArray(rows,path,maxExportRates,total);
             if(rows.items.empty())bad(path,"Enter at least one export rate.",TariffProblemKind::Unknown);
             p.exportPayment.emplace();
             for(size_t i=0;i<rows.items.size();++i){

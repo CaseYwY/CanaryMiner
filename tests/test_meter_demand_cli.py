@@ -383,7 +383,7 @@ def main(cli, bundle=None, clock_fixture=None):
             (root / "changed-rate-source.cmr").write_bytes(
                 altered_source + hashlib.sha256(altered_source).hexdigest().encode("ascii") + b"\n")
             run("--open-review", "changed-rate-source.cmr",
-                error="saved declared rate update differs from the reviewed import schedule")
+                error="saved declared rate update differs from the reviewed rate schedule")
 
             run("--prepare-next-cycle", expired_seed, "--save-tariff", "renewed-tariff.json",
                 "--declared-rates", update_path)
@@ -1199,6 +1199,217 @@ def main(cli, bundle=None, clock_fixture=None):
             prepare("scheduled-export-prior.cmr", "--save-tariff", "missing-export-rates.json",
                     error="saved scheduled export rates")
             assert not (root / "missing-export-rates.json").exists()
+
+            # Renew a scheduled payment without repricing the old cycle or resetting the meter.
+            old_export = root / "scheduled-export-prior.cmr"
+            old_bytes = old_export.read_bytes()
+            export_rates = root / "next-export-rates.json"
+            signed_rates = [
+                dict(begin_utc_ms=feb15, end_utc_ms=monthly_steps[5][0], published_utc_ms=feb15, rate_per_kwh="-2"),
+                dict(begin_utc_ms=monthly_steps[5][0], end_utc_ms=mar15, published_utc_ms=feb15, rate_per_kwh="3"),
+            ]
+            renewal = dict(schema_version=2, previous_review_sha256=hashlib.sha256(old_bytes).hexdigest(),
+                           confirmed_utc=feb15 // 1000, revisions=[], export_rates=signed_rates)
+            write(export_rates, renewal)
+            next_tariff = root / "renewed-export-tariff.json"
+            run("--prepare-next-cycle", old_export.name, "--save-tariff", next_tariff.name,
+                "--declared-rates", export_rates)
+            next_policy = json.loads(next_tariff.read_text(encoding="ascii"))
+            assert next_policy["plan"]["export_payment"]["dynamic"] == signed_rates
+            assert next_policy["plan"]["revisions"] == exporting["plan"]["revisions"]
+            assert next_policy["opening"]["exported_kwh"] == next_policy["opening"]["accrued_export_payment"] == "0"
+            following = copy.deepcopy(next_export_register)
+            for point, value in zip(following["register_readings"], ("4", "5", "8", "8", "8")):
+                point["exported_kwh"] = value
+            renewed = continue_cycle(old_export.name, following, mar15, "renewed-export.cmr",
+                                     extra=("--declared-rates", export_rates))
+            assert "Export payment to date 7.000000 USD" in renewed, renewed
+            assert run("--open-review", "renewed-export.cmr", "--previous-cycle", old_export.name) == renewed
+            assert old_export.read_bytes() == old_bytes
+            archived = (root / "renewed-export.cmr").read_bytes()
+            assert export_rates.read_bytes() in archived
+            forged = archived[:-65].replace(b'"rate_per_kwh": "-2"', b'"rate_per_kwh": "-1"', 1)
+            assert len(forged) == len(archived) - 65 and forged != archived[:-65]
+            (root / "changed-export-source.cmr").write_bytes(forged + hashlib.sha256(forged).hexdigest().encode() + b"\n")
+            run("--open-review", "changed-export-source.cmr", error="differs from the reviewed rate schedule")
+
+            for field, value, problem in (
+                ("begin_utc_ms", feb15 + 1, "contiguously"),
+                ("published_utc_ms", feb15 + 1, "not published by confirmation"),
+            ):
+                bad = copy.deepcopy(renewal)
+                bad["export_rates"][0][field] = value
+                write(export_rates, bad)
+                continue_cycle(old_export.name, following, mar15, "refused-export.cmr",
+                               error=problem, extra=("--declared-rates", export_rates))
+            bad = dict(renewal, export_rates=signed_rates[:1])
+            write(export_rates, bad)
+            continue_cycle(old_export.name, following, mar15, "refused-export.cmr",
+                           error="must cover the next supply close", extra=("--declared-rates", export_rates))
+            assert not (root / "refused-export.cmr").exists()
+            flat_prior = root / "export-prior.cmr"
+            write(export_rates, dict(renewal, previous_review_sha256=hashlib.sha256(flat_prior.read_bytes()).hexdigest()))
+            continue_cycle(flat_prior.name, following, mar15, "refused-export.cmr",
+                           error="require a preceding scheduled export payment", extra=("--declared-rates", export_rates))
+
+            both_policy = copy.deepcopy(exporting)
+            both_policy["plan"]["revisions"][0]["end_utc_ms"] = feb15
+            both_prior = root / "both-rates-prior.cmr"
+            review(both_policy, export_register, feb15, archive=both_prior.name)
+            next_import = dict(both_policy["plan"]["revisions"][0], key="renewed-import",
+                               begin_utc_ms=feb15, end_utc_ms=mar15, published_utc_ms=feb15, base_rate_per_kwh="3")
+            write(export_rates, dict(renewal, previous_review_sha256=hashlib.sha256(both_prior.read_bytes()).hexdigest(),
+                                     revisions=[next_import]))
+            both = continue_cycle(both_prior.name, following, mar15, "both-rates-next.cmr",
+                                  extra=("--declared-rates", export_rates))
+            assert "Export payment to date 7.000000 USD" in both
+            assert run("--open-review", "both-rates-next.cmr", "--previous-cycle", both_prior.name) == both
+
+            renewal_workspace = root / "scheduled export watch"
+            renewal_workspace.mkdir()
+            (renewal_workspace / old_export.name).write_bytes(old_bytes)
+            write(renewal_workspace / (second_stem + ".readings.json"), following)
+            log = renewal_workspace / "watch.log"
+            with log.open("wb") as output:
+                watcher = subprocess.Popen([cli, "meter-bill", "--roll-forward", old_export.name,
+                                           "--watch-every-seconds", "1"],
+                                           cwd=renewal_workspace, stdout=output, stderr=subprocess.STDOUT)
+                try:
+                    await_watch(watcher, log, "waiting for a declared rate update")
+                    assert not (renewal_workspace / (second_stem + ".cmr")).exists()
+                    ready = renewal_workspace / "ready.json"
+                    write(ready, renewal)
+                    ready.rename(renewal_workspace / (second_stem + ".declared-rates.json"))
+                    await_watch(watcher, log, "0 verified, 1 saved")
+                finally:
+                    if watcher.poll() is None:
+                        watcher.kill()
+                        watcher.wait(5)
+            watched = run("--open-review", second_stem + ".cmr", "--previous-cycle", old_export.name,
+                          cwd=renewal_workspace)
+            assert "Export payment to date 7.000000 USD" in watched
+            assert "1 verified, 0 saved" in run("--roll-forward", old_export.name, cwd=renewal_workspace)
+
+            # Keep an existing rate that crosses the supply opening when renewing the tail.
+            crossing_policy = copy.deepcopy(exporting)
+            first, second = crossing_policy["plan"]["export_payment"]["dynamic"], signed_rates[1]
+            first[0]["end_utc_ms"] = feb15 - HOUR // 2
+            crossing = dict(signed_rates[0], begin_utc_ms=feb15 - HOUR // 2, published_utc_ms=jan15)
+            first.append(crossing)
+            crossing_prior = root / "crossing-export-prior.cmr"
+            review(crossing_policy, export_register, feb15, archive=crossing_prior.name)
+            write(export_rates, dict(renewal, previous_review_sha256=hashlib.sha256(crossing_prior.read_bytes()).hexdigest(),
+                                     export_rates=[second]))
+            run("--prepare-next-cycle", crossing_prior.name, "--save-tariff", "crossing-export.json",
+                "--declared-rates", export_rates)
+            crossing_tariff = json.loads((root / "crossing-export.json").read_text(encoding="ascii"))
+            assert crossing_tariff["plan"]["export_payment"]["dynamic"] == [crossing, second]
+            crossing_report = continue_cycle(crossing_prior.name, following, mar15, "crossing-export.cmr",
+                                             extra=("--declared-rates", export_rates))
+            assert "Export payment to date 7.000000 USD" in crossing_report
+            assert run("--open-review", "crossing-export.cmr", "--previous-cycle", crossing_prior.name) == crossing_report
+
+            # A future gap ahead of the saved tail cannot be fixed by appending to either schedule.
+            for saved_policy in (exporting, both_policy):
+                gapped = copy.deepcopy(saved_policy)
+                gapped["plan"]["export_payment"]["dynamic"].append(
+                    dict(begin_utc_ms=feb15 + HOUR, end_utc_ms=feb_close,
+                         published_utc_ms=jan15, rate_per_kwh="1"),
+                )
+                gap_workspace = root / f"gapped export {saved_policy is both_policy}"
+                gap_workspace.mkdir()
+                gap_seed = gap_workspace / "gap-prior.cmr"
+                review(gapped, export_register, feb15, archive=gap_seed.name)
+                (root / gap_seed.name).rename(gap_seed)
+                write(gap_workspace / (second_stem + ".readings.json"), following)
+                run("--roll-forward", gap_seed.name, "--watch-every-seconds", "1", cwd=gap_workspace,
+                    error="saved scheduled export rates do not cover the next supply cycle")
+
+            # A crossing export row cannot be retired to fit an update at the total tariff row limit.
+            def refuse_watcher_renewal(policy, area, problem):
+                tariff.write_text(json.dumps(policy, separators=(",", ":")), encoding="ascii")
+                write(meter, export_register)
+                workspace = root / area
+                workspace.mkdir()
+                run("--tariff", tariff, "--intervals", meter, "--as-of-utc-ms", feb15, "--save-review", "full-prior.cmr")
+                (root / "full-prior.cmr").rename(workspace / "full-prior.cmr")
+                write(workspace / (second_stem + ".readings.json"), following)
+                run("--roll-forward", "full-prior.cmr", "--watch-every-seconds", "1", cwd=workspace,
+                    error=problem)
+                assert not (workspace / (second_stem + ".cmr")).exists()
+
+            def compact_rate_rows(cuts):
+                return [dict(begin_utc_ms=a, end_utc_ms=b, published_utc_ms=jan15, rate_per_kwh="1")
+                        for a, b in zip(cuts, cuts[1:])]
+
+            for import_end in (feb_close + 255 * 1000, mar15):
+                full_policy = copy.deepcopy(exporting)
+                import_cuts = [jan15] + [feb_close + i * 1000 for i in range(255)] + [import_end]
+                export_cuts = import_cuts[:-1]
+                full_policy["plan"]["revisions"][0].update(
+                    time_mode="dynamic", base_rate_per_kwh="0", end_utc_ms=import_end,
+                    dynamic=compact_rate_rows(import_cuts),
+                )
+                full_policy["plan"]["export_payment"]["dynamic"] = compact_rate_rows(export_cuts)
+                refuse_watcher_renewal(full_policy, f"full row tariff {import_end}", "tariff collection limit")
+
+            full_bytes = copy.deepcopy(bounded)
+            full_bytes["opening"].update(exported_kwh="0", accrued_export_payment="0")
+            full_bytes["plan"]["export_payment"] = dict(dynamic=compact_rate_rows([jan15, feb15 + HOUR]))
+            long_rates = full_bytes["plan"]["revisions"][-1]["dynamic"]
+            for row in long_rates[:10]:
+                row["rate_per_kwh"] = "1"
+            full_bytes["source_reference"] = "A"
+            byte_padding = 65536 - growth - len(json.dumps(full_bytes, separators=(",", ":")))
+            assert 0 <= byte_padding < 127
+            full_bytes["source_reference"] += "X" * byte_padding
+            refuse_watcher_renewal(full_bytes, "full byte tariff", "exceed the tariff declaration file size limit")
+
+            # Two retired export rows leave room even when the unamended next opening would be oversized.
+            repairable = copy.deepcopy(full_bytes)
+            repairable["plan"]["export_payment"]["dynamic"] = compact_rate_rows([jan15, jan_close, feb15])
+            for row in repairable["plan"]["revisions"][-1]["dynamic"][:13]:
+                row["rate_per_kwh"] = "1"
+            repairable["source_reference"] = "A"
+            padding = 65520 - len(json.dumps(repairable, separators=(",", ":")))
+            assert 0 <= padding < 127
+            repairable["source_reference"] += "X" * padding
+            tariff.write_text(json.dumps(repairable, separators=(",", ":")), encoding="ascii")
+            write(meter, export_register)
+            repair_workspace = root / "repairable export tariff"
+            repair_workspace.mkdir()
+            repair_seed = repair_workspace / "repair-prior.cmr"
+            run("--tariff", tariff, "--intervals", meter, "--as-of-utc-ms", feb15, "--save-review", repair_seed.name)
+            (root / repair_seed.name).rename(repair_seed)
+            write(repair_workspace / (second_stem + ".readings.json"), following)
+            repair_rates = dict(renewal, previous_review_sha256=hashlib.sha256(repair_seed.read_bytes()).hexdigest(),
+                                export_rates=compact_rate_rows([feb15, mar15]))
+            repair_log = repair_workspace / "watch.log"
+            with repair_log.open("wb") as output:
+                watcher = subprocess.Popen([cli, "meter-bill", "--roll-forward", repair_seed.name,
+                                           "--watch-every-seconds", "1"],
+                                           cwd=repair_workspace, stdout=output, stderr=subprocess.STDOUT)
+                try:
+                    await_watch(watcher, repair_log, "waiting for a declared rate update")
+                    ready = repair_workspace / "ready.json"
+                    write(ready, repair_rates)
+                    ready.rename(repair_workspace / (second_stem + ".declared-rates.json"))
+                    await_watch(watcher, repair_log, "0 verified, 1 saved")
+                finally:
+                    if watcher.poll() is None:
+                        watcher.kill()
+                        watcher.wait(5)
+            repaired = run("--open-review", second_stem + ".cmr", "--previous-cycle", repair_seed.name,
+                           cwd=repair_workspace)
+            assert "Export payment to date 4.000000 USD" in repaired
+
+            import_gap = copy.deepcopy(exporting)
+            priced = compact_rate_rows([jan15, feb15, feb_close])
+            priced[-1]["begin_utc_ms"] += 1
+            import_gap["plan"]["revisions"][0].update(
+                time_mode="dynamic", base_rate_per_kwh="0", end_utc_ms=feb_close, dynamic=priced,
+            )
+            refuse_watcher_renewal(import_gap, "expired import with existing gap", "dynamic price gap")
 
             review(independent, register([(jan15, "0"), (feb15, "8")]), feb15, error=boundary)
             invalid = copy.deepcopy(independent)
