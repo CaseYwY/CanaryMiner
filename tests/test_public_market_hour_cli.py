@@ -70,14 +70,17 @@ def main(cli_path, fixture, enabled, sample_only=False):
         def run(*args):
             return call("market-hour", *args)
 
-        def launched(expected):
+        def launched(expected, requested_end=None):
             rows = [line.split() for line in requests.read_text(encoding="ascii").splitlines()]
             assert [row[0] for row in rows] == expected, rows
             intervals = {(int(row[1]), int(row[2])) for row in rows}
             assert len(intervals) == 1, rows
             start, end = intervals.pop()
             assert start % 60 == end % 60 == 0 and end - start == 3600
-            assert 5 <= int(time.time()) - end <= 90
+            if requested_end is None:
+                assert 5 <= int(time.time()) - end <= 90
+            else:
+                assert end == requested_end, rows
             requests.unlink()
             return start, end
 
@@ -94,7 +97,11 @@ def main(cli_path, fixture, enabled, sample_only=False):
                           (allow, "--kraken-fallbac\u212a"), ("--open-review", archive.name, fallback),
                           ("--save-sample", sample_archive.name), (allow, "--save-sample"),
                           (*capture, "--save-review", archive.name), (*capture, *capture[1:]),
-                          (allow, "--save-sampl\uff45", sample_archive.name), (allow, "--save-sample", "../bad.cmh")):
+                          (allow, "--save-sampl\uff45", sample_archive.name), (allow, "--save-sample", "../bad.cmh"),
+                          ("--end-utc", "1700000040"), (allow, "--end-utc"), (allow, "--end-utc", "0"),
+                          (allow, "--end-utc", "01700000040"), (allow, "--end-utc", "\uff11"),
+                          (allow, "--end-utc", "1700000040", "--end-utc", "1700000040"),
+                          ("--open-review", archive.name, "--end-utc", "1700000040")):
             result = run(*arguments)
             assert result.returncode == 2 and not result.stdout and not requests.exists(), result
         result = call("market-hou\uff52", allow)
@@ -193,7 +200,8 @@ def main(cli_path, fixture, enabled, sample_only=False):
 
         assert not resolver_requests.exists()
         if not enabled:
-            for args in ((allow,), save, capture, (allow, *dns), (allow, fallback, *dns)):
+            for args in ((allow,), save, capture, (allow, *dns), (allow, fallback, *dns),
+                         (allow, "--end-utc", "1700000040")):
                 result = run(*args)
                 assert result.returncode == 3 and not result.stdout and "HTTPS unavailable in this build" in result.stderr
             assert not requests.exists()
@@ -244,6 +252,105 @@ def main(cli_path, fixture, enabled, sample_only=False):
         sample_archive.unlink()
         identity_requests.unlink()
         identity_scenario.unlink()
+
+        # Collect the eight requested UTC hours now, then reconstruct the historical mean offline.
+        historical_end = (int(time.time()) - 5) // 60 * 60 - 3600
+        historical_archives = []
+        requested = ("--end-utc", str(historical_end))
+        for early_end in (3600, historical_end + 1, historical_end + 7200):
+            denied = run(allow, "--end-utc", str(early_end), "--save-review", "invalid-end.cmh")
+            assert denied.returncode == 3 and not denied.stdout and "completed UTC minute boundary" in denied.stderr, denied
+            assert not (operator / "invalid-end.cmh").exists()
+            assert not requests.exists() and not identity_requests.exists()
+        for index in range(8):
+            end = historical_end - 3600 * (7 - index)
+            target = operator / f"historical-{index}.cmh"
+            result = run(allow, "--end-utc", str(end), "--save-review", target.name)
+            assert result.returncode == 0 and not result.stderr, result
+            assert "Historical public candle sample" in result.stdout and f"UTC seconds [{end - 3600}, {end})" in result.stdout
+            assert "180 / 60" in result.stdout and "210 / 60" in result.stdout
+            launched(["4", "5"], end)
+            raw_history = target.read_bytes()
+            assert raw_history.startswith(b"CANARY-MARKET-HOUR-REVIEW-7\n")
+            replay = run("--open-review", target.name)
+            assert replay.returncode == 0 and replay.stdout == result.stdout and not replay.stderr, replay
+            assert not requests.exists()
+            if index == 0:
+                header, initial, _, rest = raw_history[:-65].split(b"\n", 3)
+                future = str((int(initial) // 60 + 1) * 60).encode()
+                for forged in (b"\n".join((header, initial, future, rest)),
+                               raw_history[:-65].replace(b"REVIEW-7\n", b"REVIEW-5\n", 1)):
+                    invalid = operator / "forged-window.cmh"
+                    invalid.write_bytes(signed(forged))
+                    refused = run("--open-review", invalid.name)
+                    assert refused.returncode == 3 and not refused.stdout and "archive unavailable or invalid" in refused.stderr
+                    invalid.unlink()
+            historical_archives.extend(("--archive", target.name))
+        cutoff = int(time.time())
+        combined = run("--combine-public-hours", "--end-utc", str(historical_end), "--minutes", "480",
+                       "--as-of-utc", str(cutoff), *historical_archives, "--save-review", "backfilled.cmh")
+        assert combined.returncode == 0 and not combined.stderr, combined
+        assert "1440 / 480" in combined.stdout and "1680 / 480" in combined.stdout
+        assert (operator / "backfilled.cmh").read_bytes().startswith(b"CANARY-MARKET-HOUR-REVIEW-8\n")
+        for name in historical_archives[1::2]:
+            (operator / name).unlink()
+        replay = run("--open-review", "backfilled.cmh")
+        assert replay.returncode == 0 and replay.stdout == combined.stdout and not replay.stderr
+        (operator / "backfilled.cmh").unlink()
+        print("Historical public hours: 8 captures and 480-minute offline replay passed")
+        identity_requests.unlink()
+        assert not requests.exists()
+
+        latest = run(*save)
+        assert latest.returncode == 0 and not latest.stderr
+        _, latest_end = launched(["4", "5"])
+        assert archive.read_bytes().startswith(b"CANARY-MARKET-HOUR-REVIEW-5\n")
+        older_name = "older.cmh"
+        older = run(allow, "--end-utc", str(latest_end - 3600), "--save-review", older_name)
+        assert older.returncode == 0 and not older.stderr
+        launched(["4", "5"], latest_end - 3600)
+        older_captured = int(re.search(r"Capture UTC ([0-9]+)", older.stdout)[1])
+        mixed_args = ("--combine-public-hours", "--end-utc", str(latest_end), "--minutes", "120",
+                      "--as-of-utc")
+        sources = ("--archive", archive.name, "--archive", older_name)
+        early = run(*mixed_args, str(older_captured - 1), *sources)
+        assert early.returncode == 3 and not early.stdout and "saved review cutoff is in the future" in early.stderr
+        mixed = run(*mixed_args, str(older_captured), *sources, "--save-review", "mixed.cmh")
+        assert mixed.returncode == 0 and "420 / 120" in mixed.stdout, mixed
+        mixed_archive = operator / "mixed.cmh"
+        v8 = mixed_archive.read_bytes()
+        assert v8.startswith(b"CANARY-MARKET-HOUR-REVIEW-8\n")
+        assert run("--open-review", mixed_archive.name).stdout == mixed.stdout
+        mixed_archive.write_bytes(signed(v8[:-65].replace(b"REVIEW-8\n", b"REVIEW-6\n", 1)))
+        assert run("--open-review", mixed_archive.name).returncode == 3
+        mixed_archive.unlink()
+        (operator / older_name).unlink()
+        archive.unlink()
+        identity_requests.unlink()
+        assert not requests.exists()
+
+        scenario.write_text("gap-fx", encoding="ascii")
+        incomplete = run(allow, *capture[1:], *dns, *requested)
+        assert incomplete.returncode == 3 and not incomplete.stderr and "Sample result: incomplete" in incomplete.stdout
+        assert "Historical public candle sample" in incomplete.stdout and "59/60 elapsed minute buckets" in incomplete.stdout
+        assert sample_archive.read_bytes().startswith(b"CANARY-MARKET-HOUR-REVIEW-7\n")
+        assert run("--open-review", sample_archive.name).stdout == incomplete.stdout
+        launched(["4", "5"], historical_end)
+        assert resolver_requests.read_text(encoding="ascii").splitlines() == [resolver, resolver]
+        resolver_requests.unlink()
+        identity_requests.unlink()
+        sample_archive.unlink()
+        assert not requests.exists()
+
+        fallback_hour = run(*save, fallback, *requested)
+        assert fallback_hour.returncode == 0 and not fallback_hour.stderr, fallback_hour
+        assert "Historical public candle sample" in fallback_hour.stdout and "480 / 60" in fallback_hour.stdout
+        launched(["4", "5", "3"], historical_end)
+        assert run("--open-review", archive.name).stdout == fallback_hour.stdout
+        scenario.unlink()
+        identity_requests.unlink()
+        archive.unlink()
+        assert not requests.exists()
 
         assert not resolver_requests.exists()
         for args in ((allow, *dns), (*save, *dns), (allow, *dns, *save[1:])):

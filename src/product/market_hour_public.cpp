@@ -35,8 +35,12 @@ int commandPublicMarketHour(const MarketHourOptions &options, const std::filesys
         if (helper.empty()) return hourError("installed helper path unavailable");
         const auto initial = marketSystemClock();
         const MarketPollingPolicy policy;
-        const auto end = publicHourEnd(initial.second);
-        if (!end) return hourError("local UTC clock unavailable");
+        const auto latest = publicHourEnd(initial.second);
+        if (!latest) return hourError("local UTC clock unavailable");
+        const bool requestedWindow = options.publicEndFlag != 0;
+        const auto end = requestedWindow ? options.windowEndUtc : latest;
+        if (requestedWindow && !publicHourEndSelectable(initial.second, end))
+            return hourError("requested end must be a completed UTC minute boundary with a full preceding hour");
         const auto start = end - marketHourSeconds;
         const auto fetch = marketProcessFetch(helper);
         auto limits = policy.https;
@@ -47,6 +51,7 @@ int commandPublicMarketHour(const MarketHourOptions &options, const std::filesys
         PublicHourOriginal original;
         original.initialUtc = initial.second;
         original.endUtc = end;
+        original.requestedWindow = requestedWindow;
         if (capture) original.captureFallbackAllowed = allowFallback;
         const auto sample = [&](PublicFeed source, HourFeed decoder, HourSample &result, PublicHourReceipt &receipt) {
             if (!lifetime.permitted()) return ownershipUncertain();
@@ -81,7 +86,7 @@ int commandPublicMarketHour(const MarketHourOptions &options, const std::filesys
 
         std::string report;
         const auto *fallback = kraken ? &*kraken : nullptr;
-        const bool complete = renderPublicHour(end, previous.second, pearl, coinbase, fallback, report, capture);
+        const bool complete = renderPublicHour(end, previous.second, pearl, coinbase, fallback, report, capture, requestedWindow);
         if (!lifetime.permitted()) return ownershipUncertain();
         if (marketSampleStopped(stop)) return hourError("sample cancelled", 130);
         if (saving) {

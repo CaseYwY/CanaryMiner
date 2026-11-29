@@ -38,6 +38,8 @@ constexpr std::string_view fallbackArchiveHeader = "CANARY-MARKET-HOUR-REVIEW-3\
 constexpr std::string_view sampleArchiveHeader = "CANARY-MARKET-HOUR-REVIEW-4\n";
 constexpr std::string_view evidenceArchiveHeader = "CANARY-MARKET-HOUR-REVIEW-5\n";
 constexpr std::string_view combinedArchiveHeader = "CANARY-MARKET-HOUR-REVIEW-6\n";
+constexpr std::string_view requestedArchiveHeader = "CANARY-MARKET-HOUR-REVIEW-7\n";
+constexpr std::string_view combinedRequestedArchiveHeader = "CANARY-MARKET-HOUR-REVIEW-8\n";
 constexpr char pearlSeriesId[] = "gate-pearl-mainnet-usdt-v1";
 constexpr char fxSeriesId[] = "kraken-usdt-usd-v1";
 constexpr char mexcSeriesId[] = "mexc-pearl-mainnet-usdt-v1";
@@ -368,7 +370,8 @@ bool decodePublicHourReview(const std::string &bytes, market_detail::PublicHourO
     if (!local_review_archive::readArchiveNumber(bytes, offset, marketUtcLimit, initial) ||
         !local_review_archive::readArchiveNumber(bytes, offset, marketUtcLimit, end))
         return false;
-    original.withIdentityEvidence = header == evidenceArchiveHeader;
+    original.requestedWindow = header == requestedArchiveHeader;
+    original.withIdentityEvidence = header == evidenceArchiveHeader || original.requestedWindow;
     bool sample = header == sampleArchiveHeader;
     bool fallback = header == fallbackArchiveHeader;
     if (original.withIdentityEvidence) {
@@ -402,7 +405,10 @@ bool decodePublicHourReview(const std::string &bytes, market_detail::PublicHourO
         return false;
     original.initialUtc = static_cast<uint64_t>(initial);
     original.endUtc = static_cast<uint64_t>(end);
-    return original.endUtc && original.endUtc == market_detail::publicHourEnd(original.initialUtc) &&
+    const bool validEnd = original.requestedWindow ?
+        market_detail::publicHourEndSelectable(original.initialUtc, original.endUtc) :
+        original.endUtc && original.endUtc == market_detail::publicHourEnd(original.initialUtc);
+    return validEnd &&
            original.initialUtc <= original.pearl.sentUtc && original.pearl.receivedUtc <= original.coinbase.sentUtc &&
            (!original.kraken || original.coinbase.receivedUtc <= original.kraken->sentUtc);
 }
@@ -437,7 +443,7 @@ const char *replayPublicHour(const std::string &bytes, uint64_t clock, std::stri
             return "saved Kraken fallback unavailable or invalid";
     }
     const bool complete = renderPublicHour(original.endUtc, cutoff, pearl, coinbase,
-                                           original.kraken ? &kraken : nullptr, report, captured);
+                                           original.kraken ? &kraken : nullptr, report, captured, original.requestedWindow);
     if (!complete && !captured)
         return "saved public hour requires complete aligned minute coverage and exact means";
     report += publicHourCaptureTime(cutoff);
@@ -508,7 +514,8 @@ const char *combinePublicReviews(const CombinedPublicReview &input, uint64_t clo
     uint64_t lastCapture = 0;
     for (const auto &bytes : input.originals) {
         if (stop && *stop) return "local market review stopped";
-        if (std::string_view(bytes).substr(0, evidenceArchiveHeader.size()) != evidenceArchiveHeader)
+        const auto header = std::string_view(bytes).substr(0, evidenceArchiveHeader.size());
+        if (header != evidenceArchiveHeader && header != requestedArchiveHeader)
             return "combined review requires original public hour archives with pair metadata records";
         VerifiedPublicHour hour;
         std::string originalReport;
@@ -559,8 +566,14 @@ const char *combinePublicReviews(const CombinedPublicReview &input, uint64_t clo
     return nullptr;
 }
 
+bool hasRequestedHour(const CombinedPublicReview &review) {
+    return std::any_of(review.originals.begin(), review.originals.end(), [](const auto &bytes) {
+        return std::string_view(bytes).substr(0, requestedArchiveHeader.size()) == requestedArchiveHeader;
+    });
+}
+
 std::string encodeCombinedReview(const CombinedPublicReview &review) {
-    std::string body(combinedArchiveHeader);
+    std::string body(hasRequestedHour(review) ? combinedRequestedArchiveHeader : combinedArchiveHeader);
     body += std::to_string(review.endUtc) + '\n' + std::to_string(review.minutes) + '\n' +
         std::to_string(review.cutoffUtc) + '\n' + std::to_string(review.originals.size()) + '\n';
     for (const auto &bytes : review.originals) body += std::to_string(bytes.size()) + '\n' + bytes;
@@ -571,7 +584,9 @@ std::string encodeCombinedReview(const CombinedPublicReview &review) {
 bool decodeCombinedReview(const std::string &bytes, CombinedPublicReview &review) {
     using local_review_archive::readArchiveNumber;
     using local_review_archive::readArchivePart;
-    size_t offset = combinedArchiveHeader.size();
+    const auto header = std::string_view(bytes).substr(0, combinedArchiveHeader.size());
+    if (header != combinedArchiveHeader && header != combinedRequestedArchiveHeader) return false;
+    size_t offset = header.size();
     int64_t end = 0, minutes = 0, cutoff = 0, count = 0;
     if (!readArchiveNumber(bytes, offset, marketUtcLimit, end) ||
         !readArchiveNumber(bytes, offset, 719, minutes) ||
@@ -583,7 +598,8 @@ bool decodeCombinedReview(const std::string &bytes, CombinedPublicReview &review
     review.cutoffUtc = static_cast<uint64_t>(cutoff);
     for (int64_t i = 0; i < count; ++i)
         if (!readArchivePart(bytes, offset, maxPublicArchiveBytes, review.originals.emplace_back())) return false;
-    return readArchivePart(bytes, offset, maxReportBytes, review.report) &&
+    return hasRequestedHour(review) == (header == combinedRequestedArchiveHeader) &&
+        readArchivePart(bytes, offset, maxReportBytes, review.report) &&
         bytes.size() - offset == 65 && bytes.back() == '\n' &&
         bytes.compare(offset, 64, sha256Hex(bytes.substr(0, offset))) == 0;
 }
@@ -650,11 +666,13 @@ int reviewHour(const MarketHourOptions &options, const std::filesystem::path &pa
     if (reopening) {
         if (!readLocalReviewInput(path, maxCombinedArchiveBytes, bytes))
             return refuse("review archive unavailable or invalid");
-        combinedArchive = std::string_view(bytes).substr(0, combinedArchiveHeader.size()) == combinedArchiveHeader;
+        const auto header = std::string_view(bytes).substr(0, combinedArchiveHeader.size());
+        combinedArchive = header == combinedArchiveHeader || header == combinedRequestedArchiveHeader;
         publicArchive = std::string_view(bytes).substr(0, publicArchiveHeader.size()) == publicArchiveHeader ||
                         std::string_view(bytes).substr(0, fallbackArchiveHeader.size()) == fallbackArchiveHeader ||
                         std::string_view(bytes).substr(0, sampleArchiveHeader.size()) == sampleArchiveHeader ||
-                        std::string_view(bytes).substr(0, evidenceArchiveHeader.size()) == evidenceArchiveHeader;
+                        std::string_view(bytes).substr(0, evidenceArchiveHeader.size()) == evidenceArchiveHeader ||
+                        std::string_view(bytes).substr(0, requestedArchiveHeader.size()) == requestedArchiveHeader;
         if ((publicArchive && bytes.size() > maxPublicArchiveBytes) ||
             (!publicArchive && !combinedArchive && (bytes.size() > maxArchiveBytes || !decodeHourReview(bytes, original))))
             return refuse("review archive unavailable or invalid");
@@ -747,10 +765,11 @@ std::string market_detail::publicHourCoverage(uint64_t end, uint64_t cutoff, con
 
 bool market_detail::renderPublicHour(uint64_t end, uint64_t cutoff, const HourSample &pearl,
                                     const HourSample &coinbase, const HourSample *kraken, std::string &report,
-                                    bool capture) {
+                                    bool capture, bool requestedWindow) {
     const auto &fx = kraken ? *kraken : coinbase;
     const auto window = calculateMarketHour(end-marketHourSeconds,end,pearl.minutes,fx.minutes);
-    report = "One public candle sample; candle finality is unverified.\n";
+    report = requestedWindow ? "Historical public candle sample; candle finality is unverified.\n" :
+        "One public candle sample; candle finality is unverified.\n";
     report += publicHourCoverage(end, cutoff, pearl, coinbase, kraken);
     if (kraken && window.tokenUsd)
         report += "FX source for USD mean: Kraken USDT/USD (candidate, minute starts inferred at receipt)\n";
@@ -804,7 +823,7 @@ local_review_archive::ReviewSave market_detail::savePublicHourReview(const std::
     using local_review_archive::ReviewSave;
     if (report.empty() || report.size() > maxReportBytes) return ReviewSave::Unavailable;
     const bool capture = original.captureFallbackAllowed.has_value();
-    std::string body(evidenceArchiveHeader);
+    std::string body(original.requestedWindow ? requestedArchiveHeader : evidenceArchiveHeader);
     body += std::to_string(original.initialUtc) + '\n' + std::to_string(original.endUtc) + '\n';
     body += capture ? "2\n" : "1\n";
     body += original.kraken ? "3\n" : "2\n";
@@ -838,13 +857,16 @@ bool nativePublicMarketHourInvocation(const MarketHourOptions &options, int argc
     const bool capture = options.action == MarketHourAction::PublicCapture;
     const bool saving = options.action == MarketHourAction::PublicSave || capture;
     const bool fallback = options.krakenFallbackFlag != 0;
-    const int expected = 3 + (saving ? 2 : 0) + (options.dnsFlag ? 2 : 0) + (fallback ? 1 : 0);
+    const int expected = 3 + (saving ? 2 : 0) + (options.dnsFlag ? 2 : 0) +
+        (options.publicEndFlag ? 2 : 0) + (fallback ? 1 : 0);
     return argc == expected &&
         nativeMarketArgumentPair(argc, argv, 1, "market-hour", 2, "--allow-public-candles") &&
         (!saving || nativeMarketArgumentPair(argc, argv, options.saveFlag, capture ? "--save-sample" : "--save-review",
                                               options.saveFlag + 1, options.archiveName)) &&
         (!options.dnsFlag || nativeMarketArgumentPair(argc, argv, options.dnsFlag, "--dns-server",
                                                         options.dnsFlag + 1, options.dnsServer)) &&
+        (!options.publicEndFlag || nativeMarketArgumentPair(argc, argv, options.publicEndFlag, "--end-utc",
+            options.publicEndFlag + 1, std::to_string(options.windowEndUtc))) &&
         (!fallback || nativeCliArguments(argc, argv, {{options.krakenFallbackFlag, "--kraken-fallback"}}));
 }
 
@@ -911,7 +933,8 @@ int commandMarketHour(const MarketHourOptions &options, int argc, const char *co
                         "canary-miner market-hour --combine-public-hours --end-utc END --minutes N --as-of-utc CUTOFF\n"
                         "    --archive FILE [--archive FILE ...] [--save-review NAME.cmh]\n"
                         "canary-miner market-hour --allow-public-candles [--kraken-fallback] [--dns-server IP|cloudflare-doh]\n"
-                        "    [--save-review NAME.cmh | --save-sample NAME.cmh]\n"
+                        "    [--end-utc END] [--save-review NAME.cmh | --save-sample NAME.cmh]\n"
+                        "Use --end-utc to request a historical hour ending at a completed UTC minute.\n"
                         "Request one hour from the installed HTTPS helper for MEXC Pearl/USDT and Coinbase USDT/USD.\n"
                         "With --kraken-fallback, request Kraken USDT/USD if the valid Coinbase hour has missing minutes and MEXC is complete.\n"
                         "Review an hour of user-declared UTC minute prices, offline.\n"

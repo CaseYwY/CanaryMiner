@@ -401,9 +401,31 @@ Use a new ASCII basename in a trusted private local directory. `--save-review` k
 `--save-sample` and `--save-review` are mutually exclusive. Treat the archive as local market-data
 evidence, subject to the same provider access and use terms.
 
+### Capture a historical public hour
+
+Add `--end-utc END` to the explicit public candle command to retrieve the
+60 minutes immediately before a chosen UTC minute boundary.
+
+```text
+canary-miner market-hour --allow-public-candles --end-utc END --save-review hour.cmh
+```
+
+Enter `END` as Unix seconds. The latest selectable end uses the same five-second
+guard as the ordinary public candle command. A future or unaligned end is refused
+before sending any request. Each request keeps its existing timeout, size, provider
+identity check and completeness rules. Historical availability depends on the
+provider's response. Use `--save-sample` to preserve an incomplete result and its
+original receipt times. Kraken fallback still requires explicit permission and a
+valid, incomplete Coinbase response paired with a complete MEXC hour.
+
+Version 7 archives keep the selected end and the separate command and receipt
+times. Reopening them works offline. Gather adjacent hours by choosing end times
+3,600 seconds apart. Combine eight complete hours to review 480 minutes. The
+report labels the result historical, with candle finality unverified.
+
 ### Combine saved public hours
 
-Use up to 16 original version 5 public hour archives to review 1 to 719
+Use up to 16 original version 5 or 7 public hour archives to review 1 to 719
 consecutive UTC minutes, including the planned 480-minute lookback. Pass
 each original with its own `--archive FILE`. Set `END` to the exclusive UTC
 minute boundary and `CUTOFF` to a historical Unix second at or after the
@@ -430,7 +452,9 @@ still show the complete Pearl mean.
 
 Add `--save-review NAME.cmh` to save a complete result in a trusted private
 local directory. Version 6 embeds the original archive bytes, fixed window,
-review cutoff and calculated report. Reopen it with
+review cutoff and calculated report. If any original is a version 7 historical
+hour, the combined archive uses version 8 and requires a current reader.
+Reopen it with
 `market-hour --open-review FILE` to validate all original archives and
 recalculate the result without separate copies. Existing single-hour
 archives remain readable. The command performs no network requests and
