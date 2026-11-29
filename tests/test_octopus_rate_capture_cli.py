@@ -13,7 +13,10 @@ import time
 from test_meter_tax_cli import fraction, period, tax_tariff
 from test_octopus_cycle_review_cli import LONDON, cycle
 from test_meter_bill_named_cli import SCOPE, utc
-from test_octopus_meter_rates_cli import BEGIN, BUNDLE, END, GO_PRODUCT, HOUR, PAYMENT, PRODUCT, SLOTS, inputs, pages as paginate, row
+from test_octopus_meter_rates_cli import (
+    BEGIN, BUNDLE, END, FLEX_PRODUCT, GO_PRODUCT, HOUR, PAYMENT, PRODUCT, SLOTS,
+    flexible_inputs, inputs, pages as paginate, row,
+)
 
 
 def main(cli, fixture, bundle, real_worker, clock_fixture=None):
@@ -348,13 +351,57 @@ def main(cli, fixture, bundle, real_worker, clock_fixture=None):
                     owner.kill()
                     owner.wait(timeout=5)
 
+        # Use the normal capture entry point and compare the fixed helper selectors.
+        requests.unlink()
+        rate_file.unlink()
+        flexible = copy.deepcopy(declaration)
+        flexible["plan"]["product"] = FLEX_PRODUCT
+        flexible["reset_policy"] = {"monthly_day": 1, "clock": LONDON}
+        write(tariff, flexible)
+        _, units, _ = flexible_inputs(pages)
+        write(first, paginate(units)[0])
+        fee.write_bytes(originals[fee])
+        non_debit = (*args[:4], "NON_DIRECT_DEBIT", *args[5:])
+        captured = run("meter-rates", *non_debit)
+        assert captured.returncode == 0 and not captured.stderr, captured
+        assert "Saved 1 Octopus Flexible rate intervals" in captured.stdout, captured
+        assert requests.read_text().splitlines() == [
+            f"{feed} {BEGIN // 1000} {END // 1000} {FLEX_PRODUCT} C 1 -" for feed in (10, 11)]
+        flex_capture = json.loads(rate_file.read_bytes())
+        assert flex_capture["payment_method"] == "NON_DIRECT_DEBIT", flex_capture
+        assert flex_capture["unit_rate_pages"][0]["results"] == units, flex_capture
+        saved = run("meter-bill", "--tariff", tariff.name, "--intervals", "meter.json",
+                    "--octopus-rates", rate_file.name, "--save-review", "flexible.cmr")
+        flex_total = (billed * 47 + 31 * 50) / 100
+        assert saved.returncode == 0 and f"Cycle estimate at closing {flex_total:.6f} GBP" in saved.stdout, saved
+        replay = run("meter-bill", "--open-review", "flexible.cmr")
+        assert replay.returncode == 0 and not replay.stderr and replay.stdout == saved.stdout, replay
+
+        # The next cycle inherits the payment choice and obtains its own observed prices.
+        write(install / f"{END // 1000}-10-1.json", paginate([
+            row(END - HOUR, None, 23, "NON_DIRECT_DEBIT"), row(END, None, 99, PAYMENT)])[0])
+        write(install / f"{END // 1000}-11-1.json", paginate([
+            row(END, None, 42, "NON_DIRECT_DEBIT"), row(END, None, 90, PAYMENT)])[0])
+        requests.unlink()
+        next_cycle = run("meter-bill", "--allow-public-rates", "--next-cycle-review", "flexible.cmr",
+                         "--intervals", "april-meter.json", "--save-review", "flexible-april.cmr")
+        assert next_cycle.returncode == 0 and not next_cycle.stderr, next_cycle
+        next_total = (Decimal("0.02") * ((ends - END) // (HOUR // 2)) * 23 + 30 * 42) / 100
+        assert "Octopus Flexible public rate snapshot (NON_DIRECT_DEBIT)" in next_cycle.stdout, next_cycle
+        assert f"Cycle estimate at closing {next_total:.6f} GBP" in next_cycle.stdout, next_cycle
+        assert requests.read_text().splitlines() == [
+            f"{feed} {END // 1000} {ends // 1000} {FLEX_PRODUCT} C 1 -" for feed in (10, 11)]
+        replay = run("meter-bill", "--open-review", "flexible-april.cmr", "--previous-cycle", "flexible.cmr")
+        assert replay.returncode == 0 and not replay.stderr and replay.stdout == next_cycle.stdout, replay
+
         base = ("10", str(BEGIN // 1000), str(END // 1000), "5000", "15000", "65536", "32768")
         for malformed in (("GO-VAR-22-10-14", "I", "1"), ("AGILE-23-02-29", "C", "1"),
-                          (PRODUCT, "C", "83"), (PRODUCT, "C", "01")):
+                          (PRODUCT, "C", "83"), (PRODUCT, "C", "01"),
+                          ("VAR-22-11-02", "C", "1")):
             result = subprocess.run([real_worker, *base, *malformed], capture_output=True, timeout=4)
             assert result.returncode == 2 and not result.stdout and not result.stderr, result
 
-        print("Octopus installed capture: 1,486 Agile half hours, clipped Go prices, exact billing and offline replay")
+        print("Octopus installed capture: 1,486 Agile half hours, Go and Flexible prices, exact billing and offline replay")
     return 0
 
 

@@ -30,7 +30,8 @@ bool paymentName(const JsonValue &method) {
 }
 
 bool rates(const JsonValue &pages, const std::string &payment, std::size_t maxRows, bool standing,
-           std::vector<Rate> &selected, const std::function<bool()> &stop) {
+           OctopusRateProduct product, std::vector<Rate> &selected, const std::function<bool()> &stop) {
+    const bool allowOpenEnd = standing || product == OctopusRateProduct::Flexible;
     if (!pages.isArray() || pages.items.empty() || pages.items.size() > maxPages) return false;
     uint64_t count = 0, read = 0;
     for (std::size_t index = 0; index < pages.items.size(); ++index) {
@@ -54,14 +55,14 @@ bool rates(const JsonValue &pages, const std::string &payment, std::size_t maxRo
             const bool generic = method.type == JsonValue::Type::Null;
             if (!generic && !paymentName(method)) return false;
             Rate rate;
-            // An open-ended standing charge is clipped to the price file's completely observed window.
+            // Open-ended rates are clipped to the declaration's completely observed window.
             rate.end = meterBillMaxUtcMs;
             const auto &end = *entry.find("valid_to");
             const auto &inclusive = *entry.find("value_inc_vat");
             const auto &exclusive = *entry.find("value_exc_vat");
             ExactDecimal pence, untaxed;
             if (!utcInstant(*entry.find("valid_from"), rate.begin) ||
-                (!(standing && end.type == JsonValue::Type::Null) && !utcInstant(end, rate.end)) ||
+                (!(allowOpenEnd && end.type == JsonValue::Type::Null) && !utcInstant(end, rate.end)) ||
                 rate.end <= rate.begin || !exactNumber(inclusive, pence) || !exactNumber(exclusive, untaxed) ||
                 (standing && (pence.negative() || untaxed.negative())) ||
                 !pence.divideExact(100, &rate.pounds))
@@ -93,17 +94,17 @@ bool localMidnight(const CivilClock &clock, int64_t instant) {
     return date.status == CivilStatus::Ok && date.millisecondOfDay == 0;
 }
 
-bool alignUnitRates(std::vector<Rate> &rates, bool go, int64_t begin, int64_t end) {
-    if (go) {
-        // Go rates can run from the preceding day into the review or extend past it.
+bool alignUnitRates(std::vector<Rate> &rates, bool agile, int64_t begin, int64_t end) {
+    if (!agile) {
+        // Published intervals can extend beyond either end of the review.
         rates.erase(std::remove_if(rates.begin(), rates.end(), [=](const Rate &rate) {
             return rate.end <= begin || rate.begin >= end;
         }), rates.end());
     }
     auto cursor = begin;
     for (auto &rate : rates) {
-        if (go) {
-            if (rate.begin % halfHourMs || rate.end % halfHourMs) return false;
+        if (!agile) {
+            if (rate.begin % halfHourMs || (rate.end != meterBillMaxUtcMs && rate.end % halfHourMs)) return false;
             rate.begin = (std::max)(rate.begin, begin);
             rate.end = (std::min)(rate.end, end);
         } else if (rate.end - rate.begin != halfHourMs) {
@@ -131,11 +132,14 @@ bool nativeOctopusRateInvocation(const OctopusRateOptions &options, int argc, co
 
 const char *checkOctopusRateDeclaration(const TariffDeclaration &declaration) {
     const auto &plan = declaration.plan;
-    if (!validOctopusRateProduct(plan.product)) return "tariff declaration is unsuitable for an Octopus rate import";
-    if (declaration.componentMultipliers || plan.hasDemand() || !compatiblePlan(plan))
-        return plan.product.compare(0, 7, "GO-VAR-") == 0 ?
-            "tariff declaration is unsuitable for an Octopus Go rate import" :
-            "tariff declaration is unsuitable for an Octopus Agile rate import";
+    const auto product = octopusRateProduct(plan.product);
+    if (product == OctopusRateProduct::Unsupported)
+        return "tariff declaration is unsuitable for an Octopus rate import";
+    if (declaration.componentMultipliers || plan.hasDemand() || !compatiblePlan(plan)) {
+        if (product == OctopusRateProduct::Go) return "tariff declaration is unsuitable for an Octopus Go rate import";
+        if (product == OctopusRateProduct::Agile) return "tariff declaration is unsuitable for an Octopus Agile rate import";
+        return "tariff declaration is unsuitable for an Octopus Flexible rate import";
+    }
     for (const auto &period : plan.taxPeriods)
         if (std::any_of(period.rules.begin(), period.rules.end(), [](const auto &rule) { return rule.addsCharge(); }))
             return "Octopus rate imports already include VAT and cannot be used with added tax rules";
@@ -146,13 +150,21 @@ const char *importOctopusRates(const std::string &bytes, int64_t cutoff, TariffD
                               OctopusRateImport &summary, const std::function<bool()> &stop) {
     if (const auto *problem = checkOctopusRateDeclaration(declaration)) return problem;
     auto &plan = declaration.plan;
-    const bool go = plan.product.compare(0, 7, "GO-VAR-") == 0;
-    const auto error = [go](const char *agile, const char *goProduct) { return go ? goProduct : agile; };
+    const auto kind = octopusRateProduct(plan.product);
+    const bool agile = kind == OctopusRateProduct::Agile;
+    const auto byProduct = [kind](const char *agileText, const char *goText, const char *flexibleText) {
+        if (kind == OctopusRateProduct::Agile) return agileText;
+        if (kind == OctopusRateProduct::Go) return goText;
+        return flexibleText;
+    };
+    const auto *standingError = byProduct("Octopus Agile standing charges need complete, unambiguous London days",
+                                         "Octopus Go standing charges need complete, unambiguous London days",
+                                         "Octopus Flexible standing charges need complete, unambiguous London days");
     JsonValue root;
     if (!parseJsonStrict(bytes, &root, nullptr, {maxOctopusRateFileBytes, 7}) ||
         !fields(root, {"schema_version", "product_code", "tariff_code", "payment_method", "observed_utc_ms",
                        "unit_rate_pages", "standing_charge_pages"}))
-        return error("invalid Octopus Agile rate file", "invalid Octopus Go rate file");
+        return byProduct("invalid Octopus Agile rate file", "invalid Octopus Go rate file", "invalid Octopus Flexible rate file");
     uint64_t version = 0, observed = 0;
     const auto &product = *root.find("product_code");
     const auto &tariff = *root.find("tariff_code");
@@ -162,39 +174,49 @@ const char *importOctopusRates(const std::string &bytes, int64_t cutoff, TariffD
         !product.isString() || product.text != plan.product || !tariff.isString() ||
         tariff.text != "E-1R-" + plan.product + "-" + plan.territory || !paymentName(method) ||
         !root.find("observed_utc_ms")->asUint64(&observed) || !observed || observed > meterBillMaxUtcMs)
-        return error("invalid Octopus Agile rate identity or observation", "invalid Octopus Go rate identity or observation");
+        return byProduct("invalid Octopus Agile rate identity or observation",
+                         "invalid Octopus Go rate identity or observation",
+                         "invalid Octopus Flexible rate identity or observation");
     if (cutoff <= 0 || observed > static_cast<uint64_t>(cutoff))
-        return error("Octopus Agile rates observed after the review cutoff", "Octopus Go rates observed after the review cutoff");
+        return byProduct("Octopus Agile rates observed after the review cutoff",
+                         "Octopus Go rates observed after the review cutoff",
+                         "Octopus Flexible rates observed after the review cutoff");
     if (placeholder.endUtcMs > static_cast<int64_t>(observed))
-        return error("Octopus Agile review requires a wholly observed rate window",
-                     "Octopus Go review requires a wholly observed rate window");
+        return byProduct("Octopus Agile review requires a wholly observed rate window",
+                         "Octopus Go review requires a wholly observed rate window",
+                         "Octopus Flexible review requires a wholly observed rate window");
     if (!localMidnight(plan.clock, placeholder.beginUtcMs) || !localMidnight(plan.clock, placeholder.endUtcMs))
-        return error("Octopus Agile rate window must start and end at London local midnight",
-                     "Octopus Go rate window must start and end at London local midnight");
+        return byProduct("Octopus Agile rate window must start and end at London local midnight",
+                         "Octopus Go rate window must start and end at London local midnight",
+                         "Octopus Flexible rate window must start and end at London local midnight");
 
     std::vector<Rate> unit, fees;
-    if (!rates(*root.find("unit_rate_pages"), method.text, octopusMaxUnitRows, false, unit, stop) ||
-        !rates(*root.find("standing_charge_pages"), method.text, octopusMaxStandingRows, true, fees, stop))
-        return error("invalid or incomplete Octopus Agile rate pages", "invalid or incomplete Octopus Go rate pages");
-    if (!alignUnitRates(unit, go, placeholder.beginUtcMs, placeholder.endUtcMs))
-        return error("Octopus Agile energy rates must cover every exact half hour once",
-                     "Octopus Go energy rates must align to UTC half hours without gaps or overlaps");
+    if (!rates(*root.find("unit_rate_pages"), method.text, octopusMaxUnitRows, false, kind, unit, stop) ||
+        !rates(*root.find("standing_charge_pages"), method.text, octopusMaxStandingRows, true, kind, fees, stop))
+        return byProduct("invalid or incomplete Octopus Agile rate pages", "invalid or incomplete Octopus Go rate pages",
+                         "invalid or incomplete Octopus Flexible rate pages");
+    if (!alignUnitRates(unit, agile, placeholder.beginUtcMs, placeholder.endUtcMs))
+        return byProduct("Octopus Agile energy rates must cover every exact half hour once",
+                         "Octopus Go energy rates must align to UTC half hours without gaps or overlaps",
+                         "Octopus Flexible energy rates must align to UTC half hours without gaps or overlaps");
 
     int64_t cursor = placeholder.beginUtcMs;
     std::size_t slot = 0;
     std::vector<TariffRevision> revisions;
     const auto published = (std::max)(placeholder.publishedUtcMs, static_cast<int64_t>(observed));
     for (const auto &fee : fees) {
-        if (stop && stop()) return error("Octopus Agile rate import cancelled", "Octopus Go rate import cancelled");
+        if (stop && stop())
+            return byProduct("Octopus Agile rate import cancelled", "Octopus Go rate import cancelled",
+                             "Octopus Flexible rate import cancelled");
         const auto begin = (std::max)(placeholder.beginUtcMs, fee.begin);
         const auto end = (std::min)(placeholder.endUtcMs, fee.end);
         if (begin >= end) continue;
         if (cursor != begin || !localMidnight(plan.clock, begin) || !localMidnight(plan.clock, end) ||
             revisions.size() == 128)
-            return error("Octopus Agile standing charges need complete, unambiguous London days",
-                         "Octopus Go standing charges need complete, unambiguous London days");
+            return standingError;
         TariffRevision revision;
-        revision.key = (go ? "octopus-go-" : "octopus-agile-") + std::to_string(revisions.size() + 1);
+        revision.key = byProduct("octopus-agile-", "octopus-go-", "octopus-flexible-") +
+            std::to_string(revisions.size() + 1);
         revision.beginUtcMs = begin;
         revision.endUtcMs = end;
         revision.publishedUtcMs = published;
@@ -204,7 +226,7 @@ const char *importOctopusRates(const std::string &bytes, int64_t cutoff, TariffD
             const auto &rate = unit[slot];
             const auto unitBegin = (std::max)(rate.begin, begin);
             const auto unitEnd = (std::min)(rate.end, end);
-            if (!go && unitEnd != rate.end) return "Octopus Agile standing charge changes inside a half hour";
+            if (agile && unitEnd != rate.end) return "Octopus Agile standing charge changes inside a half hour";
             revision.dynamic.push_back({unitBegin, unitEnd, published, rate.pounds});
             if (unitEnd != rate.end) break;
             ++slot;
@@ -212,10 +234,8 @@ const char *importOctopusRates(const std::string &bytes, int64_t cutoff, TariffD
         revisions.push_back(std::move(revision));
         cursor = end;
     }
-    if (cursor != placeholder.endUtcMs || slot != unit.size())
-        return error("Octopus Agile standing charges need complete, unambiguous London days",
-                     "Octopus Go standing charges need complete, unambiguous London days");
-    summary = {static_cast<int64_t>(observed), unit.size(), method.text, go};
+    if (cursor != placeholder.endUtcMs || slot != unit.size()) return standingError;
+    summary = {static_cast<int64_t>(observed), unit.size(), method.text, kind};
     plan.revisions = std::move(revisions);
     return nullptr;
 }

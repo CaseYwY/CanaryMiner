@@ -22,7 +22,13 @@ inline constexpr unsigned maxPublicRetryAfterSeconds = 3600;
 inline constexpr std::string_view octopusRateRegions = "ABCDEFGHJKLMNP";
 inline constexpr unsigned octopusRatePageSize = 100, octopusMaxUnitRows = 8192, octopusMaxStandingRows = 256;
 inline constexpr unsigned octopusMaxPages(unsigned rows) { return (rows + octopusRatePageSize - 1) / octopusRatePageSize; }
-bool validOctopusRateProduct(std::string_view product);
+enum class OctopusRateProduct { Unsupported, Agile, Go, Flexible };
+OctopusRateProduct octopusRateProduct(std::string_view code);
+const char *octopusRateProductName(OctopusRateProduct product);
+
+inline bool validOctopusRateProduct(std::string_view code) {
+    return octopusRateProduct(code) != OctopusRateProduct::Unsupported;
+}
 
 struct OctopusRatePage {
     std::string product;

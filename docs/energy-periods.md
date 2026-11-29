@@ -30,8 +30,9 @@ The report omits prices confirmed after the report cutoff. It uses previously sa
 canary-miner energy-periods --state-dir DIR --reset-policy RULE.json --cycles 2 --flat-rate prior.json --flat-rate current.json
 ```
 
-A local [Octopus Agile or Go rate capture](tariff-declaration.md#review-publicly-listed-octopus-agile-prices)
-can supply the signed, VAT-inclusive unit energy price for the board estimate. Select the same reviewed tariff
+A local Octopus rate capture for [Agile](tariff-declaration.md#review-publicly-listed-octopus-agile-prices),
+[Go](tariff-declaration.md#review-publicly-listed-octopus-go-prices) or
+[Flexible](tariff-declaration.md#review-publicly-listed-flexible-octopus-prices) can supply the signed, VAT-inclusive unit energy price for the board estimate. Select the same reviewed tariff
 file used to capture those prices. The input requires the bundled London clock data and a complete captured
 rate window, limited to 8,192 unit price rows. Set the report cutoff at or after the tariff confirmation
 and capture time. Use two or more cycles when the captured month ended before the current period.

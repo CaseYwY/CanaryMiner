@@ -1,4 +1,4 @@
-"""Capture public Octopus Agile or Go prices for a local CanaryMiner meter review."""
+"""Capture public Octopus Agile, Go or Flexible prices for a local CanaryMiner meter review."""
 import argparse
 import datetime as dt
 from http.client import HTTPException
@@ -47,6 +47,8 @@ def utc(value):
 
 
 def product_code(value):
+    if value == 'VAR-22-11-01':
+        return value
     match = re.fullmatch(r'(?:AGILE-(?:FLEX-)?|GO-VAR-)([0-9]{2}-[0-9]{2}-[0-9]{2})', value)
     if match:
         try:
@@ -54,7 +56,7 @@ def product_code(value):
             return value
         except ValueError:
             pass
-    raise argparse.ArgumentTypeError('expected a dated AGILE, AGILE-FLEX or GO-VAR import product code')
+    raise argparse.ArgumentTypeError('expected a dated AGILE, AGILE-FLEX or GO-VAR code, or Flexible Octopus VAR-22-11-01')
 
 
 def fetch_page(opener, url):

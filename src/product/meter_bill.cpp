@@ -759,11 +759,12 @@ const char *prepareMeterReview(const ReviewOriginal &original, int64_t now, bool
         auto &imported = review.supplier.emplace();
         if (const auto *problem = importOctopusRates(original.supplierRates, cutoff, declaration, imported, stopped))
             return problem;
-        report += std::string(imported.go ? "Octopus Go" : "Octopus Agile") +
+        report += std::string("Octopus ") + octopusRateProductName(imported.product) +
             " public rate snapshot (" + imported.paymentMethod + ")\n";
         report += "  Observed " + std::to_string(imported.observedUtcMs) + " UTC ms, " +
                   std::to_string(imported.intervals) +
-                  (imported.go ? " published price intervals including VAT.\n" : " half-hour prices including VAT.\n");
+                  (imported.product == OctopusRateProduct::Agile ? " half-hour prices including VAT.\n" :
+                                                                   " published price intervals including VAT.\n");
     }
 
     return nullptr;
@@ -2937,7 +2938,7 @@ int commandMeterBill(const MeterBillOptions &options, int argc, const char *cons
                   "Half-hour rounding uses complete UTC half hours. Without demand, give one reading per boundary.\n"
                   "With demand, finer readings are grouped. Add a reading wherever either grid splits nonzero import.\n"
                   "Demand requires complete aligned windows. Add a register reading wherever a demand boundary splits nonzero import.\n"
-                  "Use --octopus-rates to apply captured public Agile or Go prices to a compatible tariff declaration.\n"
+                  "Use --octopus-rates to apply captured public Octopus Agile, Go or Flexible prices to a compatible tariff declaration.\n"
                   "Use --prepare-next-cycle to write the next tariff or starting register from a verified recurring review.\n"
                   "Supports Octopus reviews and declared monthly, two-month and annual tariffs.\n"
                   "Use --next-cycle-review for a complete adjacent supply cycle. Add --declared-rates FILE to extend an expiring import or export schedule.\n"
