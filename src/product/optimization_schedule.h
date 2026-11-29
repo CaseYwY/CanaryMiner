@@ -1,6 +1,6 @@
 // Single-owner, memory-only scheduling requests. A ticket is not mining, network or measurement permission.
 #pragma once
-#include "market_window_time.h"
+#include "economic_market_timing.h"
 #include "session_intent.h"
 #include <array>
 #include <cstddef>
@@ -13,11 +13,12 @@ enum class OptimizationOutcome { Complete, Retryable, Rejected, Cancelled, Unrea
 enum class OptimizationCompletion { Accepted, Expired, WrongTicket, Stopped, Faulted };
 struct OptimizationSchedulePolicy {
     bool enabled=false;
-    uint64_t marketRefreshMs=3600000,evaluationMs=3600000,retestReviewMs=0;
+    uint64_t marketRefreshMs=defaultEconomicMarketRefreshSeconds*1000ULL,evaluationMs=3600000,retestReviewMs=0;
     uint64_t retryMs=30000,operationTimeoutMs=10000;
     unsigned maximumRetries=3;
     unsigned marketLookbackMinutes=defaultEconomicMarketMinutes;
     uint64_t marketOperationTimeoutMs=0; // zero uses the common operation budget
+    bool suppressMarket=false;
 };
 bool validOptimizationSchedulePolicy(const OptimizationSchedulePolicy &policy);
 struct OptimizationTicket {

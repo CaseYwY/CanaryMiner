@@ -17,6 +17,14 @@ The parent supervisor freezes resolved values for its entire session and passes 
 
 ## Separate atomic targets
 
+### Economic market timing
+
+Open **Market → Economic market timing**. The refresh interval accepts whole seconds from 60 to 86400. The lookback accepts whole minutes from 1 to 719. The defaults are 3600 seconds and 480 minutes, including for existing settings files. Review shows the before and after values together. Enter on the review page saves them in `runtime-preferences.json`.
+
+When economic mode has been requested and a [native economic session](economic-evaluation-owner.md#owned-historical-market-capture-p-10l) is configured, the supervisor passes a copy to its Market lane at session startup. `--no-market` disables that lane. Economic mode remains off by default. Public Dashboard intervals have their own setting.
+
+Set the interval and lookback back to 3600 and 480 before rolling back to an older build. Saving those defaults omits both optional keys.
+
 Runtime defaults use `state_dir/runtime-preferences.json`, [schema v1](../config/runtime-preferences-v1.schema.json):
 
 ```json

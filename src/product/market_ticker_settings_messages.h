@@ -9,7 +9,10 @@ enum class MarketTickerSettingsKey {
     LaunchPermission, CompactLaunchPermission, RefreshEntry, RefreshTitle, RefreshSaved, RefreshLatest, RefreshHour,
     RefreshLatestChange, RefreshHourChange, RefreshSession, RefreshPrompt, RefreshInvalid, RefreshFooter,
     RefreshCompactTitle, RefreshCompactReview, RefreshCompactLatestChange, RefreshCompactHourChange,
-    RefreshCompactSession, RefreshCompactFooter, Count
+    RefreshCompactSession, RefreshCompactFooter, EconomicTimingEntry, EconomicTimingTitle, EconomicTimingCompact,
+    EconomicTimingReview, EconomicTimingSaved, EconomicRefresh, EconomicLookback,
+    EconomicRefreshChange, EconomicLookbackChange, EconomicRefreshShortChange, EconomicLookbackShortChange,
+    EconomicRefreshRange, EconomicLookbackRange, EconomicTimingNext, EconomicTimingNextCompact, Count
 };
 
 inline LocalizedMessage marketTickerSettingsMessage(std::string_view locale, MarketTickerSettingsKey key) {
@@ -34,7 +37,13 @@ inline LocalizedMessage marketTickerSettingsMessage(std::string_view locale, Mar
         "Enter 1 to 86400 whole seconds.", "Enter 1 to 86400 s.",
         "[Arrows] Field [Enter] Edit [V/F2] Review [Esc] Back [Q] Stop",
         "Market refresh", "Review refresh", "Latest {before}>{after}s", "1h {before}>{after}s",
-        "Run {latest}/{hour}s", "Arrows Enter V Esc Q"
+        "Run {latest}/{hour}s", "Arrows Enter V Esc Q",
+        "Economic market timing [Enter]", "CanaryMiner / Economic market timing", "Economic timing",
+        "Review econ timing", "Timing saved.", "Refresh {seconds} s", "Lookback {minutes} min",
+        "Economic refresh {before} -> {after} s", "Economic lookback {before} -> {after} min",
+        "Refresh {before}>{after}s", "Lookback {before}>{after}m",
+        "Enter 60 to 86400 s.", "Enter 1 to 719 min.",
+        "Requires a configured economic session.", "Setup required"
     }};
     const auto index=static_cast<size_t>(key);
     if(index>=messages.size())return {};

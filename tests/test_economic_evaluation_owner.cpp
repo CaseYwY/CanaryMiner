@@ -3,6 +3,7 @@
 #include "product/economic_evaluation_owner.h"
 #include "product/market_hour_capture.h"
 #include "product/public_json_process.h"
+#include "product/runtime_preferences.h"
 #include "product_test_util.h"
 #include <condition_variable>
 #include <functional>
@@ -58,7 +59,9 @@ PublicJsonResponse marketReply(const PublicJsonRequest &request, uint64_t utc, b
 void scheduledMarket(){
     constexpr uint64_t utc=static_cast<uint64_t>(T)/1000+8;
     auto config=policy();
-    config.schedule.marketLookbackMinutes=61;
+    RuntimePreferences saved;
+    CHECK(parseRuntimePreferences(R"({"schema_version":1,"economic_market_refresh_seconds":75,"economic_market_lookback_minutes":61})",&saved,nullptr));
+    config.marketTiming=saved.economicMarketTiming;
     config.schedule.operationTimeoutMs=5000;
     config.market.limits.bodyBytes=32768;
     config.market.clock=[utc] {return std::make_pair(uint64_t{1000},utc);};
@@ -81,6 +84,7 @@ void scheduledMarket(){
     }
     {
         Fixture f(config);
+        config.marketTiming=EconomicMarketTiming{90,719};
         const auto first=f.poll();
         CHECK(!first.requests[0]&&first.requests[1]&&f.owner.snapshot().marketPending);
         const auto ticket=f.owner.schedule().lanes[0].pending.value();
@@ -111,9 +115,11 @@ void scheduledMarket(){
                   requests[3].fromUtc==end-3600&&requests[3].toUtc==end);
         }
         CHECK(f.owner.snapshot().study==nullptr);
+        CHECK(f.owner.schedule().lanes[0].dueMonoMs==at(75000).monotonicMs&&!f.owner.schedule().lanes[0].pending);
         f.owner.requestStop();
         CHECK(!f.owner.snapshot().marketReference&&!f.owner.snapshot().marketResultTicket);
     }
+    config.marketTiming.reset();
     config.schedule.marketLookbackMinutes=1;
     for(unsigned mode=0;mode<4;++mode){
         std::atomic<unsigned> calls{0};

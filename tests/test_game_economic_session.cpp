@@ -212,6 +212,40 @@ void admissionAndTickets(){
         CHECK(r.view().ownershipUnresolved&&r.view().exitCode==8&&!r.launch(0));
     }
 }
+void reviewedMarketTiming(){
+    const EconomicMarketTiming timing{75,61};
+    {
+        Rig r;
+        CHECK(!r.session->prepareEconomicMarket(EconomicMarketTiming{59,61},false));
+        CHECK(r.session->prepareEconomicMarket(timing,false)&&r.start());
+        CHECK(r.until([&]{return r.session->economicSchedule(0).lanes[0].pending.has_value();}));
+        CHECK(!r.session->prepareEconomicMarket(EconomicMarketTiming{},true));
+        const auto ticket=r.session->economicSchedule(0).lanes[0].pending;
+        const bool hasWindow=ticket&&ticket->marketWindow;
+        CHECK(hasWindow);
+        if(hasWindow){
+            CHECK(ticket->marketWindow->endUtc-ticket->marketWindow->startUtc==61*60);
+            CHECK(r.session->completeEconomic(0,*ticket,OptimizationOutcome::Complete,r.now())==OptimizationCompletion::Accepted);
+            CHECK(r.session->economicSchedule(0).lanes[0].dueMonoMs==ticket->issued.monotonicMs+75000);
+        }
+    }
+    {
+        Rig r;
+        auto &evaluation=r.policies[0].evaluation;
+        evaluation.schedule.marketRefreshMs=0;
+        evaluation.schedule.marketLookbackMinutes=0;
+        evaluation.schedule.marketOperationTimeoutMs=1;
+        evaluation.schedule.retestReviewMs=60000;
+        evaluation.market.fetch=[](const PublicJsonRequest &,const std::atomic<bool> &,PublicHttpsLimits){return PublicJsonResponse{};};
+        evaluation.market.clock={};
+        r.reset();
+        CHECK(r.session->prepareEconomicMarket(std::nullopt,true)&&r.start());
+        CHECK(r.until([&]{return r.session->economicSchedule(0).lanes[1].pending.has_value();}));
+        const auto schedule=r.session->economicSchedule(0);
+        CHECK(!schedule.lanes[0].enabled&&!schedule.lanes[0].pending&&!r.economy().evaluation.marketPending);
+        CHECK(schedule.lanes[2].enabled);
+    }
+}
 void measuredSession(){using A=GameWorkSampleAdmission;Rig r;r.measurements();CHECK(r.start()&&r.baselineReady());
     CHECK(!r.economy().commandStarted&&!r.experiment().started&&r.experiment().budget.attempts==0&&r.view().commandRevision==1);
     const auto t=r.now();const auto original=r.sample(t);const auto binding=r.experiment().binding;
@@ -295,7 +329,10 @@ int main(int argc,char **argv){if(argc>2&&std::string(argv[1])=="--economic-chil
     if(suite=="all"||suite=="commands")nativeCommands();
     if(suite=="all"||suite=="withdrawal")pendingWithdrawal();
     if(suite=="all"||suite=="replacement")replacement();
-    if(suite=="all"||suite=="admission")admissionAndTickets();
+    if(suite=="all"||suite=="admission"){
+        admissionAndTickets();
+        reviewedMarketTiming();
+    }
     if(suite=="all"||suite=="measurement")measuredSession();
     if(suite=="all"||suite=="measurement-replacement")measuredReplacement();
     if(suite=="all"||suite=="measurement-withdrawal")measuredWithdrawal();

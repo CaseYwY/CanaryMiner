@@ -42,7 +42,9 @@ The task shares the public candle command's hourly request, decoder and replay p
 
 Only timely settlement of the original Market ticket can publish the reference. Expiry or stop clears publication and requests atomic cancellation. Pending ownership remains visible until the task actually returns. Explicit teardown joins and settles only the exact owned tasks, including under a stale caller scope. Tickets already handed to external owners remain pending until those owners settle them. A fault during a poll discards requests prepared in that poll before handoff. An Unreaped transport result remains visible in the market status and schedule. The transport can return this status for unresolved helper cleanup or for a parent already fenced by the native process registry. When the registry revokes the parent epoch, the owner enters Stopped. Revocation detected by the capture itself records Revoked unless the transport reports Unreaped.
 
-The historical reference is separate from scoring inputs. Production source permission, provider finality, freshness admission and ordinary settings wiring remain open. Economic mode defaults off.
+The historical reference is separate from scoring inputs. Production source permission, provider finality, freshness admission and ordinary session activation remain open. Economic mode defaults off.
+
+When an economic worker fleet is configured and economic mode has been requested, the supervisor passes the saved [economic market timing](runtime-settings.md#economic-market-timing) to the fleet before startup. Direct callers can set `EconomicEvaluationPolicy::marketTiming` when constructing the owner. The Market lane freezes the interval and lookback with the source policy. `--no-market` suppresses Market scheduling without changing the evaluation or retest cadence.
 
 The controlled tests exercise timeout, cancellation, late backoff and native revocation. The HTTPS-enabled integration test runs the default 480-minute ticket through the real process client with an inert installed helper and checks its eight consecutive hour requests, pair checks and exact mean.
 

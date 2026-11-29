@@ -12,6 +12,8 @@
     "economic_mode_requested": { "type": "boolean", "default": false },
     "public_tickers_requested": { "type": "boolean", "default": false },
     "public_quote_refresh_seconds": { "type": "integer", "minimum": 1, "maximum": 86400, "default": 60 },
-    "public_hour_refresh_seconds": { "type": "integer", "minimum": 1, "maximum": 86400, "default": 60 }
+    "public_hour_refresh_seconds": { "type": "integer", "minimum": 1, "maximum": 86400, "default": 60 },
+    "economic_market_refresh_seconds": { "type": "integer", "minimum": 60, "maximum": 86400, "default": 3600 },
+    "economic_market_lookback_minutes": { "type": "integer", "minimum": 1, "maximum": 719, "default": 480 }
   }
 }
