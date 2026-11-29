@@ -63,7 +63,7 @@ Each metadata check and its data request share the original time limit, resolver
 
 The client checks that the metadata observation falls between dispatch after provider pacing and local receipt before it requests Pearl data. A price observation earlier than the verified metadata second is unusable. An invalid observation clock in the HTTPS helper also withholds the affected Pearl source. The Dashboard removes its cached values and leaves independently verified FX eligible. An incomplete capture records the reason and preserves the original price response when it arrived out of order. It includes metadata only when its receipt time was verified. Use a current build to replay captures containing these new status codes.
 
-New ticker and trade archives (version 2) and public-hour archives (version 5) keep the original Gate or MEXC metadata response when the metadata request succeeds, including when its contents cause an identity refusal. Offline replay checks the original identity rule and the recorded request and receipt times. A price observation within those bounds must follow the metadata observation or share its second. Incomplete captures preserve invalid price replies and record any metadata request failure. Older archives remain readable with their original reports. The archived response records what the helper received at capture time. It carries no provider signature or current identity claim.
+Ticker and trade archives from version 2 and public-hour archives from version 5 keep the original Gate or MEXC metadata response when the metadata request succeeds, including when its contents cause an identity refusal. Offline replay checks the original identity rule and the recorded request and receipt times. A price observation within those bounds must follow the metadata observation or share its second. Incomplete captures preserve invalid price replies and record any metadata request failure. Older archives remain readable with their original reports. The archived response records what the helper received at capture time. It carries no provider signature or current identity claim.
 
 ### Save a public ticker request
 
@@ -282,7 +282,7 @@ Use `--save-sample` to keep both source outcomes even if either quote fails, is 
 or cannot be aligned. The archive includes bounded original JSON for successful HTTP replies,
 request and receipt timestamps, and available HTTP status and retry delay. The report shows
 which prices were available at capture. The existing eligibility checks still govern the USD
-reference. The archive omits the DNS resolver setting.
+reference. The archive records the selected DNS policy category and omits the custom address.
 
 Capture returns 0 for a complete reference or 3 for an incomplete reference, including a
 successfully saved incomplete sample. A saved capture prints its report after the file is
@@ -364,7 +364,7 @@ Check the DNS response for that provider. Benchmark, private and other non-publi
 ranges remain refused. The archive holds both original response bodies byte for byte, the selected
 window, command start and per-request times, the calculated report, and a SHA-256 checksum. When the
 USD calculation uses Kraken, the archive also keeps the original Kraken body and receipt times alongside
-the MEXC and incomplete Coinbase receipts. Version 5 retains the MEXC pair metadata and observation time.
+the MEXC and incomplete Coinbase receipts. New archives also retain the MEXC pair metadata and observation time.
 The save preserves any existing archive or temporary sibling. If the command reports uncertain publication or cleanup,
 check the archive and its temporary sibling. Reopen any published archive to verify it.
 
@@ -384,7 +384,7 @@ canary-miner market-hour --allow-public-candles --kraken-fallback --save-sample 
 canary-miner market-hour --open-review sample.cmh
 ```
 
-The version 5 archive records the frozen window, request and receipt times, fallback permission,
+The archive records the frozen window, request and receipt times, fallback permission, DNS selection,
 the pair metadata when available, and the bounded response for each attempted source. It keeps
 admitted JSON bodies byte for byte.
 An HTTP request failure carries its recorded status and no body. The report shows any recorded HTTP status
@@ -418,7 +418,7 @@ provider's response. Use `--save-sample` to preserve an incomplete result and it
 original receipt times. Kraken fallback still requires explicit permission and a
 valid, incomplete Coinbase response paired with a complete MEXC hour.
 
-Version 7 archives keep the selected end and the separate command and receipt
+Historical hour archives keep the selected end and the separate command and receipt
 times. Reopening them works offline. Gather adjacent hours by choosing end times
 3,600 seconds apart. Combine eight complete hours to review 480 minutes. The
 report labels the result historical, with candle finality unverified.
@@ -449,7 +449,8 @@ the selected window. The live warning then goes to standard error and the saved
 report can be replayed unchanged. The command sends no retries.
 One complete, aligned FX series is required across the whole window for a USD mean.
 
-`--save-review` writes one version 8 archive only when both means are available.
+`--save-review` writes a version 13 batch archive only when both means are available. The
+reader verifies that every original hour used the same recorded DNS selection.
 `--save-sample` writes a version 9 archive containing the attempted hours, even
 if the batch is incomplete. With `--minutes`, the sample archive is version 10
 and retains the exact lookback. Existing version 8 and 9 archives still open.
@@ -460,7 +461,7 @@ command supplies a historical market reference. Economic mode still defaults off
 
 ### Combine saved public hours
 
-Use up to 16 original version 5 or 7 public hour archives to review 1 to 719
+Use up to 16 original public hour archives from versions 5, 7, 11 or 12 to review 1 to 719
 consecutive UTC minutes, including the planned 480-minute lookback. Pass
 each original with its own `--archive FILE`. Set `END` to the exclusive UTC
 minute boundary and `CUTOFF` to a historical Unix second at or after the
@@ -487,8 +488,9 @@ still show the complete Pearl mean.
 
 Add `--save-review NAME.cmh` to save a complete result in a trusted private
 local directory. Version 6 embeds the original archive bytes, fixed window,
-review cutoff and calculated report. If any original is a version 7 historical
-hour, the combined archive uses version 8 and requires a current reader.
+review cutoff and calculated report. If any original is a version 7 or 12 historical
+hour, the combined archive uses version 8. Independently acquired hours can have
+different recorded selections.
 Reopen it with
 `market-hour --open-review FILE` to validate all original archives and
 recalculate the result without separate copies. Existing single-hour
@@ -510,12 +512,25 @@ canary-miner market-hour --allow-public-candles --dns-server cloudflare-doh --sa
 ```
 
 The flag applies only to the one-shot public invocation and requires the public consent flag. If
-omitted, the helper uses its usual resolver configuration. The option does not enter Settings,
-saved reviews or offline replay. The Dashboard has its own [per-launch flag](#choose-a-resolver-for-one-dashboard-launch). A DNS answer must still resolve to an allowed
+omitted, the helper uses its usual resolver configuration. Settings and the Dashboard launch
+keep their own resolver policy. The Dashboard has its own [per-launch flag](#choose-a-resolver-for-one-dashboard-launch). A DNS answer must still resolve to an allowed
 public destination, and HTTPS still verifies the provider name and certificate. The selected
 resolver selector is visible to users with access to the command line. The encrypted preset
 requires a public HTTPS worker with libcurl 8.16 or later. Candidate packages use the pinned
 worker. [libcurl TLS version defaults](https://curl.se/libcurl/c/CURLOPT_SSLVERSION.html)
+
+New one-shot ticker, trade and candle archives store which DNS policy the invocation selected.
+Replay identifies the system resolver, Cloudflare DoH or a custom resolver. The configured
+custom address is omitted from the archive and the report. Combined candle reviews count the
+selection in each original hour, and show how many older originals lack a record. A batch
+sample retains one selection across all of its attempted hours. This is evidence of the
+requested policy. Provider status and response validation are still recorded separately.
+
+Ticker and trade archives with the selection use version 3. Individual candle archives use
+version 11 for the implied end and version 12 for an explicitly selected or batched end.
+Earlier archives still replay with their original output. Embedded hours with DNS selection
+require an updated reader for combined and batch reviews. Opening a local file uses the
+saved responses and sends no DNS or HTTPS requests.
 
 ### Review the next Pearl mainnet subsidy
 

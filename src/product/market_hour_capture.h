@@ -2,6 +2,7 @@
 
 #include "local_review_archive.h"
 #include "market_capture_runtime.h"
+#include "market_dns_evidence.h"
 #include "market_hour_payload.h"
 
 #include <csignal>
@@ -35,6 +36,7 @@ struct PublicHourOriginal {
     std::optional<bool> captureFallbackAllowed; // present only in a sample archive
     bool withIdentityEvidence = false;
     bool requestedWindow = false;
+    MarketDnsSelection dnsSelection = MarketDnsSelection::Unrecorded;
 };
 
 inline bool canFallbackHourFx(const HourSample &pearl, const HourSample &coinbase) {
