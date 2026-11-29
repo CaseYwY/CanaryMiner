@@ -483,8 +483,9 @@ int main() {
         CHECK(statsTotals(snap).accepted == 4 && statsTotals(snap).submitted == 5 && statsTotals(snap).rejected == 0);
         feeObs.boundary(false);
         feeObs.onPoolTransportObservation(secure());
-        CHECK(pub.snapshot().fee.transport.observation.security == PoolTransportSecurity::Unknown);
-        pub.update([](StatsSnapshot *s) { s->fee.windowActive = false; s->fee.state = "user"; });
+        const auto closed = pub.snapshot().fee;
+        CHECK(closed.transport.observation.security == PoolTransportSecurity::Unknown);
+        CHECK(!closed.windowActive && closed.state == "user");
         MinerStats u2;
         u2.submitted = 2; u2.acknowledged = 2; u2.accepted = 2; u2.uptimeSeconds = 50;
         user.onReport(u2, g);

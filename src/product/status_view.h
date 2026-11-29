@@ -70,8 +70,8 @@ inline bool renderStatusText(const JsonValue &root, std::string *text, std::stri
     t += "total shares: " + outcomes(root.find("outcomes")) + "\n";
     if (const JsonValue *fee = root.find("donation"))
         t += "donation: " + str(fee->find("state")) + " (" + str(fee->find("note")) + ")\n";
-    if (snapshot.state == "running" && donationWindowObserved(snapshot.fee)) {
-        const auto now = poolTransportNowMs();
+    const auto now = poolTransportNowMs();
+    if (snapshot.state == "running" && donationWindowObserved(snapshot.fee, now)) {
         t += donationTransportText(snapshot.fee.transport, now) + "\n";
         const auto errorText = donationTransportErrorText(snapshot.fee.transport, now);
         if (!errorText.empty()) t += errorText + "\n";

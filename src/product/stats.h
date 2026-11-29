@@ -135,10 +135,13 @@ struct StatsFee {  // the developer donation (JSON key "donation")
     std::string note = "developer donation inactive in this build";
     StatsPoolTransport transport;
     bool windowStatusKnown = true;  // local snapshots are explicit; older/incomplete wire snapshots may be unknown
+    uint64_t windowObservedMonoMs = 0;  // local scheduler owns its state; sampled active state carries a timestamp
 };
 
-inline bool donationWindowObserved(const StatsFee &fee) {
-    return fee.enabled && fee.windowStatusKnown && fee.windowActive && fee.state == "donation";
+inline bool donationWindowObserved(const StatsFee &fee, uint64_t nowMs = poolTransportNowMs()) {
+    const auto observed = fee.windowObservedMonoMs;
+    return fee.enabled && fee.windowStatusKnown && fee.windowActive && fee.state == "donation" &&
+           (!observed || (nowMs >= observed && nowMs - observed < kPoolTransportObservationMaxAgeMs));
 }
 
 struct StatsSnapshot {
@@ -206,17 +209,19 @@ inline std::string statsToJson(const StatsSnapshot &s, uint64_t nowMs = poolTran
         j += ",\"outcomes\":" + outcomesJson(d.outcomes) + "}";
     }
     j += "],\"outcomes\":" + outcomesJson(statsTotals(s));
-    j += ",\"donation\":{\"enabled\":" + std::string(s.fee.enabled ? "true" : "false") + ",\"state\":" + jsonQuote(s.fee.state) +
+    const bool windowActive = s.state == "running" && donationWindowObserved(s.fee, nowMs);
+    const std::string &feeState = s.fee.state;
+    j += ",\"donation\":{\"enabled\":" + std::string(s.fee.enabled ? "true" : "false") + ",\"state\":" +
+         jsonQuote(feeState == "donation" && !windowActive ? (s.fee.enabled ? "not_active" : "off") : feeState) +
          ",\"destination_configured\":" + (s.fee.destinationConfigured ? "true" : "false") +
          ",\"cycle_minutes\":" + std::to_string(s.fee.cycleMinutes) +
          ",\"window_minutes\":" + std::to_string(s.fee.windowMinutes) + ",\"cycle\":" + std::to_string(s.fee.cycle) +
          ",\"user_seconds\":" + std::to_string(s.fee.userSeconds) + ",\"donation_seconds\":" + std::to_string(s.fee.feeSeconds) +
-         ",\"debt_seconds\":" + std::to_string(s.fee.debtSeconds) + ",\"window_active\":" + (s.fee.windowActive ? "true" : "false") +
+         ",\"debt_seconds\":" + std::to_string(s.fee.debtSeconds) + ",\"window_active\":" + (windowActive ? "true" : "false") +
          ",\"pool_failures\":" + std::to_string(s.fee.poolFailures) + ",\"windows_completed\":" + std::to_string(s.fee.windowsCompleted) +
          ",\"pool\":" + jsonQuote(s.fee.pool) + ",\"login\":" + jsonQuote(s.fee.login) +
          ",\"outcomes\":" + outcomesJson(s.fee.outcomes) + ",\"note\":" + jsonQuote(s.fee.note) +
-         ",\"transport\":" + poolTransportJson(s.state == "running" && donationWindowObserved(s.fee) ?
-                                                 s.fee.transport : StatsPoolTransport{}, nowMs) + "}}";
+         ",\"transport\":" + poolTransportJson(windowActive ? s.fee.transport : StatsPoolTransport{}, nowMs) + "}}";
     return j;
 }
 
@@ -300,8 +305,11 @@ inline bool statsFromJson(const JsonValue &root, StatsSnapshot *out, std::string
         s.fee.windowStatusKnown = enabled && enabled->isBool() && window && window->isBool() &&
             (activeState ? s.fee.windowActive && s.fee.enabled : idleState && !s.fee.windowActive);
         const auto *transport = f->find("transport");
-        if (s.state == "running" && donationWindowObserved(s.fee) && transport && transport->members.size() == 4)
-            s.fee.transport = poolTransportFromJson(transport, observationReferenceMonoMs);
+        if (s.state == "running" && donationWindowObserved(s.fee, observationReferenceMonoMs)) {
+            s.fee.windowObservedMonoMs = observationReferenceMonoMs;
+            if (transport && transport->members.size() == 4)
+                s.fee.transport = poolTransportFromJson(transport, observationReferenceMonoMs);
+        }
         s.fee.poolFailures = u64(f->find("pool_failures"));
         s.fee.windowsCompleted = u64(f->find("windows_completed"));
         s.fee.pool = str(f->find("pool"));
@@ -330,7 +338,7 @@ class StatsPublisher {
         std::lock_guard<std::mutex> lock(mu_);
         StatsSnapshot result = snap_;
         result.poolTransport = result.state == "running" ? currentPoolTransport(result.poolTransport, nowMs) : StatsPoolTransport{};
-        result.fee.transport = result.state == "running" && donationWindowObserved(result.fee) ?
+        result.fee.transport = result.state == "running" && donationWindowObserved(result.fee, nowMs) ?
             currentPoolTransport(result.fee.transport, nowMs) : StatsPoolTransport{};
         return result;
     }

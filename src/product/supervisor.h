@@ -230,7 +230,7 @@ inline StatsPoolTransport aggregatePoolTransport(const std::vector<WorkerView> &
         if (lane == ObservedPoolLane::Donation) {
             if (!workerDonationWindowCurrent(view, nowMs)) return {};
             oldestWindow = std::min(oldestWindow, view.donationWindowObservedMs);
-            if (!donationWindowObserved(view.stats.fee)) continue;
+            if (!donationWindowObserved(view.stats.fee, nowMs)) continue;
         } else if (!workerPoolStatsCurrent(view, nowMs)) return {};
         const auto current = currentPoolTransport(lane == ObservedPoolLane::Donation ?
                                                   view.stats.fee.transport : view.stats.poolTransport, nowMs);
@@ -307,9 +307,15 @@ inline StatsSnapshot aggregateSnapshot(const SupervisorOptions &opt, const std::
         const StatsSnapshot &c = v.stats;
         if (c.poolState == "mining") anyMining = true;
         if (f.pool.empty()) f.pool = c.fee.pool;
-        if (c.fee.state == "donation") f.state = "donation";
-        else if (c.fee.state == "user" && f.state != "donation") f.state = "user";
-        f.windowActive = f.windowActive || c.fee.windowActive;
+        if (opt.donationOn && state == "running" && workerDonationWindowCurrent(v, nowMs)) {
+            if (donationWindowObserved(c.fee, nowMs)) {
+                f.state = "donation";
+                f.windowActive = true;
+                f.windowObservedMonoMs = std::max(f.windowObservedMonoMs, v.donationWindowObservedMs);
+            } else if (c.fee.state == "user" && !f.windowActive) {
+                f.state = "user";
+            }
+        }
         f.cycle = c.fee.cycle > f.cycle ? c.fee.cycle : f.cycle;
         f.userSeconds += c.fee.userSeconds;
         f.feeSeconds += c.fee.feeSeconds;
@@ -350,7 +356,7 @@ inline DashModel dashboardModel(const SupervisorOptions &opt, const std::vector<
         g.poolState = v.haveStats ? v.stats.poolState : std::string("-");
         if (agg.state == "running" && workerPoolStatsCurrent(v, nowMs)) {
             g.poolTransport = currentPoolTransport(v.stats.poolTransport, nowMs);
-            if (opt.donationOn && workerDonationWindowCurrent(v, nowMs) && donationWindowObserved(v.stats.fee)) {
+            if (opt.donationOn && workerDonationWindowCurrent(v, nowMs) && donationWindowObserved(v.stats.fee, nowMs)) {
                 g.donationWindowActive = m.donationWindowActive = true;
                 g.donationTransport = currentPoolTransport(v.stats.fee.transport, nowMs);
             }

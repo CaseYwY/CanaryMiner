@@ -15,7 +15,9 @@ Inactive workers do not contribute a connection. Different known active
 connections show Mixed. Missing worker data or an unknown active connection
 prevents an aggregate Verified TLS result.
 The age of the combined donation observation also accounts for the oldest
-worker-window evidence, measured from that worker request's start.
+worker-window evidence, measured from that worker request's start. An active
+window also needs a current sample. Incomplete or expired samples can retain
+earlier share totals without reporting an active window.
 
 The observation comes from the donation run's actual transport callbacks,
 independently of share counts. It expires after five seconds. A closed window,

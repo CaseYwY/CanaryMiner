@@ -250,6 +250,7 @@ void testAggregate() {
     views[0].seed = seed(0);
     views[0].haveStats = true;
     views[0].stats = workerSnapshot(0, 7, "user");
+    views[0].donationWindowObservedMs = views[0].lastSampleMs = poolTransportNowMs();
     views[1].seed = seed(1);  // not reporting yet: listed with zeros, power from NVML
     views[1].telValid = true;
     views[1].tel.powerMilliwatts = 300000;
@@ -268,12 +269,14 @@ void testAggregate() {
     // a second worker in a donation window: the donation block sums, and the state reads "donation"
     views[1].haveStats = true;
     views[1].stats = workerSnapshot(1, 3, "donation");
+    views[1].stats.fee.windowActive = true;
     views[1].stats.fee.outcomes.accepted = 4;
+    views[1].donationWindowObservedMs = views[1].lastSampleMs = views[0].lastSampleMs;
     agg = aggregateSnapshot(o, views, 13.0, "running");
     CHECK(agg.fee.state == "donation");
     CHECK(agg.fee.outcomes.accepted == 6);  // 2 + 4
     CHECK(agg.fee.feeSeconds == 20);
-    CHECK(agg.fee.windowActive == false);
+    CHECK(agg.fee.windowActive);
     CHECK(statsTotals(agg).accepted == 10);
     CHECK(agg.fee.login == "developer");
 
@@ -1025,6 +1028,23 @@ static void testTransportAggregation() {
     CHECK(donation("draining").observation.effectivePort == 0);
     views[1].stats.fee.windowStatusKnown = false;
     CHECK(donation().observation.effectivePort == 0);
+    const auto withCurrentActive = aggregateSnapshot(options, views, 1, "running", now);
+    auto looksActive = [&](const StatsSnapshot &snapshot, uint64_t at) {
+        JsonValue payload;
+        StatsSnapshot status;
+        CHECK(parseJsonStrict(statsToJson(snapshot, at), &payload, &error) &&
+              statsFromJson(payload, &status, &error, at));
+        return donationWindowObserved(status.fee, at);
+    };
+    CHECK(looksActive(withCurrentActive, now + 4989));
+    CHECK(!looksActive(withCurrentActive, now + 4990));  // HTTP can outlive the last supervisor tick
+    views[0].stats.fee.outcomes.accepted = 5;
+    views[0].stats.fee.windowStatusKnown = false;  // failed poll retains counters but revokes window data
+    auto revoked = aggregateSnapshot(options, views, 1, "running", now);
+    CHECK(!looksActive(revoked, now) && revoked.fee.outcomes.accepted == 5);
+    views[0].stats.fee.windowStatusKnown = true;
+    views[0].donationWindowObservedMs = now - 5000;
+    CHECK(!looksActive(aggregateSnapshot(options, views, 1, "running", now), now));
     views.pop_back();CHECK(observe().observation.security==PoolTransportSecurity::Unknown);
 }
 

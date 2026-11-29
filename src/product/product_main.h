@@ -278,6 +278,10 @@ class FeeStatsObserver final : public RunObserver {
         pub_->update([&](StatsSnapshot *snap) {
             windowOpen_ = opening;
             snap->fee.transport = {};
+            if (!opening) {
+                snap->fee.windowActive = false;
+                snap->fee.state = snap->fee.enabled ? "user" : "off";
+            }
         });
         StatsObserver::carryInto(&carry_, last_);
         carry_.pending = 0;
