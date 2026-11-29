@@ -1,14 +1,20 @@
 // Real CPU thread/scheduler/study integration; injected waits exist only in the separately compiled seam target.
 #include "economic_fixture.h"
 #include "product/economic_evaluation_owner.h"
+#include "product/market_hour_capture.h"
+#include "product/public_json_process.h"
 #include "product_test_util.h"
 #include <condition_variable>
 #include <functional>
+#include <fstream>
 #include <mutex>
 #include <thread>
 using namespace economic_fixture;
 namespace {
 using S=EconomicEvaluationState;using A=EconomicSubmission;using O=OptimizationOutcome;using C=OptimizationCompletion;using U=EconomicUseState;
+#if defined(CANARY_ECONOMIC_MARKET_TESTING)
+bool waitForMarketOnPoll=false;
+#endif
 OptimizationTime at(uint64_t ms=0){return {T+static_cast<int64_t>(ms),1000000+ms};}
 EconomicEvaluationPolicy policy(){EconomicEvaluationPolicy p;p.enabled=p.schedule.enabled=p.result.enabled=true;
     p.schedule.evaluationMs=1000;p.schedule.marketRefreshMs=p.schedule.retestReviewMs=60000;p.schedule.operationTimeoutMs=500;p.schedule.retryMs=1000;p.result.maximumResultAgeMs=5000;return p;}
@@ -28,6 +34,268 @@ struct Fixture {
     }
     bool finish(uint64_t ms=10){return wait([&]{poll(ms);return !owner.snapshot().pending;});}
 };
+
+PublicJsonResponse marketReply(const PublicJsonRequest &request, uint64_t utc, bool validIdentity=true) {
+    const bool pearl=request.feed==PublicFeed::MexcPearlHour;
+    PublicJsonResponse reply;
+    reply.status=PublicHttpsStatus::Ok;
+    reply.httpStatus=200;
+    reply.observedUtc=utc;
+    reply.body=pearl?"[":"{\"candles\":[";
+    for(auto minute=request.fromUtc;minute<request.toUtc;minute+=60){
+        if(minute!=request.fromUtc)reply.body+=',';
+        if(pearl)reply.body+='['+std::to_string(minute*1000)+",\"2\",\"2\",\"2\",\"2\",\"1\","+
+            std::to_string((minute+60)*1000)+",\"2\"]";
+        else reply.body+="{\"start\":\""+std::to_string(minute)+
+            "\",\"open\":\"1.5\",\"high\":\"1.5\",\"low\":\"1.5\",\"close\":\"1.5\",\"volume\":\"1\"}";
+    }
+    reply.body+=pearl?"]":"]}";
+    if(pearl)reply.assetEvidence=PublicAssetEvidence{utc,validIdentity?
+        R"({"symbols":[{"symbol":"PEARLUSDT","baseAsset":"PEARL","quoteAsset":"USDT","status":"1","isSpotTradingAllowed":true}]})":"{}"};
+    return reply;
+}
+
+void scheduledMarket(){
+    constexpr uint64_t utc=static_cast<uint64_t>(T)/1000+8;
+    auto config=policy();
+    config.schedule.marketLookbackMinutes=61;
+    config.schedule.operationTimeoutMs=5000;
+    config.market.limits.bodyBytes=32768;
+    config.market.clock=[utc] {return std::make_pair(uint64_t{1000},utc);};
+    std::vector<PublicJsonRequest> requests;
+    config.market.fetch=[&](const auto &request,const auto &,const auto &limits){
+        if(limits.parentDeadline==std::chrono::steady_clock::time_point::max()||limits.bodyBytes!=32768)
+            return PublicJsonResponse{};
+        requests.push_back(request);
+        return marketReply(request,utc);
+    };
+    {
+        auto disabled=config;
+        disabled.enabled=false;
+        SessionIntent intent;
+        const auto token=intent.explicitStart();
+        EconomicEvaluationOwner owner(disabled,intent,token);
+        CHECK(!owner.start(at())&&owner.snapshot().state==S::Disabled);
+        owner.poll(at(),1,{},{});owner.stop();
+        CHECK(requests.empty()&&!owner.snapshot().marketPending);
+    }
+    {
+        Fixture f(config);
+        const auto first=f.poll();
+        CHECK(!first.requests[0]&&first.requests[1]&&f.owner.snapshot().marketPending);
+        const auto ticket=f.owner.schedule().lanes[0].pending.value();
+        CHECK(ticket.deadlineMonoMs-ticket.issued.monotonicMs==120000);
+        CHECK(first.requests[1].value().deadlineMonoMs-at().monotonicMs==5000);
+        CHECK(f.owner.completeExternal(ticket,O::Complete,at())==C::WrongTicket);
+        const bool finished=wait([&]{f.poll(10);return !f.owner.snapshot().marketPending;});
+        CHECK(finished);
+        if(!finished){f.owner.stop();return;}
+        const auto &view=f.owner.snapshot();
+        CHECK(view.marketStatus==MarketCaptureStatus::Complete&&view.marketResultTicket==ticket&&view.marketReference);
+        if(view.marketReference){
+            const auto &candidate=*view.marketReference;
+            CHECK(candidate.capturedUtc==utc&&candidate.usdFx==PublicFeed::CoinbaseUsdtHour);
+            CHECK(candidate.prices.startUtc==ticket.marketWindow.value().startUtc&&
+                  candidate.prices.endUtc==ticket.marketWindow.value().endUtc);
+            CHECK(candidate.prices.tokenUsd&&candidate.prices.tokenUsd->count==61&&
+                  candidate.prices.tokenUsd->sum.compare(d("183"))==0);
+        }
+        CHECK(requests.size()==4);
+        if(requests.size()==4){
+            const auto end=static_cast<int64_t>(ticket.marketWindow.value().endUtc);
+            CHECK(requests[0].feed==PublicFeed::MexcPearlHour&&requests[1].feed==PublicFeed::CoinbaseUsdtHour&&
+                  requests[2].feed==PublicFeed::MexcPearlHour&&requests[3].feed==PublicFeed::CoinbaseUsdtHour);
+            CHECK(requests[0].fromUtc==end-7200&&requests[0].toUtc==end-3600&&
+                  requests[1].fromUtc==end-7200&&requests[1].toUtc==end-3600&&
+                  requests[2].fromUtc==end-3600&&requests[2].toUtc==end&&
+                  requests[3].fromUtc==end-3600&&requests[3].toUtc==end);
+        }
+        CHECK(f.owner.snapshot().study==nullptr);
+        f.owner.requestStop();
+        CHECK(!f.owner.snapshot().marketReference&&!f.owner.snapshot().marketResultTicket);
+    }
+    config.schedule.marketLookbackMinutes=1;
+    for(unsigned mode=0;mode<4;++mode){
+        std::atomic<unsigned> calls{0};
+        NativeProcessAdmission native;
+        config.market.fetch=[&](const auto &request,const auto &,const auto &){
+            ++calls;
+            if(mode>=2){
+                PublicJsonResponse result;
+                if(mode==3&&native.begin())native.markUnresolved();
+                result.status=PublicHttpsStatus::Unreaped;return result;
+            }
+            if(mode==0&&request.feed==PublicFeed::CoinbaseUsdtHour){
+                PublicJsonResponse result;result.status=PublicHttpsStatus::HttpStatus;result.httpStatus=429;
+                result.retryAfterSeconds=120;return result;
+            }
+            return marketReply(request,utc,mode!=1);
+        };
+        Fixture f(config);f.poll();
+        CHECK(wait([&]{f.poll(10);return !f.owner.snapshot().marketPending;}));
+        CHECK(!f.owner.snapshot().marketReference);
+        CHECK(f.owner.snapshot().marketStatus==(mode==0?MarketCaptureStatus::ProviderStopped:
+              mode==1?MarketCaptureStatus::Invalid:MarketCaptureStatus::Unreaped));
+        if(mode==0){
+            const auto next=f.poll(60000);
+            CHECK(!next.requests[0]&&calls==2&&!f.owner.schedule().lanes[0].pending);
+        }
+        if(mode==2)
+            CHECK(f.owner.snapshot().state==S::Faulted&&f.owner.schedule().unreaped&&calls==1);
+        if(mode==3){
+            CHECK(nativeProcessUnresolved()&&f.owner.snapshot().state==S::Stopped&&
+                  f.owner.schedule().unreaped&&!f.owner.schedule().lanes[0].pending&&calls==1);
+            f.owner.stop();native.settled();
+            CHECK(!nativeProcessUnresolved()&&f.owner.snapshot().marketStatus==MarketCaptureStatus::Unreaped);
+        }
+    }
+    config.schedule.marketOperationTimeoutMs=500;
+    for(unsigned mode=0;mode<3;++mode){
+        const bool stop=mode==1;
+        std::atomic<bool> entered{false},release{false},sawCancel{false};
+        std::atomic<unsigned> calls{0};
+        config.market.fetch=[&](const auto &request,const std::atomic<bool> &cancel,const auto &){
+            ++calls;entered=true;
+            wait([&]{if(cancel.load())sawCancel=true;return release.load();});
+            if(mode==2){
+                PublicJsonResponse reply;reply.status=PublicHttpsStatus::HttpStatus;reply.httpStatus=429;
+                reply.retryAfterSeconds=120;return reply;
+            }
+            return marketReply(request,utc);
+        };
+        config.schedule.operationTimeoutMs=500;
+        Fixture f(config);f.poll();CHECK(wait([&]{return entered.load();}));
+        if(stop)f.owner.requestStop();else f.poll(500);
+        CHECK(wait([&]{return sawCancel.load();}));
+        CHECK(f.owner.snapshot().marketPending&&f.owner.snapshot().marketCancellationRequested&&
+              f.owner.schedule().lanes[0].pending);
+        release=true;
+        CHECK(wait([&]{f.poll(500);return !f.owner.snapshot().marketPending;}));
+        CHECK(!f.owner.snapshot().marketReference&&!f.owner.schedule().lanes[0].pending&&calls==1);
+        CHECK(f.owner.snapshot().marketStatus==(mode==2?MarketCaptureStatus::ProviderStopped:
+              stop?MarketCaptureStatus::Cancelled:MarketCaptureStatus::Timeout));
+        if(!stop)CHECK(f.owner.schedule().lanes[0].lastExpired);
+        if(mode==2){
+            f.poll(1500);f.poll(60000);
+            CHECK(calls==1&&!f.owner.snapshot().marketPending&&!f.owner.schedule().lanes[0].pending);
+        }
+    }
+    {
+        std::atomic<unsigned> clockReads{0};
+        config.market.clock=[&]{const auto read=++clockReads;return std::make_pair(uint64_t{1000},utc-(read>=3?1:0));};
+        config.market.fetch=[utc](const auto &request,const auto &,const auto &){return marketReply(request,utc);};
+        Fixture f(config);
+        const auto initial=f.poll();
+        CHECK(f.owner.completeExternal(initial.requests[1].value(),O::Rejected,at())==C::Accepted);
+        CHECK(wait([&]{return clockReads.load()>=3;}));
+#if defined(CANARY_ECONOMIC_MARKET_TESTING)
+        waitForMarketOnPoll=true;
+#endif
+        const auto blocked=f.poll(1000);
+#if defined(CANARY_ECONOMIC_MARKET_TESTING)
+        waitForMarketOnPoll=false;
+        CHECK(!blocked.requests[1]);
+#endif
+        CHECK(wait([&]{f.poll(1000);return !f.owner.snapshot().marketPending;}));
+        CHECK(f.owner.snapshot().state==S::ClockFault&&f.owner.snapshot().marketStatus==MarketCaptureStatus::ClockFault&&
+              !f.owner.snapshot().marketReference&&!f.owner.schedule().lanes[0].pending);
+        if(blocked.requests[1]){
+            CHECK(f.owner.schedule().lanes[1].pending==blocked.requests[1]);
+            CHECK(f.owner.completeExternal(*blocked.requests[1],O::Cancelled,at(1001))==C::Stopped);
+        }else{
+            CHECK(!f.owner.schedule().lanes[1].pending&&!f.poll(1001).cancellations[1]);
+        }
+    }
+    {
+        std::atomic<unsigned> calls{0};
+        config.market.clock=[utc]{return std::make_pair(uint64_t{1000},utc);};
+        config.market.fetch=[&](const auto &request,const auto &,const auto &){++calls;return marketReply(request,utc);};
+        config.schedule.evaluationMs=120000;
+        config.schedule.retestReviewMs=0;
+        SessionIntent intent;
+        const auto token=intent.explicitStart();
+        EconomicEvaluationOwner owner(config,intent,token);
+        const OptimizationTime now{T,UINT64_MAX-100000};
+        CHECK(owner.start(now));
+        const auto in=input();
+        const auto result=owner.poll(now,1,in.currentPlan,in.conditions);
+        CHECK(result.state==OptimizationScheduleState::ClockFault&&!result.requests[0]&&!result.cancellations[0]&&
+              !owner.schedule().lanes[0].pending&&!owner.snapshot().marketPending&&calls==0);
+    }
+    {
+        std::atomic<bool> entered{false};
+        config.market.fetch=[&](const auto &,const std::atomic<bool> &cancel,const auto &){
+            entered=true;
+            wait([&]{return cancel.load();});
+            PublicJsonResponse reply;reply.status=PublicHttpsStatus::Cancelled;return reply;
+        };
+        Fixture f(config);
+        const auto initial=f.poll();
+        CHECK(wait([&]{return entered.load();}));
+        { NativeProcessScope stale(0);f.owner.stop(); }
+        CHECK(f.owner.snapshot().state==S::Stopped&&!f.owner.snapshot().marketPending&&
+              !f.owner.schedule().lanes[0].pending&&f.owner.schedule().lanes[1].pending);
+        CHECK(f.owner.completeExternal(initial.requests[1].value(),O::Cancelled,at())==C::Stopped);
+    }
+}
+
+std::atomic<bool> cancelAfterDecode{false};
+bool classifyAndCancel(PublicFeed feed, const PublicJsonResponse &reply) noexcept {
+    cancelAfterDecode=true;
+    return market_detail::isPublicHourProviderStop(feed,reply);
+}
+
+int scheduledMarketProcess(const std::filesystem::path &helper) {
+    const auto clock=[]{
+        using namespace std::chrono;
+        return OptimizationTime{duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count(),
+            static_cast<uint64_t>(duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count())};
+    };
+    auto config=policy();
+    config.schedule=OptimizationSchedulePolicy{};
+    config.schedule.enabled=true;
+    config.market.fetch=marketProcessFetch(helper);
+    SessionIntent intent;
+    const auto token=intent.explicitStart();
+    EconomicEvaluationOwner owner(config,intent,token);
+    const auto in=input();
+    CHECK(owner.start(clock()));
+    const auto first=owner.poll(clock(),1,in.currentPlan,in.conditions);
+    CHECK(!first.requests[0]&&first.requests[1]&&owner.snapshot().marketPending);
+    const auto ticket=owner.schedule().lanes[0].pending;
+    const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(40);
+    while(owner.snapshot().marketPending&&std::chrono::steady_clock::now()<until){
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        owner.poll(clock(),1,in.currentPlan,in.conditions);
+    }
+    const auto &view=owner.snapshot();
+    CHECK(!view.marketPending&&ticket&&view.marketResultTicket==ticket&&view.marketStatus==MarketCaptureStatus::Complete);
+    CHECK(view.marketReference.has_value());
+    if(view.marketReference&&ticket&&ticket->marketWindow){
+        const auto &sample=*view.marketReference;
+        CHECK(sample.prices.startUtc==ticket->marketWindow->startUtc&&sample.prices.endUtc==ticket->marketWindow->endUtc);
+        CHECK(sample.prices.tokenUsd&&sample.prices.tokenUsd->count==480&&sample.prices.tokenUsd->sum.compare(d("1680"))==0);
+    }
+    owner.stop();
+    PublicJsonProcessClient client(helper);
+    PublicHttpsLimits limits;
+    limits.bodyBytes=market_detail::marketHourBodyBytes;
+    limits.isProviderStop=classifyAndCancel;
+    const auto end=static_cast<int64_t>(market_detail::publicHourEnd(marketSystemClock().second));
+    struct ReplyCase { const char *scenario;PublicFeed feed;bool providerStop; };
+    const ReplyCase cases[]={{"limited",PublicFeed::CoinbaseUsdtHour,true},{"ok",PublicFeed::CoinbaseUsdtHour,false},
+        {"kraken-throttled",PublicFeed::KrakenUsdtCandles,true}};
+    for(const auto &test:cases){
+        std::ofstream(helper.parent_path()/"candle-scenario")<<test.scenario;
+        cancelAfterDecode=false;
+        const PublicJsonRequest request{test.feed,end-3600,end};
+        const auto reply=client.get(request,cancelAfterDecode,limits);
+        CHECK(cancelAfterDecode&&reply.status==PublicHttpsStatus::Cancelled&&reply.providerStopObserved==test.providerStop);
+        CHECK(reply.body.empty()&&!reply.httpStatus&&!reply.observedUtc);
+    }
+    return finishTests("scheduled market capture through native helper");
+}
+
 void ordinary(){
     {SessionIntent intent;auto token=intent.explicitStart();EconomicEvaluationOwner off({},intent,token);CHECK(!off.start(at())&&off.snapshot().state==S::Disabled);off.stop();CHECK(!off.start(at()));}
     for(unsigned mode=0;mode<5;++mode){SessionIntent intent;auto token=intent.explicitStart();auto p=policy();
@@ -180,6 +448,11 @@ void controlled(){
 }
 #endif
 }
+#if defined(CANARY_ECONOMIC_MARKET_TESTING)
+namespace om {
+bool economicEvaluationTestWaitForMarket(){return waitForMarketOnPoll;}
+}
+#endif
 #if defined(CANARY_ECONOMIC_EVALUATION_TESTING)
 namespace om {
 std::shared_ptr<const EconomicStudy> economicEvaluationTestBuild(const EconomicInput &in,EconomicStatus *status,const std::atomic<bool> *cancel){
@@ -192,7 +465,10 @@ std::shared_ptr<const EconomicStudy> economicEvaluationTestBuild(const EconomicI
 }
 }
 #endif
-int main(){ordinary();
+int main(int argc,char **argv){
+    if(argc==2)return scheduledMarketProcess(argv[1]);
+    if(argc!=1)return 2;
+    ordinary();scheduledMarket();
 #if defined(CANARY_ECONOMIC_EVALUATION_TESTING)
     controlled();return finishTests("economic evaluation controlled ownership");
 #else

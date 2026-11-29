@@ -14,6 +14,7 @@ The constructor freezes the policy for one instance. `start` is single-use and r
 | Retest-review reminder | Disabled (0) | Disabled or 1 minute–30 days |
 | Retry delay | 30 seconds | 1 second–1 hour |
 | One request's operation deadline | 10 seconds | 500 ms–60 seconds |
+| Separate Market deadline | Common deadline unless the owner supplies an override | 500 ms–10 minutes |
 | Additional retry attempts | 3 | 0–3 |
 
 The market request lookback is independent of the Dashboard one-hour window. The economic study still validates its own input window and freshness. Telemetry cadence, warm-up, measurement duration, repetitions and measurement budgets remain in `WorkProfilePlan`.

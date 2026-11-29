@@ -40,12 +40,15 @@ struct PublicJsonRequest {
     std::optional<uint32_t> blockHeight{};  // Pearl indexed block hash only
     std::optional<OctopusRatePage> octopus{};
 };
+struct PublicJsonResponse;
 struct PublicHttpsLimits {
     unsigned connectMs = 5000, totalMs = 15000;
     size_t bodyBytes = 1024 * 1024, headerBytes = 32 * 1024;
     std::string dnsServer{};  // optional resolver address or preset, never a payload destination
     // Parent-only deadline shared across requests. Each helper receives a bounded relative timeout.
     std::chrono::steady_clock::time_point parentDeadline = std::chrono::steady_clock::time_point::max();
+    // Parent only. Classifies a verified reply before cancellation or expiry discards its payload.
+    bool (*isProviderStop)(PublicFeed,const PublicJsonResponse &) noexcept = nullptr;
 };
 enum class PublicHttpsStatus {
     Ok, Unavailable, InvalidRequest, Busy, Cancelled, Timeout, DestinationBlocked,
@@ -67,6 +70,7 @@ struct PublicJsonResponse {
     uint64_t observedUtc = 0;
     unsigned retryAfterSeconds = 0;
     std::optional<PublicAssetEvidence> assetEvidence{};  // parent-side evidence, outside the helper wire protocol
+    bool providerStopObserved = false;  // parent-only fact retained without a canceled or expired payload
 };
 
 // No DNS, sockets or side effects. Conservative public-address and bounded JSON contracts.

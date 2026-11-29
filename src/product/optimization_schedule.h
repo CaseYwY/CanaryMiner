@@ -17,6 +17,7 @@ struct OptimizationSchedulePolicy {
     uint64_t retryMs=30000,operationTimeoutMs=10000;
     unsigned maximumRetries=3;
     unsigned marketLookbackMinutes=defaultEconomicMarketMinutes;
+    uint64_t marketOperationTimeoutMs=0; // zero uses the common operation budget
 };
 bool validOptimizationSchedulePolicy(const OptimizationSchedulePolicy &policy);
 struct OptimizationTicket {
@@ -63,6 +64,9 @@ class OptimizationSchedule {
     // Memory-only revocation; a foreign caller gets an empty denied view without settling/cancelling any ticket.
     const OptimizationScheduleSnapshot &snapshot()const;
    private:
+    friend class EconomicEvaluationOwner;
+    OptimizationCompletion settleStoppedOwner(const OptimizationTicket &,OptimizationOutcome,OptimizationTime);
+    OptimizationCompletion settle(const OptimizationTicket &,OptimizationOutcome,OptimizationTime);
     OptimizationSchedulePolicy policy_;const SessionIntent &intent_;SessionToken token_;
     mutable OptimizationScheduleSnapshot snapshot_;OptimizationScheduleSnapshot denied_;
     bool attempted_=false;

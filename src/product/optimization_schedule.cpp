@@ -9,7 +9,8 @@ bool validOptimizationSchedulePolicy(const OptimizationSchedulePolicy &p){
     return p.marketRefreshMs>=60000&&p.marketRefreshMs<=day&&p.evaluationMs>=1000&&p.evaluationMs<=day&&
         (!p.retestReviewMs||(p.retestReviewMs>=60000&&p.retestReviewMs<=30*day))&&p.retryMs>=1000&&p.retryMs<=3600000&&
         p.operationTimeoutMs>=500&&p.operationTimeoutMs<=60000&&p.maximumRetries<=3&&
-        p.marketLookbackMinutes>=1&&p.marketLookbackMinutes<=maxPublicWindowMinutes;
+        p.marketLookbackMinutes>=1&&p.marketLookbackMinutes<=maxPublicWindowMinutes&&
+        (!p.marketOperationTimeoutMs||(p.marketOperationTimeoutMs>=500&&p.marketOperationTimeoutMs<=600000));
 }
 uint64_t OptimizationSchedule::interval(size_t lane)const{return lane==0?policy_.marketRefreshMs:lane==1?policy_.evaluationMs:policy_.retestReviewMs;}
 void OptimizationSchedule::halt(State state)const{snapshot_.state=state;for(auto &lane:snapshot_.lanes)if(lane.pending)lane.cancellationRequested=true;}
@@ -57,13 +58,21 @@ OptimizationSchedulePoll OptimizationSchedule::poll(OptimizationTime now){
                 if(!marketCycleWindow_){halt(State::ClockFault);break;}
                 ticket.marketWindow=marketCycleWindow_;
             }
-            if(!later(now.monotonicMs,policy_.operationTimeoutMs,ticket.deadlineMonoMs))break;
+            const auto timeout=i==0&&policy_.marketOperationTimeoutMs?policy_.marketOperationTimeoutMs:policy_.operationTimeoutMs;
+            if(!later(now.monotonicMs,timeout,ticket.deadlineMonoMs))break;
             if(!lane.retriesUsed&&!later(now.monotonicMs,interval(i),regularDue_[i]))break;
             lane.pending=ticket;lane.cancellationRequested=false;cancellationDelivered_[i]=false;out.requests[i]=ticket;
         }
     }
-    // A terminal transition revokes even requests prepared earlier in this poll.
-    if(snapshot_.state!=State::Running)out.requests={};
+    // Prepared requests belong to this poll until it returns them.
+    if(snapshot_.state!=State::Running){
+        for(size_t i=0;i<out.requests.size();++i){
+            if(!out.requests[i])continue;
+            snapshot_.lanes[i].pending.reset();
+            snapshot_.lanes[i].cancellationRequested=false;
+        }
+        out.requests={};
+    }
     for(size_t i=0;i<3;++i){const auto &lane=snapshot_.lanes[i];if(lane.pending&&lane.cancellationRequested&&!cancellationDelivered_[i]){out.cancellations[i]=lane.pending;cancellationDelivered_[i]=true;}}
     out.state=snapshot_.state;return out;
 }
@@ -74,6 +83,14 @@ void OptimizationSchedule::reschedule(size_t i,OptimizationTime now,bool retry){
 }
 C OptimizationSchedule::complete(const OptimizationTicket &ticket,O outcome,OptimizationTime now){
     if(intent_.foreignCaller(token_))return C::WrongTicket;
+    return settle(ticket,outcome,now);
+}
+C OptimizationSchedule::settleStoppedOwner(const OptimizationTicket &ticket,O outcome,OptimizationTime now){
+    // The owner calls this only after joining its exact task. No caller-scope grant or reschedule.
+    if(snapshot_.state!=State::Stopped||(outcome!=O::Cancelled&&outcome!=O::Unreaped))return C::WrongTicket;
+    return settle(ticket,outcome,now);
+}
+C OptimizationSchedule::settle(const OptimizationTicket &ticket,O outcome,OptimizationTime now){
     const auto i=static_cast<size_t>(ticket.lane);
     if(i>=3||!snapshot_.lanes[i].pending||!(ticket==*snapshot_.lanes[i].pending))return C::WrongTicket;
     auto &lane=snapshot_.lanes[i];

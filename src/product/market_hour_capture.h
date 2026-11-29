@@ -1,6 +1,7 @@
 #pragma once
 
 #include "local_review_archive.h"
+#include "market_capture_runtime.h"
 #include "market_hour_payload.h"
 
 #include <csignal>
@@ -44,6 +45,8 @@ std::string publicHourCoverage(uint64_t end, uint64_t cutoff, const HourSample &
                                const HourSample *kraken);
 
 HourSample decodePublicHourReply(const PublicHourReceipt &receipt, HourFeed feed, uint64_t start, uint64_t end);
+BatchProviderStop publicHourTransportStop(const PublicJsonResponse &reply);
+bool isPublicHourProviderStop(PublicFeed feed,const PublicJsonResponse &reply) noexcept;
 
 bool renderPublicHour(uint64_t end, uint64_t cutoff, const HourSample &pearl, const HourSample &coinbase,
                       const HourSample *kraken, std::string &report, bool capture = false, bool requestedWindow = false);
@@ -53,6 +56,8 @@ inline std::string publicHourCaptureTime(uint64_t cutoff) {
 }
 
 std::optional<std::string> encodePublicHourReview(const PublicHourOriginal &original, const std::string &report);
+MarketCaptureResult replayCapturedMarketReference(unsigned minutes, uint64_t end, uint64_t cutoff,
+                                                  std::vector<std::string> originals);
 int finishPublicHourBatch(const MarketHourOptions &options, unsigned minutes, uint64_t end, uint64_t cutoff,
                          std::vector<std::string> originals,
                          const volatile sig_atomic_t *stop, const std::function<bool()> &permitted);
