@@ -52,12 +52,13 @@ namespace om {
 enum class Command { Run, ListDevices, Selftest, Status, Version, Settings, Diagnostics, MeterBill, MarketHour, MarketTickers, EnergyPeriods, MarketReward, PoolTlsCheck, MeterRates };
 
 inline constexpr char poolTlsCheckHelp[] =
-    "canary-miner pool-tls-check --pool stratum+ssl://HOST:PORT\n"
-    "canary-miner pool-tls-check --pool kryptex-hk-tls\n"
-    "canary-miner pool-tls-check --config FILE\n"
+    "canary-miner pool-tls-check --pool stratum+ssl://HOST:PORT [--json]\n"
+    "canary-miner pool-tls-check --pool kryptex-hk-tls [--json]\n"
+    "canary-miner pool-tls-check --config FILE [--json]\n"
     "Supply one TLS URL, strict TLS preset or config-v1 file.\n"
     "Config mode checks the first user pool using its saved TLS declaration and requires TLS without a plaintext fallback.\n"
     "Check one TLS connection with system trust. Requires a TLS-enabled build.\n"
+    "Append --json for a single result object without endpoint or config details.\n"
     "The check sends no mining login or share, and closes the connection before reporting.";
 
 /** Process exit codes of the product commands (the research option paths keep their historical 1). */
@@ -114,6 +115,7 @@ struct CliParse {
     MarketTickerOptions marketTicker;
     EnergyPeriodsOptions energyPeriods;
     std::string poolTlsCheckSpec;
+    bool poolTlsCheckJson = false;
     int configArg = 0; // original argv index of the explicit config path
     std::vector<std::string> rest;  // untouched legacy arguments (argv[0] excluded)
     std::vector<int> restArgIndices; // corresponding original argv slots, including translated aliases
@@ -178,7 +180,8 @@ inline bool parseProductCli(int argc, const char *const *argv, CliParse *out, st
         const auto option = i < argc ? std::string_view(argv[i]) : std::string_view();
         r.help = argc == i + 1 && (option == "-h" || option == "--help");
         if (!r.help) {
-            if (argc != i + 2 || (option != "--pool" && option != "--config") || !argv[i + 1][0]) {
+            r.poolTlsCheckJson = argc == i + 3 && std::string_view(argv[i + 2]) == "--json";
+            if (argc != i + 2 + r.poolTlsCheckJson || (option != "--pool" && option != "--config") || !argv[i + 1][0]) {
                 if (error) *error = "pool-tls-check: supply one --pool or --config argument. See pool-tls-check --help";
                 return false;
             }

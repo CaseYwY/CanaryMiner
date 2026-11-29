@@ -135,6 +135,10 @@ The [OpenSSL pool worker](../pool-native-tls.md#linux-certificate-status-in-the-
 
 The [TLS candidate packer](../pool-tls-candidate.md#build-inputs-and-archive-creation) accepts an inventoried Linux OpenSSL 4.1.0 build. The pool and optional public HTTPS workers must link the same version recorded in the manifest, with its pinned licence. The installer also verifies existing 3.5.9 archives. OpenSSL 4.1 delivers supplied intermediate status checking in the Linux candidate. The release still requires real GPU, pool share and donation acceptance.
 
+## P-12ac Record candidate preflight results
+
+The [installed preflight command](../pool-tls-runtime.md#read-a-preflight-result-in-release-checks) reports a machine-readable TLS outcome and reason with `--json`. The strict alias and saved-configuration paths share the existing trust and cleanup rules. The receipt describes a single verified handshake. Pool authentication, accepted shares, GPU and donation TLS qualification remain open.
+
 ## Current handoff
 
 - The fork contains P-01 at `ab208e8`; its source/tests and honest limitations are in `docs/settings-validation.md`.

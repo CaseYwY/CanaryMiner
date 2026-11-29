@@ -33,6 +33,15 @@ Linux passed 11 focused groups, including 30 PTY checks each for Hong Kong and U
 
 The unchanged `tools/test_all.sh` passed at `55eaf0529d900e84a2f9f068fd9a6073923f4e43`. CTest recorded 627 passes, zero failures and one namespace-related skip. The skipped game lifecycle script passed 35 checks separately with the same artifacts. Python discovery recorded 176 passes and 19 skips. The pinned proof verifier, protocol comparisons, secret scan and 67 Linux SASS comparisons passed. The local receipt is at `build/p12n-gate-evidence/receipt.json`.
 
+On 2026-11-29, the Windows and Linux v6 candidates built from
+`7250e59ac17cf94d40a4e4d13055de89c9686dce` verified the live Kryptex Hong Kong
+TLS certificate and DNS name on port 8048 through their installed native workers.
+Both the strict alias and an isolated legacy TCP 7048 configuration with the
+saved same-host declaration passed. Each build refused the unmigrated TCP
+configuration and a declaration for a different region. The config and
+preferences files retained their original bytes. No wallet, login, share or
+GPU was involved. [Kryptex Pearl connection guide](https://pool.kryptex.com/zh-cn/articles/how-to-mine-pearl-zh-cn)
+
 ## US migration verification
 
 The Linux TLS-enabled host build passed seven focused groups after rerunning the affected message tests. The initial message test incorrectly expected a 41-cell atomic URL to wrap at 19 cells. The corrected test verifies refusal at 19 and 40 cells and full display at 41. Independent review also found that the PTY test could accept a buffered wide frame. The 30-check rerun verifies the bounds of each accepted 20×12 review frame, both complete endpoints, the review end marker and explicit Save. The previous nine-check pool-security PTY regression also passed.
