@@ -47,7 +47,7 @@ std::string choice(const JsonValue &v,const std::string &path,std::initializer_l
     std::string message="Choose ";std::vector<std::string> choices;for(const auto *s:allowed){if(message!="Choose ")message+=" / ";message+=s;choices.emplace_back(s);}bad(path,message+".",TariffProblemKind::Choice,std::move(choices));
 }
 void boundedArray(const JsonValue &v,const std::string &path,size_t max,size_t &total){
-    if(!v.isArray()||v.items.size()>max||(total+=v.items.size())>tariffDeclarationMaxCollectionRows)bad(path,"Collection bound exceeded (16 revisions, 32 calendar/bands, 256 dynamic, 512 total rows).",TariffProblemKind::Collection);
+    if(!v.isArray()||v.items.size()>max||(total+=v.items.size())>512)bad(path,"Collection bound exceeded (16 revisions, 32 calendar/bands, 256 dynamic, 512 total rows).",TariffProblemKind::Collection);
 }
 bool null(const JsonValue &v){return v.type==JsonValue::Type::Null;}
 JsonValue literal(const std::string &s){JsonValue v;parseJsonStrict(s,&v,nullptr);return v;}
@@ -1155,7 +1155,6 @@ bool decodeTariffDeclaration(const JsonValue &root,TariffDeclaration *out,Tariff
             for(const auto &c:r.calendar)if(c.publishedUtcMs>static_cast<int64_t>(d.confirmedUtc*1000))bad("plan.revisions.calendar","Publication cannot be after local confirmation.",TariffProblemKind::FuturePublication);
             for(const auto &v:r.dynamic)if(v.publishedUtcMs>static_cast<int64_t>(d.confirmedUtc*1000))bad("plan.revisions.dynamic","Publication cannot be after local confirmation.",TariffProblemKind::FuturePublication);
         }
-        d.collectionRows=total;
         *out=std::move(d);if(problem)*problem={};return true;
     }catch(const Invalid &e){if(problem)*problem=e.problem;return false;}
 }

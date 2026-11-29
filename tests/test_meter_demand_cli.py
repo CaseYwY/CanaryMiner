@@ -1326,25 +1326,52 @@ def main(cli, bundle=None, clock_fixture=None):
                     error="saved scheduled export rates do not cover the next supply cycle")
 
             # A crossing export row cannot be retired to fit an update at the total tariff row limit.
-            full_policy = copy.deepcopy(exporting)
-            import_cuts = [jan15] + [feb_close + i * 1000 for i in range(255)] + [mar15]
-            export_cuts = [jan15] + [feb_close + i * 1000 for i in range(255)]
+            def refuse_watcher_renewal(policy, area, problem):
+                tariff.write_text(json.dumps(policy, separators=(",", ":")), encoding="ascii")
+                write(meter, export_register)
+                workspace = root / area
+                workspace.mkdir()
+                run("--tariff", tariff, "--intervals", meter, "--as-of-utc-ms", feb15, "--save-review", "full-prior.cmr")
+                (root / "full-prior.cmr").rename(workspace / "full-prior.cmr")
+                write(workspace / (second_stem + ".readings.json"), following)
+                run("--roll-forward", "full-prior.cmr", "--watch-every-seconds", "1", cwd=workspace,
+                    error=problem)
+                assert not (workspace / (second_stem + ".cmr")).exists()
+
             def compact_rate_rows(cuts):
                 return [dict(begin_utc_ms=a, end_utc_ms=b, published_utc_ms=jan15, rate_per_kwh="1")
                         for a, b in zip(cuts, cuts[1:])]
-            full_policy["plan"]["revisions"][0].update(
-                time_mode="dynamic", base_rate_per_kwh="0", end_utc_ms=mar15, dynamic=compact_rate_rows(import_cuts),
+
+            for import_end in (feb_close + 255 * 1000, mar15):
+                full_policy = copy.deepcopy(exporting)
+                import_cuts = [jan15] + [feb_close + i * 1000 for i in range(255)] + [import_end]
+                export_cuts = import_cuts[:-1]
+                full_policy["plan"]["revisions"][0].update(
+                    time_mode="dynamic", base_rate_per_kwh="0", end_utc_ms=import_end,
+                    dynamic=compact_rate_rows(import_cuts),
+                )
+                full_policy["plan"]["export_payment"]["dynamic"] = compact_rate_rows(export_cuts)
+                refuse_watcher_renewal(full_policy, f"full row tariff {import_end}", "tariff collection limit")
+
+            full_bytes = copy.deepcopy(bounded)
+            full_bytes["opening"].update(exported_kwh="0", accrued_export_payment="0")
+            full_bytes["plan"]["export_payment"] = dict(dynamic=compact_rate_rows([jan15, feb15 + HOUR]))
+            long_rates = full_bytes["plan"]["revisions"][-1]["dynamic"]
+            for row in long_rates[:10]:
+                row["rate_per_kwh"] = "1"
+            full_bytes["source_reference"] = "A"
+            byte_padding = 65536 - growth - len(json.dumps(full_bytes, separators=(",", ":")))
+            assert 0 <= byte_padding < 127
+            full_bytes["source_reference"] += "X" * byte_padding
+            refuse_watcher_renewal(full_bytes, "full byte tariff", "exceed the tariff declaration file size limit")
+
+            import_gap = copy.deepcopy(exporting)
+            priced = compact_rate_rows([jan15, feb15, feb_close])
+            priced[-1]["begin_utc_ms"] += 1
+            import_gap["plan"]["revisions"][0].update(
+                time_mode="dynamic", base_rate_per_kwh="0", end_utc_ms=feb_close, dynamic=priced,
             )
-            full_policy["plan"]["export_payment"]["dynamic"] = compact_rate_rows(export_cuts)
-            tariff.write_text(json.dumps(full_policy, separators=(",", ":")), encoding="ascii")
-            write(meter, export_register)
-            full_workspace = root / "full export tariff"
-            full_workspace.mkdir()
-            run("--tariff", tariff, "--intervals", meter, "--as-of-utc-ms", feb15, "--save-review", "full-prior.cmr")
-            (root / "full-prior.cmr").rename(full_workspace / "full-prior.cmr")
-            write(full_workspace / (second_stem + ".readings.json"), following)
-            run("--roll-forward", "full-prior.cmr", "--watch-every-seconds", "1", cwd=full_workspace,
-                error="saved scheduled export rates do not cover the next supply cycle")
+            refuse_watcher_renewal(import_gap, "expired import with existing gap", "dynamic price gap")
 
             review(independent, register([(jan15, "0"), (feb15, "8")]), feb15, error=boundary)
             invalid = copy.deepcopy(independent)

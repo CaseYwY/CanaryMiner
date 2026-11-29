@@ -1233,6 +1233,48 @@ const char *appendDeclaredExportRates(JsonValue &root, const DeclaredRateUpdate 
     return nullptr;
 }
 
+const char *checkDeclaredRenewalRoom(JsonValue root, const TariffPlan &prior, const TariffCycleBounds &bounds,
+                                     bool renewImport, bool renewExport) {
+    // The shortest possible rows give a lower bound on the size of a repair. These rows are never saved.
+    const auto minimumRow = [&](const char *name, int64_t tail) {
+        auto row = tariffRowTemplate(name);
+        nextTariffField(row, "begin_utc_ms").text = std::to_string(tail);
+        nextTariffField(row, "end_utc_ms").text = std::to_string(bounds.endUtcMs);
+        nextTariffField(row, "published_utc_ms").text = "1";
+        return row;
+    };
+    DeclaredRateUpdate minimum;
+    minimum.confirmedUtc = 1;
+    if (renewImport) {
+        auto row = minimumRow("revisions", prior.revisions.back().endUtcMs);
+        nextTariffField(row, "key").text = "x";
+        nextTariffField(row, "base_rate_per_kwh").text = "0";
+        nextTariffField(row, "charge_per_civil_day").text = "0";
+        auto &plan = nextTariffField(root, "plan");
+        auto &bands = nextTariffField(row, "bands");
+        bands = nextTariffField(nextTariffField(plan, "revisions").items.front(), "bands");
+        for (auto &band : bands.items) nextTariffField(band, "rate_per_kwh").text = "0";
+        minimum.revisions.push_back(std::move(row));
+        if (const auto *problem = appendDeclaredImportRates(root, minimum, bounds,
+                                                          retirableImportRevisions(prior, bounds.beginUtcMs)))
+            return problem;
+    }
+    if (renewExport) {
+        auto row = minimumRow("dynamic", prior.exportPayment->dynamic.back().endUtcMs);
+        nextTariffField(row, "rate_per_kwh").text = "0";
+        minimum.exportRates.push_back(std::move(row));
+        if (const auto *problem = appendDeclaredExportRates(root, minimum, bounds, prior.exportPayment))
+            return problem;
+    }
+    if (tariffJson(root).size() >= tariffDeclarationMaxBytes)
+        return "new declared rate updates exceed the tariff declaration file size limit";
+    TariffDeclaration ignored;
+    TariffProblem problem;
+    if (!decodeTariffDeclaration(root, &ignored, &problem) && problem.kind == TariffProblemKind::Collection)
+        return "new declared rate updates exceed the tariff collection limit";
+    return nullptr;
+}
+
 const char *prepareNextDemandCycle(const ReviewOriginal &original, const MeterReview &earlier,
                                  const std::string &archiveSha256, bool registerOnly,
                                  const std::function<bool()> &stopped, PreparedMeterCycle &draft,
@@ -1367,7 +1409,18 @@ const char *prepareNextDemandCycle(const ReviewOriginal &original, const MeterRe
         const bool expired = revisions.back().endUtcMs < next.cycleEndUtcMs;
         if (expired && revisions.size() == tariffDeclarationMaxRevisions &&
             !retirableImportRevisions(declaration.plan, next.cycleBeginUtcMs)) return declaredRateCapacityError;
-        draft.missingImportRates = declaration.plan.tiers != TierMode::AllUnits && expired;
+        if (declaration.plan.tiers != TierMode::AllUnits && expired) {
+            const auto tail = revisions.back().endUtcMs;
+            if (tail > next.cycleBeginUtcMs) {
+                const auto prefix = validateTariffImportWindow(declaration.plan, next.cycleBeginUtcMs, tail,
+                                                              knownThrough, stopped);
+                if (prefix != ElectricityStatus::Ok) return electricityStatusName(prefix);
+            }
+            if (const auto *problem = checkDeclaredRenewalRoom(root, declaration.plan, draft.bounds,
+                                                              true, exportScheduleExpires))
+                return problem;
+            draft.missingImportRates = true;
+        }
     }
     TariffDeclaration validated;
     TariffProblem problem;
@@ -1399,9 +1452,11 @@ const char *prepareNextDemandCycle(const ReviewOriginal &original, const MeterRe
     if (prices != ElectricityStatus::Ok) return electricityStatusName(prices);
     if (const auto &rule = validated.plan.exportPayment) {
         if (!rule->dynamic.empty() && !coversRateWindow(rule->dynamic, next.cycleBeginUtcMs, next.cycleEndUtcMs)) {
-            const bool room = validated.collectionRows < tariffDeclarationMaxCollectionRows ||
-                rule->dynamic.front().endUtcMs <= next.cycleBeginUtcMs;
-            draft.missingExportRates = exportScheduleExpires && room;
+            if (exportScheduleExpires) {
+                if (const auto *problem = checkDeclaredRenewalRoom(root, previous.plan, draft.bounds, false, true))
+                    return problem;
+                draft.missingExportRates = true;
+            }
             return exportCoverageError;
         }
     }
