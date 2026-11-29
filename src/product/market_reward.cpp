@@ -7,6 +7,7 @@
 #include "local_review_archive.h"
 #include "market_public_sample.h"
 #include "native_process_admission.h"
+#include "public_json_process.h"
 
 #include <chrono>
 #include <cstdio>
@@ -22,8 +23,11 @@ constexpr uint64_t maxIndexAgeSeconds = 30 * 60;
 constexpr uint64_t emissionBlocks = (4 * 365 * 24 * 60 * 60) / 194;
 constexpr std::string_view legacyRewardArchiveHeader = "CMR1 PearlMainnetTip\n";
 constexpr std::string_view rewardArchiveHeader = "CMR2 PearlMainnetTip\n";
+constexpr std::string_view rewardSampleHeader = "CMR3 PearlMainnetTip\n";
 constexpr size_t rewardReportBytes = 1024;
-constexpr size_t maxRewardArchiveBytes = 3 * marketRewardBodyBytes + rewardReportBytes + 512;
+constexpr size_t rewardWireBytes = marketRewardBodyBytes + 128;
+constexpr size_t maxRewardArchiveBytes = 3 * rewardWireBytes + rewardReportBytes + 512;
+constexpr uint64_t maxRewardSampleElapsedMs = marketRewardSampleMs + 1000;
 // The live sample checks elapsed monotonic time, and permits up to five seconds of UTC drift.
 constexpr uint64_t maxRewardCaptureUtcSeconds = marketRewardSampleMs / 1000 + 5;
 
@@ -127,6 +131,12 @@ const char *rewardStatusProblem(PearlRewardStatus status) {
     return "invalid Pearl mainnet indexer response";
 }
 
+struct MarketRewardReply {
+    uint64_t sentUtc = 0, observedUtc = 0, receivedUtc = 0;
+    std::string body;
+};
+using MarketRewardReplies = std::array<MarketRewardReply, 3>;
+
 const char *reconcileRewardReplies(const MarketRewardReplies &replies, uint64_t now, PearlSubsidyObservation &sample) {
     const auto &[opening, indexed, closing] = replies;
     auto previous = opening.sentUtc;
@@ -169,6 +179,68 @@ std::string renderReconciledSubsidy(const PearlSubsidyObservation &sample, const
         "\nCapture completed UTC: " + std::to_string(closing.receivedUtc) + "\n";
 }
 
+// Replay follows the actual request sequence: only an admitted opening tip can
+// select an indexed-height request, and only a successful index reply permits closing.
+bool renderRewardSample(const MarketRewardCapture &capture, uint64_t now, bool saved,
+                        std::string &report, const char *&problem) {
+    using namespace market_detail;
+    if (!capture.count || capture.count > capture.receipts.size() || !capture.startedUtc ||
+        capture.dnsSelection == MarketDnsSelection::Unrecorded) return false;
+    const MarketSampleClock initial{0, capture.startedUtc};
+    auto previous = initial;
+    MarketRewardReplies replies;
+    for (size_t i = 0; i < capture.count; ++i) {
+        const auto &receipt = capture.receipts[i];
+        const auto &response = receipt.response;
+        const MarketSampleClock current{receipt.elapsedMs, receipt.receivedUtc};
+        const bool expired = response.status == PublicHttpsStatus::Timeout && !response.httpStatus &&
+            !response.retryAfterSeconds;
+        if (receipt.sentUtc < previous.second || receipt.sentUtc > receipt.receivedUtc ||
+            receipt.receivedUtc > now || receipt.elapsedMs > maxRewardSampleElapsedMs ||
+            !marketSampleClockContinuous(initial, previous, current) ||
+            (receipt.elapsedMs >= marketRewardSampleMs && !expired) ||
+            (response.status == PublicHttpsStatus::HttpStatus && response.httpStatus == 200) ||
+            response.status == PublicHttpsStatus::Cancelled || response.status > PublicHttpsStatus::InvalidJson)
+            return false;
+        previous = current;
+        if (response.status != PublicHttpsStatus::Ok) {
+            problem = publicHttpsStatusName(response.status);
+        } else {
+            if (response.httpStatus != 200 || response.observedUtc < receipt.sentUtc ||
+                response.observedUtc > receipt.receivedUtc)
+                return false;
+            replies[i] = {receipt.sentUtc, response.observedUtc, receipt.receivedUtc, response.body};
+            if (i == 0) {
+                const auto tip = parsePearlBlockbookTip(response.body, response.observedUtc, PearlRewardCutoff::WholeObservationSecond);
+                if (!tip.value) problem = rewardStatusProblem(tip.status);
+            }
+        }
+        if (problem && i + 1 != capture.count) return false;
+    }
+    if (!problem) {
+        if (capture.count != capture.receipts.size()) return false;
+        PearlSubsidyObservation sample;
+        problem = reconcileRewardReplies(replies, now, sample);
+        if (!problem) report = renderReconciledSubsidy(sample, replies, saved);
+    }
+    if (problem) {
+        constexpr const char *labels[] = {"Opening status", "Indexed hash", "Closing status"};
+        report = std::string("Historical Pearl mainnet sample [subsidy unavailable]\nReason: ") + problem + '\n';
+        for (size_t i = 0; i < capture.count; ++i) {
+            const auto &receipt = capture.receipts[i];
+            const auto &response = receipt.response;
+            report += std::string(labels[i]) + " request UTC " + std::to_string(receipt.sentUtc) +
+                " | receipt UTC " + std::to_string(receipt.receivedUtc);
+            if (response.observedUtc) report += " | observation UTC " + std::to_string(response.observedUtc);
+            if (response.httpStatus) report += " | HTTP " + std::to_string(response.httpStatus);
+            if (response.retryAfterSeconds) report += " | Retry-After " + std::to_string(response.retryAfterSeconds) + " s";
+            report += '\n';
+        }
+    }
+    if (saved) appendMarketDnsEvidence(report, capture.dnsSelection);
+    return true;
+}
+
 int writeRewardReport(const std::string &text) {
     return std::fwrite(text.data(), 1, text.size(), stdout) == text.size() && std::fflush(stdout) == 0 ? 0 : 1;
 }
@@ -176,6 +248,39 @@ int writeRewardReport(const std::string &text) {
 bool rewardArchiveChecksum(const std::string &bytes, size_t offset) {
     return bytes.size() - offset == 65 && bytes.back() == '\n' &&
         bytes.compare(offset, 64, sha256Hex(bytes.substr(0, offset))) == 0;
+}
+
+const char *replayRewardSample(const std::string &bytes, uint64_t now, std::string &report) {
+    using local_review_archive::readArchiveNumber;
+    using local_review_archive::readArchivePart;
+    size_t offset = rewardSampleHeader.size();
+    constexpr auto invalid = "reward sample archive unavailable or invalid";
+    MarketRewardCapture capture;
+    int64_t started = 0, count = 0;
+    if (!market_detail::readMarketDnsEvidence(bytes, offset, capture.dnsSelection) ||
+        !readArchiveNumber(bytes, offset, rewardUtcLimit, started) ||
+        !readArchiveNumber(bytes, offset, capture.receipts.size(), count)) return invalid;
+    capture.startedUtc = static_cast<uint64_t>(started);
+    capture.count = static_cast<size_t>(count);
+    for (size_t i = 0; i < capture.count; ++i) {
+        int64_t sent = 0, received = 0, elapsed = 0;
+        std::string wire, canonical;
+        auto &receipt = capture.receipts[i];
+        if (!readArchiveNumber(bytes, offset, rewardUtcLimit, sent) ||
+            !readArchiveNumber(bytes, offset, rewardUtcLimit, received) ||
+            !readArchiveNumber(bytes, offset, maxRewardSampleElapsedMs + 1, elapsed) ||
+            !readArchivePart(bytes, offset, rewardWireBytes, wire) ||
+            !decodePublicJsonResponse(wire, marketRewardBodyBytes, &receipt.response) ||
+            !encodePublicJsonResponse(receipt.response, &canonical) || canonical != wire) return invalid;
+        receipt.sentUtc = static_cast<uint64_t>(sent);
+        receipt.receivedUtc = static_cast<uint64_t>(received);
+        receipt.elapsedMs = static_cast<uint64_t>(elapsed - 1);
+    }
+    std::string savedReport;
+    const char *problem = nullptr;
+    if (!readArchivePart(bytes, offset, rewardReportBytes, savedReport) || !rewardArchiveChecksum(bytes, offset) ||
+        !renderRewardSample(capture, now, true, report, problem)) return invalid;
+    return report == savedReport ? nullptr : "saved reward report differs from the recalculated report";
 }
 
 const char *replayLegacySubsidy(const std::string &bytes, uint64_t now, std::string &report) {
@@ -203,6 +308,8 @@ const char *replayLegacySubsidy(const std::string &bytes, uint64_t now, std::str
 const char *replayCapturedSubsidy(const std::string &bytes, uint64_t now, std::string &report) {
     using local_review_archive::readArchiveNumber;
     using local_review_archive::readArchivePart;
+    if (std::string_view(bytes).substr(0, rewardSampleHeader.size()) == rewardSampleHeader)
+        return replayRewardSample(bytes, now, report);
     if (std::string_view(bytes).substr(0, legacyRewardArchiveHeader.size()) == legacyRewardArchiveHeader)
         return replayLegacySubsidy(bytes, now, report);
 
@@ -240,7 +347,8 @@ bool nativeMarketRewardInvocation(const MarketRewardOptions &options, int argc, 
         nativeMarketArgumentPair(argc, argv, 1, "market-reward", 2, "--allow-public-reward") &&
         (!options.dnsFlag || nativeMarketArgumentPair(argc, argv, options.dnsFlag, "--dns-server",
                                                       options.dnsFlag + 1, options.dnsServer)) &&
-        (!options.saveFlag || nativeMarketArgumentPair(argc, argv, options.saveFlag, "--save-review",
+        (!options.saveFlag || nativeMarketArgumentPair(argc, argv, options.saveFlag,
+                                                       options.saveIncomplete ? "--save-sample" : "--save-review",
                                                        options.saveFlag + 1, options.archiveName));
 }
 
@@ -299,25 +407,30 @@ int reportPearlRewardFailure(const PearlRewardResult &result) {
     return reviewError(rewardStatusProblem(result.status));
 }
 
-int reportPublicMarketReward(const std::string &archiveName, const MarketRewardReplies &replies,
+int reportPublicMarketReward(const MarketRewardOptions &options, const MarketRewardCapture &capture,
                              const NativeProcessLifetime &lifetime, const volatile sig_atomic_t *stop) {
     using local_review_archive::ReviewSave;
-    PearlSubsidyObservation sample;
-    const auto *problem = reconcileRewardReplies(replies, rewardUtcLimit, sample);
+    const auto &archiveName = options.archiveName;
+    const char *problem = nullptr;
+    std::string report;
+    const bool valid = renderRewardSample(capture, rewardUtcLimit, !archiveName.empty(), report, problem);
     if (!lifetime.permitted()) return reviewError("helper ownership uncertain");
     if (market_detail::marketSampleStopped(stop)) return reviewError("sample cancelled", 130);
-    if (problem) return reviewError(problem);
-    const auto report = renderReconciledSubsidy(sample, replies, !archiveName.empty());
-    if (archiveName.empty()) {
-        if (!lifetime.permitted()) return reviewError("helper ownership uncertain");
-        if (market_detail::marketSampleStopped(stop)) return reviewError("sample cancelled", 130);
-        return writeRewardReport(report);
-    }
+    if (!valid) return reviewError("reward sample clocks or request sequence are invalid");
+    if (problem && !options.saveIncomplete) return reviewError(problem);
+    if (archiveName.empty()) return writeRewardReport(report);
     if (report.size() > rewardReportBytes) return reviewError("reward review report exceeds the archive bound");
-    std::string bytes(rewardArchiveHeader);
-    for (const auto &reply : replies) {
-        bytes += std::to_string(reply.sentUtc) + '\n' + std::to_string(reply.observedUtc) + '\n' +
-            std::to_string(reply.receivedUtc) + '\n' + std::to_string(reply.body.size()) + '\n' + reply.body;
+    std::string bytes(rewardSampleHeader);
+    bytes += std::to_string(static_cast<unsigned>(capture.dnsSelection)) + '\n' + std::to_string(capture.startedUtc) + '\n' +
+        std::to_string(capture.count) + '\n';
+    for (size_t i = 0; i < capture.count; ++i) {
+        const auto &receipt = capture.receipts[i];
+        std::string wire;
+        if (receipt.response.body.size() > marketRewardBodyBytes ||
+            !encodePublicJsonResponse(receipt.response, &wire) || wire.size() > rewardWireBytes)
+            return reviewError("could not save reward sample: invalid response receipt");
+        bytes += std::to_string(receipt.sentUtc) + '\n' + std::to_string(receipt.receivedUtc) + '\n' +
+            std::to_string(receipt.elapsedMs + 1) + '\n' + std::to_string(wire.size()) + '\n' + wire;
     }
     bytes += std::to_string(report.size()) + '\n' + report;
     const auto state = local_review_archive::saveWhileActive(archiveName, rewardReviewExtension,
@@ -328,7 +441,8 @@ int reportPublicMarketReward(const std::string &archiveName, const MarketRewardR
         return reviewError("archive publication or cleanup is uncertain; inspect the review and its temporary file");
     if (state != ReviewSave::Written)
         return reviewError("could not create the new reward review archive; any existing archive was preserved");
-    return writeRewardReport(report);
+    if (const int error = writeRewardReport(report)) return error;
+    return problem ? 3 : 0;
 }
 
 int commandMarketRewardFile(const MarketRewardOptions &options, int argc, const char *const *argv,
