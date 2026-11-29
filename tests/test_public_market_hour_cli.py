@@ -86,7 +86,8 @@ def main(cli_path, fixture, enabled, sample_only=False):
 
         for flag in ("--help", "-h"):
             result = run(flag)
-            assert result.returncode == 0 and "market-hour " + allow in result.stdout and "--save-sample" in result.stdout
+            assert result.returncode == 0 and "market-hour " + allow in result.stdout
+            assert "--save-sample" in result.stdout and "--minutes 1..719" in result.stdout
         for arguments in ((), (allow, allow), (allow, "--no-market"), (allow, "--config", config.name),
                           ("--file", config.name, allow), (allow + "=true",), ("--help", allow),
                           ("--allow-public-candle\uff53",), ("--url", "private-sentinel"), dns,
@@ -104,7 +105,12 @@ def main(cli_path, fixture, enabled, sample_only=False):
                           ("--open-review", archive.name, "--end-utc", "1700000040"),
                           (allow, "--hours"), (allow, "--hours", "1"), (allow, "--hours", "9"),
                           (allow, "--hours", "08"), (allow, "--hour\uff53", "8"), ("--hours", "8"),
-                          (allow, "--hours", "2", "--hours", "8"), ("--open-review", archive.name, "--hours", "2")):
+                          (allow, "--hours", "2", "--hours", "8"), ("--open-review", archive.name, "--hours", "2"),
+                          (allow, "--minutes"), (allow, "--minutes", "0"), (allow, "--minutes", "720"),
+                          (allow, "--minutes", "01"), (allow, "--minute\uff53", "1"), ("--minutes", "1"),
+                          (allow, "--minutes", "1", "--minutes", "61"),
+                          (allow, "--minutes", "61", "--hours", "2"), (allow, "--hours", "2", "--minutes", "61"),
+                          ("--open-review", archive.name, "--minutes", "1")):
             result = run(*arguments)
             assert result.returncode == 2 and not result.stdout and not requests.exists(), result
         result = call("market-hou\uff52", allow)
@@ -275,7 +281,62 @@ def main(cli_path, fixture, enabled, sample_only=False):
         batch_archive.unlink()
         print("Historical public batch: 8 hours collected and replayed in one command")
 
+        for minutes, chunks, expected_sum in ((1, 1, 6), (61, 2, 216), (719, 12, 2519)):
+            sample_flag = "--save-sample" if minutes == 1 else "--save-review"
+            result = run(allow, "--minutes", str(minutes), "--end-utc", str(batch_end), sample_flag,
+                         batch_archive.name, timeout=40)
+            assert result.returncode == 0 and not result.stderr, result
+            assert f"UTC seconds [{batch_end - 60 * minutes}, {batch_end})" in result.stdout
+            assert f"{minutes}/{minutes} usable minutes" in result.stdout
+            assert f"{expected_sum} / {minutes}" in result.stdout, result
+            rows = [line.split() for line in requests.read_text(encoding="ascii").splitlines()]
+            assert rows == [[feed, str(batch_end - 3600 * (chunks - i)), str(batch_end - 3600 * (chunks - i - 1))]
+                            for i in range(chunks) for feed in ("4", "5")], rows
+            requests.unlink()
+            identity_requests.unlink()
+            version = 10 if minutes == 1 else 8
+            assert batch_archive.read_bytes().startswith(f"CANARY-MARKET-HOUR-REVIEW-{version}\n".encode())
+            replayed = run("--open-review", batch_archive.name)
+            assert replayed.returncode == 0 and replayed.stdout == result.stdout and not replayed.stderr
+            assert not requests.exists() and not identity_requests.exists()
+            batch_archive.unlink()
+        print("Historical public minute windows: 1, 61 and 719 minutes collected and replayed")
+
+        scenario.write_text("limited", encoding="ascii")
+        partial = run(allow, "--minutes", "61", "--end-utc", str(batch_end), "--save-sample", batch_archive.name)
+        assert partial.returncode == 3 and "Original public hours 1" in partial.stdout and not partial.stderr, partial
+        assert "Remaining hours withheld after a provider response." in partial.stdout
+        launched(["4", "5"], batch_end - 3600)
+        identity_requests.unlink()
+        raw = batch_archive.read_bytes()
+        assert raw.startswith(b"CANARY-MARKET-HOUR-REVIEW-10\n")
+        replayed = run("--open-review", batch_archive.name)
+        assert replayed.returncode == 0 and replayed.stdout == partial.stdout and not replayed.stderr
+        batch_archive.write_bytes(signed(raw[:-65].replace(b"CANARY-MARKET-HOUR-REVIEW-10\n",
+                                                           b"CANARY-MARKET-HOUR-REVIEW-9\n", 1)))
+        refused = run("--open-review", batch_archive.name)
+        assert refused.returncode == 3 and "invalid historical batch sample bounds" in refused.stderr, refused
+        assert not requests.exists() and not identity_requests.exists()
+        batch_archive.unlink()
+        scenario.unlink()
+
+        scenario.write_text("prefix-gap-kraken-throttled", encoding="ascii")
+        narrow = run(allow, "--minutes", "1", "--end-utc", str(batch_end), fallback,
+                     "--save-review", batch_archive.name)
+        assert narrow.returncode == 0 and "6 / 1" in narrow.stdout, narrow
+        assert "Kraken USDT/USD fallback: provider requested backoff" in narrow.stderr, narrow
+        launched(["4", "5", "3"], batch_end)
+        identity_requests.unlink()
+        replayed = run("--open-review", batch_archive.name)
+        assert replayed.returncode == 0 and replayed.stdout == narrow.stdout and not replayed.stderr
+        assert not requests.exists() and not identity_requests.exists()
+        batch_archive.unlink()
+        scenario.unlink()
+
         too_early = run(allow, "--hours", "8", "--end-utc", "28800", "--save-review", batch_archive.name)
+        assert too_early.returncode == 3 and not too_early.stdout and not batch_archive.exists()
+        assert not requests.exists() and not identity_requests.exists()
+        too_early = run(allow, "--minutes", "61", "--end-utc", "7200", "--save-sample", batch_archive.name)
         assert too_early.returncode == 3 and not too_early.stdout and not batch_archive.exists()
         assert not requests.exists() and not identity_requests.exists()
 

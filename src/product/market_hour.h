@@ -14,6 +14,7 @@ namespace om {
 inline constexpr std::string_view marketReviewExtension = ".cmh";
 inline constexpr int maxCombinedPublicHours = 16;
 inline constexpr unsigned maxPublicBatchHours = 8;
+inline constexpr unsigned maxPublicWindowMinutes = 719;
 
 enum class MarketHourAction { Help, PublicSample, PublicSave, PublicCapture, Review, Save, Open, Combine };
 
@@ -26,6 +27,7 @@ struct MarketHourOptions {
     int krakenFallbackFlag = 0;
     int publicEndFlag = 0;
     int publicHoursFlag = 0;
+    int publicMinutesFlag = 0;
     unsigned publicHours = 1;
     uint64_t windowEndUtc = 0;
     uint64_t reviewCutoffUtc = 0;
@@ -72,11 +74,16 @@ inline bool parseMarketHourCli(int argc,const char *const *argv,int begin,Market
                 parsed.dnsFlag=i;
             } else if (!parsed.publicEndFlag && flag=="--end-utc" && marketHourNumber(value, parsed.windowEndUtc)) {
                 parsed.publicEndFlag=i;
-            } else if (!parsed.publicHoursFlag && flag=="--hours") {
+            } else if (!parsed.publicHoursFlag && !parsed.publicMinutesFlag && flag=="--hours") {
                 uint64_t hours = 0;
                 if (!marketHourNumber(value, hours) || hours < 2 || hours > maxPublicBatchHours) return false;
                 parsed.publicHoursFlag=i;
                 parsed.publicHours=static_cast<unsigned>(hours);
+            } else if (!parsed.publicHoursFlag && !parsed.publicMinutesFlag && flag=="--minutes") {
+                uint64_t minutes = 0;
+                if (!marketHourNumber(value, minutes) || minutes > maxPublicWindowMinutes) return false;
+                parsed.publicMinutesFlag=i;
+                parsed.windowMinutes=static_cast<unsigned>(minutes);
             } else return false;
             ++i;
         }
@@ -85,7 +92,7 @@ inline bool parseMarketHourCli(int argc,const char *const *argv,int begin,Market
         if (count < 9 || std::string_view(argv[begin+1]) != "--end-utc" ||
             !marketHourNumber(argv[begin+2], parsed.windowEndUtc) ||
             std::string_view(argv[begin+3]) != "--minutes" ||
-            !marketHourNumber(argv[begin+4], minutes) || minutes > 719 ||
+            !marketHourNumber(argv[begin+4], minutes) || minutes > maxPublicWindowMinutes ||
             std::string_view(argv[begin+5]) != "--as-of-utc" ||
             !marketHourNumber(argv[begin+6], parsed.reviewCutoffUtc))
             return false;

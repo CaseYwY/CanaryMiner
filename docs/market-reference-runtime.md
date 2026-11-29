@@ -434,16 +434,26 @@ latest boundary allowed by the five-second guard.
 canary-miner market-hour --allow-public-candles --hours 8 --end-utc END --save-review window.cmh
 ```
 
+Use `--minutes 1..719` in place of `--hours` to set the exact lookback. For example,
+`--minutes 61` requests two full provider hours ending at the selected UTC
+boundary. Only the final 61 minutes count toward coverage and the means. A
+719-minute window uses up to twelve consecutive hour requests per provider.
+The existing Kraken fallback checks apply to each full provider hour.
+
 The command uses the same helper and provider checks for each hour. It leaves
 at least one second between hourly requests. A provider throttle, a retry delay
 on an unsuccessful response or an HTTP access refusal stops further hours after
-the current hour. The report identifies the provider and any HTTP error status and
-retry delay. The command sends no retries.
+the current hour. The command identifies the provider and any HTTP error status
+and retry delay. A complete review can still succeed if the missing data precedes
+the selected window. The live warning then goes to standard error and the saved
+report can be replayed unchanged. The command sends no retries.
 One complete, aligned FX series is required across the whole window for a USD mean.
 
 `--save-review` writes one version 8 archive only when both means are available.
 `--save-sample` writes a version 9 archive containing the attempted hours, even
-if the batch is incomplete. No separate hour files are written. An incomplete
+if the batch is incomplete. With `--minutes`, the sample archive is version 10
+and retains the exact lookback. Existing version 8 and 9 archives still open.
+No separate hour files are written. An incomplete
 batch exits with 3, and opening its saved sample recalculates the report offline.
 Cancellation or uncertain helper cleanup prevents publication. This explicit
 command supplies a historical market reference. Economic mode still defaults off.

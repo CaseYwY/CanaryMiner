@@ -25,7 +25,9 @@ int commandPublicMarketHour(const MarketHourOptions &options, const std::filesys
                             const volatile sig_atomic_t *stop) {
     const bool capture = options.action == MarketHourAction::PublicCapture;
     const bool saving = options.action == MarketHourAction::PublicSave || capture;
-    const bool batch = options.publicHours > 1;
+    const unsigned minutes = options.publicMinutesFlag ? options.windowMinutes : options.publicHours * marketHourMinutes;
+    const unsigned chunks = publicHourChunks(minutes);
+    const bool batch = options.publicMinutesFlag || chunks > 1;
     const bool keepOriginal = saving || batch;
     const bool preserveIncomplete = capture || batch;
     const bool allowFallback = options.krakenFallbackFlag != 0;
@@ -44,7 +46,7 @@ int commandPublicMarketHour(const MarketHourOptions &options, const std::filesys
         const bool requestedWindow = options.publicEndFlag != 0;
         const auto end = requestedWindow ? options.windowEndUtc : latest;
         if ((requestedWindow && !publicHourEndSelectable(initial.second, end)) ||
-            end <= options.publicHours * marketHourSeconds)
+            end <= chunks * marketHourSeconds)
             return hourError("requested end must be a completed UTC minute boundary with the full preceding window");
 
         const auto fetch = marketProcessFetch(helper);
@@ -76,9 +78,9 @@ int commandPublicMarketHour(const MarketHourOptions &options, const std::filesys
         };
 
         std::vector<std::string> originals;
-        if (batch) originals.reserve(options.publicHours);
+        if (batch) originals.reserve(chunks);
         const auto stopped = [&] { return marketSampleStopped(stop) || !lifetime.permitted(); };
-        for (unsigned remaining = options.publicHours; remaining; --remaining) {
+        for (unsigned remaining = chunks; remaining; --remaining) {
             const auto hourEnd = end - (remaining - 1) * marketHourSeconds;
             HourSample pearl, coinbase;
             PublicHourOriginal original;
@@ -146,7 +148,7 @@ int commandPublicMarketHour(const MarketHourOptions &options, const std::filesys
                     std::this_thread::sleep_for(std::chrono::milliseconds(20));
             }
         }
-        return finishPublicHourBatch(options, end, previous.second, std::move(originals), stop,
+        return finishPublicHourBatch(options, minutes, end, previous.second, std::move(originals), stop,
                                      [&] { return lifetime.permitted(); });
     } catch (...) {
         if (!lifetime.permitted()) return ownershipUncertain();
