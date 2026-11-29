@@ -4,6 +4,7 @@
 #include "market_refresh.h"
 #include "market_trade_data.h"
 #include "market_view.h"
+#include "market_window_time.h"
 #include <array>
 #include <atomic>
 #include <functional>
@@ -14,7 +15,7 @@ namespace om {
 struct MarketPollingPolicy {
     uint64_t quoteRefreshMs = defaultMarketRefreshSeconds * 1000, candleRefreshMs = defaultMarketRefreshSeconds * 1000;
     uint64_t retryBaseMs = 5000, retryMaxMs = 300000, failedCycleCooldownMs = 300000;
-    unsigned maxAttempts = 3, economicsMinutes = 480, settlementGuardSeconds = 5;
+    unsigned maxAttempts = 3, economicsMinutes = defaultEconomicMarketMinutes, settlementGuardSeconds = 5;
     uint64_t economicIntervalMs = 3600000;
     MarketFreshnessPolicy freshness;
     PublicHttpsLimits https;

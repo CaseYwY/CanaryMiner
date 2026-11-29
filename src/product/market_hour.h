@@ -1,6 +1,7 @@
 #pragma once
 
 #include "local_export_name.h"
+#include "market_window_time.h"
 #include "public_https.h"
 
 #include <charconv>
@@ -14,7 +15,6 @@ namespace om {
 inline constexpr std::string_view marketReviewExtension = ".cmh";
 inline constexpr int maxCombinedPublicHours = 16;
 inline constexpr unsigned maxPublicBatchHours = 8;
-inline constexpr unsigned maxPublicWindowMinutes = 719;
 
 enum class MarketHourAction { Help, PublicSample, PublicSave, PublicCapture, Review, Save, Open, Combine };
 

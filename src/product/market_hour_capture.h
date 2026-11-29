@@ -40,20 +40,6 @@ inline bool canFallbackHourFx(const HourSample &pearl, const HourSample &coinbas
     return !pearl.problem && !coinbase.problem && hourFallbackCoverage(pearl.minutes.size(), coinbase.minutes.size());
 }
 
-inline uint64_t publicHourEnd(uint64_t initialUtc) {
-    constexpr uint64_t settlementGuardSeconds = 5;
-    return initialUtc > marketHourSeconds + 60 + settlementGuardSeconds && initialUtc <= marketUtcLimit
-        ? (initialUtc - settlementGuardSeconds) / 60 * 60 : 0;
-}
-
-inline bool publicHourEndSelectable(uint64_t initialUtc, uint64_t endUtc) {
-    return endUtc > marketHourSeconds && endUtc % 60 == 0 && endUtc <= publicHourEnd(initialUtc);
-}
-
-inline unsigned publicHourChunks(unsigned minutes) {
-    return (minutes + marketHourMinutes - 1) / marketHourMinutes;
-}
-
 std::string publicHourCoverage(uint64_t end, uint64_t cutoff, const HourSample &pearl, const HourSample &coinbase,
                                const HourSample *kraken);
 
