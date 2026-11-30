@@ -106,6 +106,10 @@ class StartFileTests(unittest.TestCase):
         self.assertIn('goto run', text)
         self.assertIn('--no-donation', text)
 
+    def test_advanced_bat_uses_package_working_directory(self):
+        text = read('start-advanced.bat')
+        self.assertIn('cd /d "%~dp0" || exit /b 1', text.split(':run', 1)[0])
+
     def test_advanced_sh_refuses_the_placeholder_and_restarts(self):
         text = read('start-advanced.sh')
         self.assertIn('if [ "$WALLET" = "%s" ]' % PLACEHOLDER, text)
