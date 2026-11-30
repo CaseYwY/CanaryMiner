@@ -33,7 +33,7 @@ To restore the saved scripts, end the mining session and copy `auto_controller.p
 
 ## Driver-aware clock qualification
 
-The controller queries the active NVIDIA driver for the configured GPU. On the first start with a new driver, GPU, set of enabled clock frequencies, or miner executable, it runs the offline CUDA self-test at each distinct enabled frequency. Mining starts after the tests pass, telemetry confirms the requested clocks under load, and the clock helper acknowledges unlocking the GPU. The existing GPU clock allowlist and temperature limit also apply during qualification.
+The controller queries the active NVIDIA driver for the configured GPU. On the first start with a new driver, GPU, set of enabled clock frequencies, or miner executable, it runs the offline CUDA self-test at each distinct enabled frequency. Before each test it waits for any detected game to exit. Mining starts after the tests pass, telemetry confirms the requested clocks under load, and the clock helper acknowledges unlocking the GPU. The existing GPU clock allowlist and temperature limit also apply during qualification.
 
 The controller records the last successful qualification in `auto/driver-qualification.json` under the existing data directory. A matching record skips the self-tests. The legacy `tested_driver` field can remain in `auto-settings.json`. A failed or cancelled qualification cannot publish a successful record. The controller logs progress in `auto/controller.log` and writes each offline self-test's output to its session directory. These checks cover startup compatibility and clock enforcement. The profiles' rate and power estimates still come from their original measurements.
 
