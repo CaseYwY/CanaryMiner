@@ -452,9 +452,14 @@ int main(int argc, char **argv) {
         }
         bool allPass = true;
         for (const DeviceIdentity &d : sel.chosen) {
-            cudaSetDevice(d.index);
-            applyProductFixedSelection();
-            const SelftestReport report = runSelftest(d, compiledCc(), [] { return std::unique_ptr<Algorithm>(createAlgorithm("pearl-pow")); });
+            SelftestReport report;
+            const auto deviceStatus = cudaSetDevice(d.index);
+            if (deviceStatus != cudaSuccess) {
+                report.add("CUDA device selection", false, cudaGetErrorString(deviceStatus));
+            } else {
+                applyProductFixedSelection();
+                report = runSelftest(d, compiledCc(), [] { return std::unique_ptr<Algorithm>(createAlgorithm("pearl-pow")); });
+            }
             printf("%s", report.text(d).c_str());
             if (cli.ov.json) printf("%s\n", report.json(d).c_str());
             allPass = allPass && report.ok();

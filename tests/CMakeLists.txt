@@ -319,6 +319,7 @@ target_include_directories(test_pearl_protocol_identity PRIVATE ${R}/src)
 target_compile_options(test_pearl_protocol_identity PRIVATE ${CANARY_TEST_WARN} ${CANARY_O1} ${CANARY_PTHREAD})
 target_link_options(test_pearl_protocol_identity PRIVATE ${CANARY_PTHREAD})
 add_test(NAME protocol_identity COMMAND ${Python3_EXECUTABLE} tests/check_protocol_identity.py $<TARGET_FILE:test_pearl_protocol_identity> WORKING_DIRECTORY ${R})
+add_test(NAME selftest_device_binding COMMAND ${Python3_EXECUTABLE} -B tests/test_selftest_device_cli_host.py $<TARGET_FILE:test_pearl_cuda_cli_host> WORKING_DIRECTORY ${R})
 endif()
 
 # ---- product layer (Gate 1b-1): config, CLI, devices, shutdown, fee, stats, log sink, selftest logic ----------------
