@@ -913,7 +913,9 @@ Estimation from submitted data and qualified live collection remain separate acc
 ### Extend a saved meter review
 
 Use `canary-miner meter-bill --extend-review OLD.cmr --intervals NEW.json --save-review NEXT.cmr`.
-`NEW.json` supplies the complete prior meter coverage plus additional contiguous readings in the original format.
+The new file supplies the complete prior meter coverage plus additional contiguous readings.
+Use the same reading type. For an import-only register, either JSON version 2
+or the [equivalent CSV](#import-a-cumulative-register-csv) can supply the same cumulative readings.
 The command reopens the old archive at its saved cutoff, verifies the exact results, and uses its retained
 tariff and supplier rate snapshot. Register continuity includes the absolute first reading. Octopus bundle
 observations must advance or stay at their original time. The current review cutoff cannot precede the saved one.
@@ -1443,6 +1445,30 @@ that change.
 Always supply readings at billing-cycle boundaries inside the review. The report uses exact
 differences and rejects an incomplete review before printing cycle amounts. The same historical
 cutoff, twelve-cycle limit and private archive replay apply.
+
+### Import a cumulative register CSV
+
+Use the same whole-meter import register through
+`canary-miner meter-bill --tariff TARIFF.json --intervals METER.csv`.
+Save a UTF-8 comma-separated file with this exact header and one reading per
+line. Repeat the tariff opening's meter scope on every row.
+
+```csv
+scope,utc_ms,imported_kwh
+synthetic-whole-meter-scenario,1711886400000,248130
+synthetic-whole-meter-scenario,1711887300000,248130.01
+```
+
+Use Unix UTC milliseconds and decimal kWh with a period. Put double quotes
+around a field that contains a comma or a quote, and double any quote inside
+that field. The header stays unquoted. UTF-8 BOM, LF and CRLF are supported. The existing register rules apply
+to the opening time, cutoff, monotonic readings, exact numbers and limits.
+Paired apparent or export registers use the JSON formats. The read-only
+command can use the import-only CSV in `--next-cycle-review` as well.
+An import-only register review can switch between this CSV and JSON version 2
+when extending a review. The cumulative readings in the earlier prefix must
+still match. A saved review keeps the original CSV bytes and needs a build with CSV
+support to replay.
 
 ### Review prepaid purchases
 

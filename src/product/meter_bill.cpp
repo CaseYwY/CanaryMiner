@@ -221,6 +221,71 @@ const char *decodeRegister(const JsonValue &rows, const BillOpening &opening, in
     return nullptr;
 }
 
+std::string_view takeRegisterCsvLine(std::string_view &input) {
+    const auto newline = input.find('\n');
+    auto line = input.substr(0, newline);
+    input = newline == input.npos ? std::string_view{} : input.substr(newline + 1);
+    if (newline != input.npos && !line.empty() && line.back() == '\r') line.remove_suffix(1);
+    return line;
+}
+
+bool takeRegisterCsvField(std::string_view &line, std::string &value, size_t limit, bool last) {
+    if (line.empty()) return false;
+    if (line.front() != '"') {
+        const auto comma = line.find(',');
+        if ((comma == line.npos) != last) return false;
+        const auto field = line.substr(0, comma);
+        if (field.empty() || field.size() > limit || field.find('"') != field.npos) return false;
+        value.assign(field);
+        line = last ? std::string_view{} : line.substr(comma + 1);
+        return true;
+    }
+
+    line.remove_prefix(1);
+    for (;;) {
+        const auto quote = line.find('"');
+        if (quote == line.npos || quote > limit - value.size()) return false;
+        value.append(line.substr(0, quote));
+        line.remove_prefix(quote + 1);
+        if (line.empty() || line.front() != '"') break;
+        if (value.size() == limit) return false;
+        value.push_back('"');
+        line.remove_prefix(1);
+    }
+    if (value.empty()) return false;
+    if (last) return line.empty();
+    if (line.empty() || line.front() != ',') return false;
+    line.remove_prefix(1);
+    return true;
+}
+
+const char *decodeRegisterCsv(std::string_view input, std::string_view scope, size_t rowLimit, JsonValue &root,
+                              const std::function<bool()> &stopped) {
+    JsonValue rows;
+    rows.type = JsonValue::Type::Array;
+    while (!input.empty()) {
+        if (stopped && stopped()) return "review cancelled";
+        if (rows.items.size() == rowLimit) return "invalid meter register CSV";
+        auto line = takeRegisterCsvLine(input);
+        std::string rowScope, at, kwh;
+        if (!takeRegisterCsvField(line, rowScope, 128, false) ||
+            !takeRegisterCsvField(line, at, 20, false) ||
+            !takeRegisterCsvField(line, kwh, 64, true))
+            return "invalid meter register CSV";
+        if (rowScope != scope) return "meter scope differs from the saved opening";
+        JsonValue row;
+        row.type = JsonValue::Type::Object;
+        row.members.emplace_back("utc_ms", JsonValue{JsonValue::Type::Number, false, std::move(at), {}, {}});
+        row.members.emplace_back("imported_kwh", JsonValue{JsonValue::Type::String, false, std::move(kwh), {}, {}});
+        rows.items.push_back(std::move(row));
+    }
+    root.type = JsonValue::Type::Object;
+    root.members.emplace_back("schema_version", JsonValue{JsonValue::Type::Number, false, "2", {}, {}});
+    root.members.emplace_back("scope", JsonValue{JsonValue::Type::String, false, std::string(scope), {}, {}});
+    root.members.emplace_back("register_readings", std::move(rows));
+    return nullptr;
+}
+
 const char *decodeMeterReadings(const std::string &text, const TariffDeclaration &declaration,
                                const BillOpening &opening, int64_t cutoff,
                                const char *lateReadingError, MeterReadings &readings,
@@ -232,8 +297,14 @@ const char *decodeMeterReadings(const std::string &text, const TariffDeclaration
     const auto intervalLimit = extended ? maxAnnualMeterIntervals : maxOrdinaryMeterIntervals;
     if (text.size() > byteLimit) return "interval file unavailable, oversized or not a regular file";
     JsonValue root;
-    if (!parseJsonStrict(text, &root, nullptr, {byteLimit, 5}) || !root.isObject())
+    std::string_view csv(text);
+    if (csv.substr(0, 3) == "\xEF\xBB\xBF") csv.remove_prefix(3);
+    if (takeRegisterCsvLine(csv) == "scope,utc_ms,imported_kwh") {
+        if (const auto *problem = decodeRegisterCsv(csv, opening.evidence.scope, intervalLimit + 1, root, stopped))
+            return problem;
+    } else if (!parseJsonStrict(text, &root, nullptr, {byteLimit, 5}) || !root.isObject()) {
         return "invalid interval document";
+    }
     const auto *schema = root.find("schema_version");
     const auto *scope = root.find("scope");
     uint64_t version = 0;
@@ -2938,6 +3009,7 @@ int commandMeterBill(const MeterBillOptions &options, int argc, const char *cons
                   "Half-hour rounding uses complete UTC half hours. Without demand, give one reading per boundary.\n"
                   "With demand, finer readings are grouped. Add a reading wherever either grid splits nonzero import.\n"
                   "Demand requires complete aligned windows. Add a register reading wherever a demand boundary splits nonzero import.\n"
+                  "For import-only cumulative registers, --intervals also accepts CSV with scope,utc_ms,imported_kwh.\n"
                   "Use --octopus-rates to apply captured public Octopus Agile, Go or Flexible prices to a compatible tariff declaration.\n"
                   "Use --prepare-next-cycle to write the next tariff or starting register from a verified recurring review.\n"
                   "Supports Octopus reviews and declared monthly, two-month and annual tariffs.\n"
