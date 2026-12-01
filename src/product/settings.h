@@ -27,6 +27,7 @@
 #include "energy_authorization_settings.h"
 #include "energy_runtime_access.h"
 #include "billing_review.h"
+#include "meter_archive_settings.h"
 
 namespace om {
 
@@ -58,6 +59,7 @@ class SettingsPanel {
     EnergyAuthorizationPanel energyAuthorization;
     EnergyAuthorizationAccess energyAuthorizationAccess; // injected memory-only helper admission; no automatic plan issuance
     BillingReviewPanel billingReview;
+    MeterArchiveSettings meterArchive;
     BillingReviewAccess billingAccess; // default empty; caller retains ownership, stop/join is not a renderer operation
 
     void open(const UiPreferences &value) {
@@ -79,6 +81,7 @@ class SettingsPanel {
         energyReview.visible = false;
         energyAuthorization.visible = false;
         billingReview=BillingReviewPanel{};
+        meterArchive.close();
     }
     bool dirty() const { return active != draft; }
 
@@ -89,7 +92,7 @@ class SettingsPanel {
             return result;}();
         return names;
     }
-    int fields() const { return group == 3 || group == 8 ? 6 : group == 2 ? 5 : group == 0 ? 4 :
+    int fields() const { return group == 2 || group == 3 || group == 8 ? 6 : group == 0 ? 4 :
         (group == 1 || group == 5 || group == 6 || group == 7) ? 1 : group == 9 ? 5 : group == 10 ? 7 : 0; }
     RuntimeSettingsSection runtimeSection() const {
         if (group == 3) {
@@ -102,8 +105,8 @@ class SettingsPanel {
     void updateCreditReview(){if(credit.visible&&creditAccess.snapshot)credit.update(creditAccess.snapshot());}
     void updateEnergyReview(){if(energyReview.visible&&energyAccess.snapshot)energyReview.update(energyAccess.snapshot());}
     void updateEnergyAuthorization(){if(energyAuthorization.visible&&energyAuthorizationAccess.snapshot)energyAuthorization.update(energyAuthorizationAccess.snapshot());}
-    void updateBillingReview(){if(billingReview.visible)billingReview.sync(billingAccess);}
-    void stopBillingReview(){billingReview.key(3,billingAccess);}
+    void updateBillingReview(){meterArchive.poll();if(billingReview.visible)billingReview.sync(billingAccess);}
+    void stopBillingReview(){meterArchive.close();billingReview.key(3,billingAccess);}
 
     SettingsResult key(int key, const Save &save, const RuntimeSettingsPanel::Save &runtimeSave = {}, const ManualMarketSettingsPanel::Save &manualSave = {}, uint64_t nowUtc = 0, const ElectricitySettingsPanel::Save &electricitySave = {}, const TariffSettingsPanel::Save &tariffSave = {}, const GameSettingsPanel::Save &gameSave = {}, const PoolSecuritySettingsPanel::Save &poolSave = {},const LanguageSettingsPanel::Save &languageSave={}) {
         const auto result=routeKey(key,save,runtimeSave,manualSave,nowUtc,electricitySave,tariffSave,gameSave,poolSave,languageSave);
@@ -114,6 +117,7 @@ class SettingsPanel {
         if(language.visible)return language.key(key,languageSave)==LanguageSettingsResult::Quit?SettingsResult::Quit:SettingsResult::None;
         if(poolSecurity.visible)return poolSecurity.key(key,poolSave)==PoolSecuritySettingsResult::Quit?SettingsResult::Quit:SettingsResult::None;
         if(game.visible)return game.key(key,gameSave)==GameSettingsResult::Quit?SettingsResult::Quit:SettingsResult::None;
+        if(meterArchive.visible)return meterArchive.key(key)?SettingsResult::Quit:SettingsResult::None;
         if(billingReview.visible)return billingReview.key(key,billingAccess)==BillingReviewResult::Quit?SettingsResult::Quit:SettingsResult::None;
         if(energyAuthorization.visible){updateEnergyAuthorization();return energyAuthorization.key(key,energyAuthorizationAccess)==EnergyAuthorizationPanelResult::Quit?SettingsResult::Quit:SettingsResult::None;}
         if(energyReview.visible){updateEnergyReview();return energyReview.key(key,energyAccess)==EnergyReviewResult::Quit?SettingsResult::Quit:SettingsResult::None;}
@@ -174,6 +178,7 @@ class SettingsPanel {
             else if (group == 5) return SettingsResult::OpenGame;
             else if (group == 6) return SettingsResult::OpenPoolSecurity;
             else if (group == 7) return SettingsResult::OpenLanguage;
+            else if (group == 2 && field == 5) meterArchive.open();
             else if ((group==2&&field==4)||(group==8&&field==5)) billingReview.open(billingAccess.snapshot?billingAccess.snapshot():nullptr);
             else if ((group==2&&field==3)||(group==8&&field==4)) energyAuthorization.open(energyAuthorizationAccess.snapshot?energyAuthorizationAccess.snapshot():nullptr);
             else if ((group==2&&field==2)||(group==8&&field==3)) energyReview.open(energyAccess.snapshot?energyAccess.snapshot():nullptr);
@@ -210,6 +215,7 @@ class SettingsPanel {
         if(language.visible)return language.render(columns,rows,color);
         if(poolSecurity.visible)return poolSecurity.render(columns,rows,color);
         if(game.visible)return game.render(columns,rows,color);
+        if(meterArchive.visible)return meterArchive.render(columns,rows,color);
         if(billingReview.visible)return billingReview.render(columns,rows,color);
         if(energyAuthorization.visible)return energyAuthorization.render(columns,rows,color,energyAuthorizationAccess);
         if(energyReview.visible)return energyReview.render(columns,rows,color);
@@ -361,8 +367,13 @@ class SettingsPanel {
             row(2,i18n::settingsActionEnglish(ActionKey::EnergyRecovery));
             row(3,i18n::settingsActionEnglish(ActionKey::EnergyAuthorization));
             row(4,i18n::settingsActionEnglish(ActionKey::BillingReview));
-            result.push_back({i18n::settingsActionEnglish(ActionKey::EnergyNextStart),Tone::Plain});
-            result.push_back({i18n::settingsActionEnglish(ActionKey::EnergyNotWhole),Tone::Plain});
+            row(5,"Open saved meter bill [Enter]");
+            if (field == 5) {
+                result.push_back({"Verify one local archive to review whole-meter charges.", Tone::Plain});
+            } else {
+                result.push_back({i18n::settingsActionEnglish(ActionKey::EnergyNextStart),Tone::Plain});
+                result.push_back({i18n::settingsActionEnglish(ActionKey::EnergyNotWhole),Tone::Plain});
+            }
         } else if (group == 9) {
             toggle(0, FieldKey::DetailsPage, draft.detailsEnabled);
             toggle(1, FieldKey::DeviceIdentity, draft.detailsIdentity);

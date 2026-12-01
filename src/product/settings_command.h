@@ -7,7 +7,7 @@
 #include <thread>
 
 namespace om {
-inline int runSettingsCommand(const std::string &stateDir, volatile sig_atomic_t *stop, bool noMarket = false, bool noEnergy = false, CreditReviewAccess creditAccess = {}, EnergyReviewAccess energyAccess = {}, EnergyAuthorizationAccess authorizationAccess = {}, EnergyRuntimeFactory runtimeFactory = {}, const std::vector<std::string> &selectedDevices = {}, BillingReviewAccess billingAccess = {},LanguageSettingsContext languageContext={},PoolSecuritySettingsContext poolContext={},bool publicTickerRuntimeAvailable=false) {
+inline int runSettingsCommand(const std::string &stateDir, volatile sig_atomic_t *stop, bool noMarket = false, bool noEnergy = false, CreditReviewAccess creditAccess = {}, EnergyReviewAccess energyAccess = {}, EnergyAuthorizationAccess authorizationAccess = {}, EnergyRuntimeFactory runtimeFactory = {}, const std::vector<std::string> &selectedDevices = {}, BillingReviewAccess billingAccess = {},LanguageSettingsContext languageContext={},PoolSecuritySettingsContext poolContext={},bool publicTickerRuntimeAvailable=false, MeterArchiveRead meterArchiveRead = {}, std::string meterArchivePath = {}) {
 #if defined(_WIN32)
     if (!_isatty(_fileno(stdout)) || !_isatty(_fileno(stdin))) {
 #else
@@ -55,6 +55,7 @@ inline int runSettingsCommand(const std::string &stateDir, volatile sig_atomic_t
     panel.energyAccess=std::move(energyAccess);
     panel.energyAuthorizationAccess=std::move(authorizationAccess);
     panel.billingAccess=std::move(billingAccess);
+    panel.meterArchive.read = std::move(meterArchiveRead);
     PreferencesSettings preferences(*owner,panel);
     preferences.context.language=std::move(languageContext);
     preferences.context.pool=std::move(poolContext);
@@ -97,7 +98,15 @@ inline int runSettingsCommand(const std::string &stateDir, volatile sig_atomic_t
         }
         const auto completed=preferences.poll();
         if(initial&&loadIssued){
-            if(completed&&completed->reply&&completed->reply->kind==PreferencesKind::Ui&&completed->reply->status==PreferencesReplyStatus::Loaded)initial=false;
+            if(completed&&completed->reply&&completed->reply->kind==PreferencesKind::Ui&&completed->reply->status==PreferencesReplyStatus::Loaded){
+                initial=false;
+                if (!meterArchivePath.empty()) {
+                    panel.group = 2;
+                    panel.field = 5;
+                    panel.groupsFocused = false;
+                    panel.meterArchive.openSelected(std::move(meterArchivePath));
+                }
+            }
             else if(!preferences.pending()){result=3;break;}
         }
         if(!initial&&!runtimeAttempted){

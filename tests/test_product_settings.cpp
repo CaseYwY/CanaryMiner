@@ -35,6 +35,75 @@ static void decoderTests() {
     CHECK(d.poll(++now) == 'q');
 }
 
+static void savedMeterBillTests() {
+    using namespace std::chrono_literals;
+    CHECK(meter_archive::validPathText(u8"季度 q.cmr"));
+    CHECK(!meter_archive::validPathText(std::string("a\0b.cmr", 7)));
+    CHECK(!meter_archive::validPathText("a\xc2\x9b" "b.cmr"));
+    CHECK(!meter_archive::validPathText("a\xc2"));
+    CHECK(meter_archive::validReport(std::string(70000, '0')));
+    CHECK(!meter_archive::validReport(std::string(256 * 1024, '0')));
+    CHECK(!meter_archive::validReport("line\x1b[2J"));
+    std::atomic<bool> entered{false}, release{false}, exited{false};
+    std::atomic<int> calls{0};
+    SettingsPanel settings;
+    settings.open({});
+    settings.group = 2;
+    settings.field = 5;
+    settings.groupsFocused = false;
+    auto &page = settings.meterArchive;
+    page.read = [&](const std::string &path, const std::atomic<bool> &) {
+        ++calls;
+        if (path == "first.cmr") {
+            entered.store(true);
+            const auto deadline = std::chrono::steady_clock::now() + 3s;
+            while (!release.load() && std::chrono::steady_clock::now() < deadline) std::this_thread::sleep_for(1ms);
+            exited.store(true);
+            return std::string("PRIVATE FIRST\n");
+        }
+        return std::string("PRIVATE SECOND\n");
+    };
+    const auto waitFor = [&](const auto &condition) {
+        const auto deadline = std::chrono::steady_clock::now() + 3s;
+        do {
+            settings.updateBillingReview();
+            if (condition()) return true;
+            std::this_thread::sleep_for(1ms);
+        } while (std::chrono::steady_clock::now() < deadline);
+        return false;
+    };
+    settings.key('\r', {});
+    CHECK(page.visible && calls.load() == 0);
+    page.openSelected("first.cmr");
+    settings.key('\r', {});
+    CHECK(waitFor([&] { return entered.load(); }));
+    settings.key(27, {});
+    CHECK(!page.visible && !exited.load());
+    settings.open({});
+    CHECK(!exited.load()); // Reopening the root must not join the still-running cancelled reader.
+    page.open();
+    page.key('\r');
+    for (char c : std::string("second q.cmr")) CHECK(!page.key(c));
+    page.key('\r');
+    CHECK(calls.load() == 1 && page.render(80, 24, ColorLevel::None).find("Previous read stopping") != std::string::npos);
+    release.store(true);
+    CHECK(waitFor([&] {
+        page.key('\r');
+        return calls.load() == 2;
+    }));
+    CHECK(waitFor([&] { return page.render(80, 24, ColorLevel::None).find("Verified report ready") != std::string::npos; }));
+    CHECK(page.render(80, 24, ColorLevel::None).find("PRIVATE") == std::string::npos);
+    page.key('i');
+    const auto verified = page.render(80, 24, ColorLevel::None);
+    CHECK(verified.find("PRIVATE SECOND") != std::string::npos && verified.find("PRIVATE FIRST") == std::string::npos);
+    page.key('o');
+    page.key('q');
+    page.key(200);
+    page.key('\r');
+    CHECK(calls.load() == 2 && page.render(80, 24, ColorLevel::None).find("Invalid path") != std::string::npos);
+    CHECK(page.key(3) && !page.visible);
+}
+
 static void panelTests() {
     SettingsPanel p;
     p.open(UiPreferences{});
@@ -263,6 +332,7 @@ static void diagnosticOpenTests(){
 
 int main() {
     decoderTests();
+    savedMeterBillTests();
     panelTests();
     storeTests();
     diagnosticOpenTests();

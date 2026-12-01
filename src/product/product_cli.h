@@ -119,6 +119,7 @@ struct CliParse {
     bool poolTlsCheckJson = false;
     bool poolTlsCheckDonation = false;
     int configArg = 0; // original argv index of the explicit config path
+    int meterReviewArg = 0; // preserve the native filename until the user confirms in Settings
     std::vector<std::string> rest;  // untouched legacy arguments (argv[0] excluded)
     std::vector<int> restArgIndices; // corresponding original argv slots, including translated aliases
     std::vector<int> gpuIdArgIndices; // only consumed --gpu-id option/value pairs, for worker argument forwarding
@@ -314,6 +315,13 @@ inline bool parseProductCli(int argc, const char *const *argv, CliParse *out, st
             r.ov.noMarket = true;
         } else if (a == "--no-history") {
             r.ov.noHistory = true;
+        } else if (a == "--meter-review" || a.rfind("--meter-review=", 0) == 0) {
+            if (a != "--meter-review" || r.command != Command::Settings || r.meterReviewArg ||
+                !need(i, "--meter-review", &v) || v.empty() || v.front() == '-') {
+                if (error) *error = "settings accepts one --meter-review FILE";
+                return false;
+            }
+            r.meterReviewArg = i;
         } else if (a == "--config") {
             if (!need(i, "--config", &v)) return false;
             if (r.configArg) {
@@ -466,6 +474,12 @@ inline bool parseProductCli(int argc, const char *const *argv, CliParse *out, st
                 dashboardHourOnlyOption = true;
             keep(a, i);  // --help too: the legacy loop in miner.cu calls productHelpText()
         }
+    }
+    if (r.meterReviewArg && std::any_of(r.rest.begin(), r.rest.end(), [](const std::string &arg) {
+            return arg != "--help" && arg != "-h";
+        })) {
+        if (error) *error = "unsupported option for saved meter bill settings";
+        return false;
     }
     if (dashboardDnsOption && r.command != Command::Run) {
         if (error) *error = "--market-dns-server is for run only";

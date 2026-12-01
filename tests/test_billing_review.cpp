@@ -85,7 +85,7 @@ int main(int argc,char **argv){
     panel.open(source);CHECK(!has(panel,"fixture.")&&!has(panel,std::to_string(now)));panel.key('r',mock);CHECK(!panel.reviewing);
     // Native routes preserve independent draft/save semantics and stop without opening a backend.
     SettingsPanel settings;settings.open({});settings.draft.color=!settings.active.color;settings.groupsFocused=false;settings.group=2;settings.field=4;
-    CHECK(settings.fields()==5&&settings.key(13,{})==SettingsResult::None&&settings.billingReview.visible&&settings.dirty());
+    CHECK(settings.fields()==6&&settings.key(13,{})==SettingsResult::None&&settings.billingReview.visible&&settings.dirty());
     CHECK(settings.render(80,24,ColorLevel::None).find("no approved billing owner")!=std::string::npos);settings.key(27,{});CHECK(!settings.billingReview.visible&&settings.dirty());
     settings.group=8;settings.field=5;CHECK(settings.fields()==6);settings.key(13,{});CHECK(settings.billingReview.visible);settings.key(27,{});
     settings.billingAccess.requestStop=[&]{++stops;};CHECK(settings.key(3,{})==SettingsResult::Quit&&stops==3&&settings.dirty());

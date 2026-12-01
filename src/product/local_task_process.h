@@ -11,11 +11,13 @@
 
 namespace om {
 constexpr size_t localTaskRequestLimit = 256 * 1024, localTaskResponseLimit = 64 * 1024;
-enum class LocalTaskFrameProfile { Standard, EnergyPeriods };
+enum class LocalTaskFrameProfile { Standard, EnergyPeriods, MeterArchive };
 struct LocalTaskFrameLimits {
     size_t request, response;
 };
 constexpr LocalTaskFrameLimits localTaskFrameLimits(LocalTaskFrameProfile profile) {
+    // One selected path in, up to 12 supply and 128 separate export statement comparisons out.
+    if (profile == LocalTaskFrameProfile::MeterArchive) return {4096 + 64, 256 * 1024};
     return profile == LocalTaskFrameProfile::EnergyPeriods ? LocalTaskFrameLimits{768 * 1024, 3 * 1024 * 1024} :
         LocalTaskFrameLimits{localTaskRequestLimit, localTaskResponseLimit};
 }

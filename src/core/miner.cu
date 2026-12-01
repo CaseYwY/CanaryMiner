@@ -36,6 +36,7 @@
 #include "../product/fee_session.h"
 #include "../product/supervisor.h"
 #include "../product/settings_command.h"
+#include "../product/meter_archive_reader.h"
 #include "../product/prerun_preferences.h"
 #include "../product/startup_config.h"
 #include "../product/pool_tls_runtime_policy.h"
@@ -49,6 +50,7 @@
 #include "../product/market_native_arguments.h"
 #include "../product/native_cli_arguments.h"
 #include "../product/octopus_meter_rates.h"
+#include "../product/meter_archive_worker.h"
 #include "../product/gpu_tuning.h"
 #if defined(CANARY_ENABLE_WORKER_CONTROL_RUNTIME) && CANARY_ENABLE_WORKER_CONTROL_RUNTIME
 #include "../product/worker_process.h"
@@ -132,6 +134,11 @@ void printDeviceTable(const std::vector<om::DeviceIdentity> &present) {
 
 int main(int argc, char **argv) {
     using namespace om;
+
+    if (argc > 1 && std::string_view(argv[1]) == "--local-task-v1") {
+        if (!nativeCliArguments(argc, argv, {{1, "--local-task-v1"}})) return kExitUsage;
+        return commandMeterArchiveWorker(argc, argv);
+    }
 
     CliParse cli;
     {
@@ -441,7 +448,17 @@ int main(int argc, char **argv) {
     GpuTuningPlatform tuningPlatform = currentGpuTuningPlatform();
     if (cli.command == Command::Status) return commandStatus(cfg, cli.ov.json);
     if (cli.command == Command::Settings) {
-        if (cli.help) { printf("canary-miner settings [--config FILE] [--language ID] [--format-locale ID] [--ascii-ui]\nEdit display/runtime/game/presentation requests without starting mining.\nEffective legacy English remains until all-domain native integration is available.\n"); return kExitOk; }
+        if (cli.help) { printf("canary-miner settings [--config FILE] [--meter-review FILE] [--language ID] [--format-locale ID] [--ascii-ui]\nEdit display/runtime/game/presentation requests without starting mining.\nSelect a saved .cmr bill with --meter-review and press Enter in Settings to verify it.\nEffective legacy English remains until all-domain native integration is available.\n"); return kExitOk; }
+        std::string meterArchiveSelection;
+        if (cli.meterReviewArg) {
+            const auto selected = nativeCliArguments(argc, argv, {{1, "settings"}, {cli.meterReviewArg - 1, "--meter-review"}})
+                ? nativeCliPathArgument(argc, argv, cli.meterReviewArg) : std::nullopt;
+            if (!selected || !meter_archive::validPathText(*selected)) {
+                std::fputs("settings: invalid meter archive path\n", stderr);
+                return kExitUsage;
+            }
+            meterArchiveSelection = *selected;
+        }
         if (!cli.rest.empty()) { fprintf(stderr, "settings: unsupported option; no mining was started\n"); return kExitUsage; }
         signal(SIGINT, onSignal);
         signal(SIGTERM, onSignal);
@@ -458,11 +475,12 @@ int main(int argc, char **argv) {
         poolContext.migrationCandidate=migrationCandidate;
         poolContext.migrationRuntimeAvailable=poolTlsRuntimeAvailable();
         poolContext.migrationDonationEnabled=cfg.donation;
+        auto meterArchiveRead = makeMeterArchiveRead(std::filesystem::u8path(selfExecutablePath()));
 #if defined(CANARY_ENABLE_ENERGY_RUNTIME) && CANARY_ENABLE_ENERGY_RUNTIME
         const auto factory=[state=cfg.stateDir](bool mining,bool disabled){return makeNativeEnergyRuntime(state,mining,disabled);};
-        return runSettingsCommand(cfg.stateDir, &g_stop, cli.ov.noMarket, cli.ov.noEnergy, {}, {}, {}, factory, cfg.devices,{},languageContext,poolContext,kPublicTickerRuntimeBuilt);
+        return runSettingsCommand(cfg.stateDir, &g_stop, cli.ov.noMarket, cli.ov.noEnergy, {}, {}, {}, factory, cfg.devices,{},languageContext,poolContext,kPublicTickerRuntimeBuilt,std::move(meterArchiveRead),std::move(meterArchiveSelection));
 #else
-        return runSettingsCommand(cfg.stateDir, &g_stop, cli.ov.noMarket, cli.ov.noEnergy,{},{},{},{},{},{},languageContext,poolContext,kPublicTickerRuntimeBuilt);
+        return runSettingsCommand(cfg.stateDir, &g_stop, cli.ov.noMarket, cli.ov.noEnergy,{},{},{},{},{},{},languageContext,poolContext,kPublicTickerRuntimeBuilt,std::move(meterArchiveRead),std::move(meterArchiveSelection));
 #endif
     }
 
@@ -1425,6 +1443,7 @@ int main(int argc, char **argv) {
             fprintf(stderr, "cannot locate this program to start the GPU workers\n");
             return kExitRuntime;
         }
+        so.meterArchiveRead = makeMeterArchiveRead(std::filesystem::u8path(so.exe));
         so.userArgs = supervisorUserArguments(argc, argv, cli,
             {publicLatestArg, publicHourPermissionArg, publicHourOnlyArg, publicKrakenFallbackArg, publicDnsArg,
              publicDnsArg ? publicDnsArg + 1 : 0});

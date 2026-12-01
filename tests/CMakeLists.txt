@@ -2770,6 +2770,8 @@ set_tests_properties(product_history_clock_boundary PROPERTIES TIMEOUT 20)
 
 # The ordinary native dashboard always uses the sibling private preference helper, with no synchronous live fallback.
 if(UNIX)
+  add_test(NAME meter_archive_settings_terminal COMMAND ${Python3_EXECUTABLE} -B ${R}/tests/test_meter_archive_settings_terminal.py $<TARGET_FILE:test_pearl_cuda_cli_host> --host-options)
+  set_tests_properties(meter_archive_settings_terminal PROPERTIES TIMEOUT 60)
   add_test(NAME startup_config_terminal COMMAND ${Python3_EXECUTABLE} -B ${R}/tests/test_startup_config_terminal.py $<TARGET_FILE:test_pearl_cuda_cli_host> $<TARGET_FILE:canary_preferences_worker>)
   set_tests_properties(startup_config_terminal PROPERTIES TIMEOUT 90)
   add_test(NAME preferences_prerun_terminal COMMAND ${Python3_EXECUTABLE} -B ${R}/tests/test_preferences_prerun_terminal.py $<TARGET_FILE:test_pearl_cuda_cli_host> $<TARGET_FILE:preferences_bootstrap_fixture> $<TARGET_FILE:canary_preferences_worker>)

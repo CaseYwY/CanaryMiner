@@ -161,6 +161,7 @@ struct SupervisorOptions {
     EnergyRuntimeFactory energyRuntimeFactory; // explicit development capability; owns both controls and fenced capture
     ForecastSinkFactory forecastFactory; // empty until a source-qualified caller supplies read/scenario ownership
     BillingReviewAccess billingReviewAccess; // default empty; borrowed owner must outlive this supervisor
+    MeterArchiveRead meterArchiveRead;
     bool noEnergy = false;
     std::optional<unsigned> resolvedWorkWait;  // frozen for this session, including child restarts
     std::string resolvedPoolTlsUrl; // frozen user peer; no saved preference reload in workers
@@ -390,6 +391,7 @@ class Supervisor {
    public:
     explicit Supervisor(SupervisorOptions opt) : opt_(std::move(opt)) {
         settings_.billingAccess=opt_.billingReviewAccess;
+        settings_.meterArchive.read=std::move(opt_.meterArchiveRead);
         for (const std::string &s : opt_.secrets) redactor_.addSecret(s);
     }
     Supervisor(const Supervisor &) = delete;
