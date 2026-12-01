@@ -13,7 +13,9 @@ enum class MarketTickerSettingsKey {
     EconomicTimingReview, EconomicTimingSaved, EconomicRefresh, EconomicLookback,
     EconomicRefreshChange, EconomicLookbackChange, EconomicRefreshShortChange, EconomicLookbackShortChange,
     EconomicRefreshRange, EconomicLookbackRange, EconomicTimingNext, EconomicTimingNextCompact,
-    DnsEntry, DnsTitle, DnsTitleCompact, DnsSystem, DnsCloudflare, DnsChange, DnsSaved, DnsNext, Count
+    DnsEntry, DnsTitle, DnsTitleCompact, DnsSystem, DnsCloudflare, DnsChange, DnsSaved, DnsNext,
+    RefreshAttempts, RefreshCompactAttempts, RefreshAttemptsChange, RefreshCompactAttemptsChange,
+    RefreshSessionAttempts, RefreshCompactSessionAttempts, RefreshAttemptsPrompt, RefreshAttemptsRange, Count
 };
 
 inline LocalizedMessage marketTickerSettingsMessage(std::string_view locale, MarketTickerSettingsKey key) {
@@ -31,7 +33,7 @@ inline LocalizedMessage marketTickerSettingsMessage(std::string_view locale, Mar
         "Session req: {request}", "CLI: --no-market", "Next explicit run", "Gate PEARL_USDT", "Kraken USDT/USD",
         "Space V Esc Q", "Arrows Enter Esc Q",
         "Launch with --allow-public-tickers or --allow-public-trades.", "Launch opt-in",
-        "Market refresh [Enter]", "CanaryMiner / Market refresh", "Intervals saved.",
+        "Market refresh [Enter]", "CanaryMiner / Market refresh", "Refresh saved.",
         "Latest {seconds} s", "1h feeds {seconds} s",
         "Latest refresh {before} -> {after} s", "1h refresh {before} -> {after} s",
         "Session intervals | Latest {latest} s | 1h {hour} s",
@@ -46,7 +48,11 @@ inline LocalizedMessage marketTickerSettingsMessage(std::string_view locale, Mar
         "Enter 60 to 86400 s.", "Enter 1 to 719 min.",
         "Requires a configured economic session.", "Setup required",
         "Market DNS [Enter]", "CanaryMiner / Market DNS", "Market DNS", "System DNS", "Cloudflare DoH",
-        "{before} -> {after}", "Market DNS saved.", "Applies to the next authorized Dashboard market launch."
+        "{before} -> {after}", "Market DNS saved.", "Applies to the next authorized Dashboard market launch.",
+        "Attempts per cycle {attempts}", "Attempts/cycle {attempts}",
+        "Attempts per cycle {before} -> {after}", "Attempts {before}>{after}",
+        "Session attempts per cycle {attempts}", "Run attempts {attempts}",
+        "1 to 5 per feed, including the first attempt. Default 3.", "Enter 1 to 5."
     }};
     const auto index=static_cast<size_t>(key);
     if(index>=messages.size())return {};

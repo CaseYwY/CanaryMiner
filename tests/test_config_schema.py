@@ -169,6 +169,7 @@ class RuntimePreferencesSchemaTests(unittest.TestCase):
             for invalid in (0, -1, 86401, 1.2, True, '60', None):
                 self.assertTrue(validate({'schema_version': 1, field: invalid}, schema, schema))
         for field, low, default, high in (
+            ('public_market_max_attempts', 1, 3, 5),
             ('economic_market_refresh_seconds', 60, 3600, 86400),
             ('economic_market_lookback_minutes', 1, 480, 719),
         ):

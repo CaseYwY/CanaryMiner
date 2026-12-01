@@ -83,6 +83,8 @@ inline std::string runtimePreferencesJson(const RuntimePreferences &value) {
             ",\n  \"public_quote_refresh_seconds\": " + std::to_string(value.marketRefresh.latestSeconds)) +
         (value.marketRefresh.hourSeconds == defaultMarketRefreshSeconds ? "" :
             ",\n  \"public_hour_refresh_seconds\": " + std::to_string(value.marketRefresh.hourSeconds)) +
+        (value.marketRefresh.maxAttempts == defaultMarketAttempts ? "" :
+            ",\n  \"public_market_max_attempts\": " + std::to_string(value.marketRefresh.maxAttempts)) +
         (value.economicMarketTiming.refreshSeconds == defaultEconomicMarketRefreshSeconds ? "" :
             ",\n  \"economic_market_refresh_seconds\": " + std::to_string(value.economicMarketTiming.refreshSeconds)) +
         (value.economicMarketTiming.lookbackMinutes == defaultEconomicMarketMinutes ? "" :
@@ -101,6 +103,7 @@ inline bool parseRuntimePreferences(const std::string &text, RuntimePreferences 
             item.first != "economic_mode_requested" && item.first != "public_tickers_requested" &&
             item.first != "public_market_cloudflare_doh" &&
             item.first != "public_quote_refresh_seconds" && item.first != "public_hour_refresh_seconds" &&
+            item.first != "public_market_max_attempts" &&
             item.first != "economic_market_refresh_seconds" && item.first != "economic_market_lookback_minutes")
             return fail("unknown runtime preference");
     RuntimePreferences value;
@@ -136,6 +139,8 @@ inline bool parseRuntimePreferences(const std::string &text, RuntimePreferences 
     if (!bounded("public_quote_refresh_seconds", minMarketRefreshSeconds, maxMarketRefreshSeconds, value.marketRefresh.latestSeconds) ||
         !bounded("public_hour_refresh_seconds", minMarketRefreshSeconds, maxMarketRefreshSeconds, value.marketRefresh.hourSeconds))
         return fail("public market refresh must be an integer from 1 to 86400 seconds");
+    if (!bounded("public_market_max_attempts", minMarketAttempts, maxMarketAttempts, value.marketRefresh.maxAttempts))
+        return fail("public market max attempts must be an integer from 1 to 5");
     if (!bounded("economic_market_refresh_seconds", minEconomicMarketRefreshSeconds, maxMarketRefreshSeconds,
                  value.economicMarketTiming.refreshSeconds))
         return fail("economic market refresh must be an integer from 60 to 86400 seconds");

@@ -84,18 +84,27 @@ have separate qualifications. Economic mode defaults off.
 
 Open **Settings → Market and timing → Market refresh**. Set **Latest** for the
 ticker or trade feeds and **1h feeds** for the candle sources. Each accepts 1 to
-86,400 whole seconds and defaults to 60 seconds. Use V to review the values and
-Enter to save them. A running Dashboard shows the intervals frozen for that
-session. The new values take effect on the next explicit Dashboard launch
-with the existing public feed permissions.
+86,400 whole seconds and defaults to 60 seconds. In the same panel you can set
+the maximum number of attempts per feed per cycle, from 1 to 5. The default of
+3 allows the first request and up to two retries after transient failures.
+At 1, a transient failure goes straight to the failed-cycle cooldown. A later
+cycle can try again. Longer provider waits still apply, and terminal failures
+still stop polling the affected feed.
+
+Use V to review the values and Enter to save them. A running Dashboard shows
+the policy frozen at startup. Saved changes apply on the next explicit
+Dashboard launch with the existing public feed permissions. One-shot market
+commands keep their own request limits.
 
 The intervals govern request timing. They preserve the 60-minute averaging
 window, the existing quote and hour expiry checks, provider pacing, backoff,
 and the separate launch permission for hourly data. With an interval longer
 than the freshness limit, a reference can expire before the next update.
-The settings are optional `public_quote_refresh_seconds` and
-`public_hour_refresh_seconds` in `runtime-preferences.json`. Set both to
-60 seconds and save before opening the file with an older strict decoder.
+The optional fields in `runtime-preferences.json` are
+`public_quote_refresh_seconds`, `public_hour_refresh_seconds` and
+`public_market_max_attempts`. Existing files that omit the attempt limit use 3.
+To open the file with an older strict decoder, restore any unsupported fields
+to their defaults and save. This removes them from the file.
 The market refresh screen does not request permission or turn on economic
 mode.
 

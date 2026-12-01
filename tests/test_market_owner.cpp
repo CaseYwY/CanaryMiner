@@ -13,11 +13,50 @@ bool waitUntil(const std::function<bool()> &ready) {
     return true;
 }
 std::string joined(const std::vector<std::string> &lines) { std::string text; for (const auto &line : lines) text += line + '\n'; return text; }
+void attemptLimits() {
+    for (unsigned limit = 1; limit <= 5; ++limit) {
+        MarketPollingPolicy policy;
+        policy.maxAttempts = limit;
+        policy.scheduleEconomicRequests = false;
+        MarketPollingPlan plan;
+        CHECK(plan.start(1, 0, E, policy, false));
+        uint64_t now = 0;
+        for (unsigned attempt = 1; attempt <= limit; ++attempt) {
+            const auto gate = plan.next(now, E + now / 1000);
+            CHECK(gate && gate->request.feed == PublicFeed::GatePearlTicker);
+            PublicJsonResponse response;
+            response.status = PublicHttpsStatus::HttpStatus;
+            response.httpStatus = 503;
+            // At the largest limit the provider's delay outlasts the failed-cycle cooldown.
+            response.retryAfterSeconds = limit == 5 && attempt == limit ? 400 : 0;
+            CHECK(gate && plan.complete(*gate, response, MarketDataStatus::Transport, now, E + now / 1000));
+            const auto cooldown = response.retryAfterSeconds ? 400000 : 300000;
+            const auto delay = attempt == limit ? cooldown : 5000u << (attempt - 1);
+            now += delay;
+            CHECK(plan.health()[0].attempts == attempt && plan.health()[0].nextDueMs == now);
+            if (attempt == 1) {
+                const auto kraken = plan.next(0, E);
+                CHECK(kraken && kraken->request.feed == PublicFeed::KrakenUsdtTicker);
+                PublicJsonResponse unavailable;
+                unavailable.status = PublicHttpsStatus::TlsVerification;
+                CHECK(kraken && plan.complete(*kraken, unavailable, MarketDataStatus::Transport, 0, E));
+            }
+            CHECK(!plan.next(now - 1, E + (now - 1) / 1000));
+        }
+        const auto nextCycle = plan.next(now, E + now / 1000);
+        CHECK(nextCycle && nextCycle->request.feed == PublicFeed::GatePearlTicker && plan.health()[0].attempts == 0);
+        CHECK(nextCycle && plan.complete(*nextCycle, okay(), MarketDataStatus::Ok, now, E + now / 1000));
+        CHECK(plan.health()[0].nextDueMs == now + policy.quoteRefreshMs);
+        CHECK(!plan.takeEconomicRequest(now, E + now / 1000));
+    }
+}
 int main() {
+    attemptLimits();
     MarketPollingPolicy policy;
     CHECK(validMarketPollingPolicy(policy));
     auto invalid = policy; invalid.economicsMinutes = 720; CHECK(!validMarketPollingPolicy(invalid));
     invalid = policy; invalid.quoteRefreshMs = 999; CHECK(!validMarketPollingPolicy(invalid));
+    invalid = policy; invalid.maxAttempts = 0; CHECK(!validMarketPollingPolicy(invalid));
     invalid = policy; invalid.maxAttempts = 6; CHECK(!validMarketPollingPolicy(invalid));
     invalid = policy; invalid.freshness.maxObservationAgeMs = 0; CHECK(!validMarketPollingPolicy(invalid));
     MarketPollingPlan plan;

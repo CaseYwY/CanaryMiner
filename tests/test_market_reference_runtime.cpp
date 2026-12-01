@@ -81,6 +81,11 @@ void launchPolicy(){
     invalid=enabled;
     invalid.refresh.hourSeconds=86401;
     CHECK(!installedPublicTickerFactory(module,invalid));
+    for (unsigned attempts : {0u, 6u}) {
+        invalid = enabled;
+        invalid.refresh.maxAttempts = attempts;
+        CHECK(!installedPublicTickerFactory(module,invalid));
+    }
     MarketPollingPolicy policy;
     policy.scheduleEconomicRequests=false;
     MarketPollingPlan plan;
@@ -388,7 +393,7 @@ int installedPath(const std::filesystem::path &fixture){
         std::string first, second, extra;
         CHECK(bool(resolvers>>first>>second) && first==resolver && second==resolver && !(resolvers>>extra));
     }
-    // Exercise the actual background process factory with independently saved cadences.
+    // Exercise the actual background process factory with independently saved cadences and attempt limits.
     const auto starts=[&](const std::filesystem::path &file,unsigned feed) {
         std::ifstream log(file);
         unsigned count=0;
@@ -400,10 +405,11 @@ int installedPath(const std::filesystem::path &fixture){
     };
     std::ofstream(directory / "candle-scenario") << "full";
     for(const bool latestFast:{true,false}){
+        std::ofstream(directory / "ticker-scenario") << (latestFast ? "full" : "limited");
         RuntimePreferences configured;
         const auto document=latestFast?
             R"({"schema_version":1,"public_quote_refresh_seconds":1,"public_hour_refresh_seconds":86400})":
-            R"({"schema_version":1,"public_quote_refresh_seconds":86400,"public_hour_refresh_seconds":1})";
+            R"({"schema_version":1,"public_quote_refresh_seconds":86400,"public_hour_refresh_seconds":1,"public_market_max_attempts":1})";
         CHECK(parseRuntimePreferences(document,&configured,nullptr));
         PublicTickerLaunch timed{true,true,true,true,false,true};
         timed.refresh=configured.marketRefresh;
@@ -421,6 +427,12 @@ int installedPath(const std::filesystem::path &fixture){
         if(!started)continue;
         CHECK(waitUntil([&]{return latest()>=(latestFast?2u:1u)&&hour()>=(latestFast?1u:2u);},
                         std::chrono::seconds(8)));
+        if(!latestFast){
+            // After the ordinary five-second retry deadline, let the worker finish another healthy hour poll.
+            std::this_thread::sleep_for(std::chrono::seconds(5));
+            const auto completedHours = hour();
+            CHECK(waitUntil([&]{return hour()>completedHours;},std::chrono::seconds(8)));
+        }
         timedRuntime->stop();
         if(latestFast){
             CHECK(starts(requests,4)-baseMexc==1 && starts(requests,5)-baseCoinbase==1);
