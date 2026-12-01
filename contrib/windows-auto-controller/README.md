@@ -58,6 +58,8 @@ The tests replay the installed controller's startup with temporary files and syn
 
 ## Pool reconnect watchdog
 
-Apply `pool-reconnect-watchdog.patch` after `driver-qualification.patch` to the same controller installation. Back up `auto_controller.py` and `safe_mining.py` first. Use the same `git -c core.autocrlf=false apply --check` and `apply` steps described above, then run `python -I -B .\contrib\windows-auto-controller\test_pool_reconnect.py --install-dir $install -v`. Restoring the two backed-up scripts rolls back this patch.
+Apply `pool-reconnect-watchdog.patch` after `driver-qualification.patch` to the same controller installation. Back up `auto_controller.py`, `auto_economics.py`, and `safe_mining.py` first. Use the same `git -c core.autocrlf=false apply --check` and `apply` steps described above, then run `python -I -B .\contrib\windows-auto-controller\test_pool_reconnect.py --install-dir $install -v`. Restoring the three backed-up scripts rolls back this patch.
 
 The worker publishes a Pearl pool retry warning while waiting for a new job, when normal rate statistics can be absent. The controller keeps the worker alive while these retry messages are fresh and displays `Pool reconnecting` until the next sample. After the five-minute startup allowance, 60 seconds without fresh statistics or retry progress enters the existing 90-second worker restart cooldown. Three consecutive worker failures latch a fault. A replacement that reports healthy statistics after its startup allowance resets the count. GPU telemetry and temperature checks continue during reconnects.
+
+Reconnects discard the in-progress game power and rate samples. The last completed game estimate stays available until mining resumes and a new measurement window completes. Thermal protection and the worker restart cooldown take priority over operator force-resume.

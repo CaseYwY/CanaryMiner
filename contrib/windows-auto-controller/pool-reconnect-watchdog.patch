@@ -51,6 +51,27 @@
  
  
  def stop_worker(proc):
+--- a/auto_economics.py
++++ b/auto_economics.py
+@@ -214,14 +214,14 @@
+                     force_resume=False, force_target=None):
+     if fault:
+         return "Fault", fault_detail, None
++    if cooling:
++        return "Cooling", "Waiting automatically for GPU below 55 C", None
++    if cooldown:
++        return "Cooldown", "Worker restart cooldown: 90 seconds", None
+     if game and not game_coexist:
+         if force_resume and force_target is not None:
+             return "Force resume", "Operator override: game pause ignored; releases when the game exits", force_target
+         return "Game paused", "Steam active; coexistence is not yet verified", None
+-    if cooling:
+-        return "Cooling", "Waiting automatically for GPU below 55 C", None
+-    if cooldown:
+-        return "Cooldown", "Worker restart cooldown: 90 seconds", None
+     if game:
+         if target is None:
+             if force_resume and force_target is not None:
 --- a/auto_controller.py
 +++ b/auto_controller.py
 @@ -27,6 +27,9 @@
@@ -63,11 +84,42 @@
  
  
  def load_module(name, path):
-@@ -459,24 +462,34 @@
-                                      for s in scores)
+@@ -419,19 +422,27 @@
+                 if market:
+                     for error in market.get("errors", []):
+                         log(error)
++            pool_retrying = False
++            if worker is not None:
++                stats, stats_age, retry_age, output_error = capture.health_snapshot()
++                pool_retrying = retry_age is not None and retry_age <= WORKER_PROGRESS_TIMEOUT
+             # Keep measured game estimates for this Steam episode, including
+             # while economically paused. This prevents immediate restart loops.
+-            if worker is not None and current and gaming:
++            if pool_retrying:
++                game_rate_samples.clear()
++                game_power_samples.clear()
++                last_game_stat_uptime = None
++                game_warm_since = None
++            elif worker is not None and current and gaming:
+                 active = next(p for p in settings["profiles"] if p["id"] == current)
+                 if active.get("mode", "normal") == "game" and sample.get("rc") == 0:
+                     clock_now = time.monotonic()
+-                    game_stats, stats_age, _, _ = capture.dashboard_snapshot()
+-                    if game_stats and stats_age is not None and stats_age < 30:
+-                        uptime = game_stats.get("uptime_s")
++                    if stats and stats_age is not None and stats_age < 30:
++                        uptime = stats.get("uptime_s")
+                         if game_warm_since is None:
+                             game_warm_since = clock_now
+                         if uptime != last_game_stat_uptime and clock_now - game_warm_since >= 30:
+-                            game_rate_samples.append((clock_now, max(0.0, float(game_stats.get("rate", 0)))))
++                            game_rate_samples.append((clock_now, max(0.0, float(stats.get("rate", 0)))))
+                             last_game_stat_uptime = uptime
+                     watts = sample.get("watts")
+                     if watts is not None and float(watts) >= 0:
+@@ -460,23 +471,30 @@
                  if still_positive and time.monotonic() - last_profile_change < 3600:
                      target = current
-+            pool_retrying = False
              if worker is not None:
 -                stats, output_error = capture.snapshot()
 -                if worker.poll() is not None or output_error:
@@ -83,8 +135,6 @@
 -                    if stats_age is None or stats_age > 60:
 -                        fault_latched = True
 -                        detail = "Worker statistics unavailable/stale after startup allowance"
-+                stats, stats_age, retry_age, output_error = capture.health_snapshot()
-+                pool_retrying = retry_age is not None and retry_age <= WORKER_PROGRESS_TIMEOUT
 +                exit_code = worker.poll()
 +                worker_failure = None
 +                if exit_code is not None:
@@ -112,7 +162,7 @@
              base_state, base_detail, base_target = economics.operating_state(
                  target, reason, fault=fault_latched, fault_detail=detail, game=gaming,
                  cooling=thermal or (first_start and sample["rc"] == 0 and sample["temperature"] >= settings["restart_below_c"]),
-@@ -519,6 +532,8 @@
+@@ -519,6 +537,8 @@
                      state, detail, target = base_state, base_detail, base_target
              else:
                  state, detail, target = base_state, base_detail, base_target
@@ -121,7 +171,7 @@
              if target != current:
                  stop_miner("mode/profile transition: " + state)
                  if target is not None:
-@@ -554,6 +569,8 @@
+@@ -554,6 +574,8 @@
                      atomic_json(run_dir / "process.json", {"pid": worker.pid, "command": command, "profile": profile})
                      log("Worker launched: " + target + "; idle-ms=" + str(profile.get("idle_ms", 0)))
              stats, age, lines, name = capture.dashboard_snapshot() if capture else (None, None, [], "RTX 5070 Ti")

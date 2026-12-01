@@ -26,7 +26,8 @@ def stats(accepted, unit="T MAC/s"):
 
 
 class ReconnectTests(unittest.TestCase):
-    def replay(self, entries, *, telemetry_fault=None):
+    def replay(self, entries, *, telemetry_fault=None, game=False, coexist=True, watts_at=None,
+               temperature_at=None, force_at=()):
         controller = CONTROLLER
         now = 1000
         timeline = deque(entries)
@@ -48,6 +49,8 @@ class ReconnectTests(unittest.TestCase):
                 return
             tick, row = timeline.popleft()
             now = 1000 + tick
+            if tick in force_at:
+                (Path(previous["session_dir"]) / "FORCE").write_text("resume\n", encoding="utf-8")
             if row and active is not None and active.poll() is None:
                 active.stdout = io.BytesIO((json.dumps(row) + "\n").encode("utf-8"))
                 captures[-1]._read()
@@ -73,7 +76,9 @@ class ReconnectTests(unittest.TestCase):
             return capture
 
         def sample(*_args, **_kwargs):
-            return {"rc": int(now - 1000 == telemetry_fault), "temperature": 44, "watts": 110}
+            watts = watts_at(now - 1000) if watts_at else 110
+            temperature = temperature_at(now - 1000) if temperature_at else 44
+            return {"rc": int(now - 1000 == telemetry_fault), "temperature": temperature, "watts": watts}
 
         with tempfile.TemporaryDirectory(prefix="canary-reconnect-") as temporary, ExitStack() as patches:
             root = Path(temporary)
@@ -83,15 +88,17 @@ class ReconnectTests(unittest.TestCase):
                                             "pools": ["kryptex.network"], "log": {}})
             controller.atomic_json(root / "auto-settings.json", {"gpu_uuid": "GPU-fixture", "refresh_seconds": 3600,
                                    "stop_temperature_c": 80, "restart_below_c": 55, "power_basis": "fixture",
-                                   "game_processes": [], "profiles": [{"id": PROFILE, "enabled": True,
-                                                                       "core_mhz": 2000, "idle_ms": 0}]})
+                                   "game_processes": [], "game_policy": "coexist_trial" if game and coexist else "pause",
+                                   "profiles": [{"id": PROFILE, "enabled": True,
+                                                 "mode": "game" if game and coexist else "normal",
+                                                 "core_mhz": 2000, "idle_ms": 0}]})
             lease = mock.Mock(session="synthetic-session")
             lease.start.side_effect = lambda: controller.atomic_json(data / "auto" / "clock-request.json",
                                                                     {"session": lease.session})
             patches.enter_context(mock.patch.multiple(controller, HERE=root, time=clock,
                                   threading=mock.Mock(wraps=threading, Event=mock.Mock(return_value=stop)),
                                   query_driver=mock.Mock(return_value="621.40"), qualify_driver=mock.Mock(return_value=True),
-                                  ClockLease=mock.Mock(return_value=lease), game_running=mock.Mock(return_value=False),
+                                  ClockLease=mock.Mock(return_value=lease), game_running=mock.Mock(return_value=game),
                                   MarketPoller=mock.Mock(return_value=mock.Mock(snapshot=mock.Mock(return_value=(None, None, 0)))),
                                   subprocess=mock.Mock(Popen=start_worker, PIPE=-1, STDOUT=-2)))
             patches.enter_context(mock.patch.multiple(controller.safe, time=clock, stop_worker=stop_worker,
@@ -149,6 +156,41 @@ class ReconnectTests(unittest.TestCase):
         self.assertEqual(history[1250]["state"], "Cooldown")
         self.assertEqual(history[1340]["state"], "Mining")
         self.assertEqual(len(workers), 4)
+
+    def test_reconnect_does_not_mix_idle_power_with_previous_game_rate(self):
+        entries = ([(tick, stats(360 + tick)) for tick in range(5, 131, 5)]
+                   + [(tick, RETRY) for tick in range(140, 231, 10)]
+                   + [(tick, stats(360 + tick)) for tick in range(240, 366, 5)])
+        history, workers = self.replay(entries, game=True,
+                                       watts_at=lambda tick: 110 if tick < 140 else 10 if tick < 240 else 120)
+        completed = history[130]["game_measurements"][PROFILE]
+        self.assertAlmostEqual(completed["board_watts"], 110)
+        self.assertEqual(history[230]["state"], "Pool reconnecting")
+        self.assertEqual(history[230]["game_measurements"][PROFILE], completed)
+        self.assertEqual(history[240]["state"], "Game coexist")
+        self.assertEqual(history[240]["game_measurements"][PROFILE], completed)
+        self.assertAlmostEqual(history[365]["game_measurements"][PROFILE]["board_watts"], 120)
+        self.assertEqual(len(workers), 1)
+
+    def test_force_resume_in_game_respects_worker_restart_cooldown(self):
+        history, workers = self.replay([(5, None), (330, stats(360)), (394, None), (483, None), (484, None)],
+                                       game=True, coexist=False, force_at=(5,))
+        self.assertEqual(history[5]["state"], "Force resume")
+        self.assertEqual(history[394]["state"], "Cooldown")
+        self.assertEqual(history[483]["state"], "Cooldown")
+        self.assertIsNone(history[483]["worker_pid"])
+        self.assertEqual(history[484]["state"], "Force resume")
+        self.assertNotEqual(history[484]["worker_pid"], history[5]["worker_pid"])
+        self.assertEqual(len(workers), 2)
+
+    def test_force_resume_in_game_cannot_override_cooling(self):
+        history, workers = self.replay([(5, None), (20, stats(360)), (25, RETRY)],
+                                       game=True, coexist=False, force_at=(5,),
+                                       temperature_at=lambda tick: 80 if tick >= 25 else 44)
+        self.assertEqual(history[5]["state"], "Force resume")
+        self.assertEqual(history[25]["state"], "Cooling")
+        self.assertIsNone(history[25]["worker_pid"])
+        self.assertEqual(len(workers), 1)
 
 
 if __name__ == "__main__":
