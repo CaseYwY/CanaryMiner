@@ -10,11 +10,8 @@ from tempfile import TemporaryDirectory
 from test_meter_bill_named_cli import HOUR, SCOPE, calendar, interval, plan, register, utc
 
 
-def main(cli):
+def register_tariffs(begin, start, end, following, peak, off_peak):
     clock = {"kind": "utc", "fixed_offset_seconds": 0}
-    begin, end, following = map(utc, ("2024-01-01", "2024-02-01", "2024-03-01"))
-    start, change = end - 2 * HOUR, end - HOUR
-    peak, off_peak = "private-peak", "private-off-peak"
     monthly = {"monthly_day": 1, "clock": clock}
     shared = plan(begin, start, end, clock, monthly, following)
     shared["schema_version"] = 2
@@ -35,6 +32,14 @@ def main(cli):
     separate_revision["calendar"][0]["tier_register"] = peak
     # A JSON object's key order does not determine statement register order.
     separate["opening"]["tier_register_kwh"] = {off_peak: "0", peak: "0"}
+    return shared, separate
+
+
+def main(cli):
+    begin, end, following = map(utc, ("2024-01-01", "2024-02-01", "2024-03-01"))
+    start, change = end - 2 * HOUR, end - HOUR
+    peak, off_peak = "private-peak", "private-off-peak"
+    shared, separate = register_tariffs(begin, start, end, following, peak, off_peak)
     points = [(start, "800"), (change, "860"), (end, "920")]
     with TemporaryDirectory(prefix="canary-tier-registers-") as folder:
         root = Path(folder)

@@ -1742,8 +1742,9 @@ static BillEstimate evaluateBillImpl(const TariffPlan &p,const BillOpening &open
     return result;
 }
 BillEstimate evaluateBill(const TariffPlan &p,const BillOpening &opening,const PowerTrace &trace,
-                          int64_t end,int64_t decision,DailyFeeAllocation allocation,const std::atomic<bool> *cancel) {
-    return evaluateBillImpl(p,opening,trace,end,decision,false,cancel,{},allocation);
+                          int64_t end,int64_t decision,DailyFeeAllocation allocation,const std::atomic<bool> *cancel,
+                          const std::function<bool()> &stopped) {
+    return evaluateBillImpl(p,opening,trace,end,decision,false,cancel,stopped,allocation);
 }
 template<class Trace>
 static BillAccrual accrueBillImpl(const TariffPlan &p,const BillOpening &opening,const Trace &trace,int64_t end,int64_t observed,

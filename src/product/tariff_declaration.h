@@ -64,6 +64,9 @@ struct TariffCycleComparison {
     bool splitsChargedDay = false;
     ElectricityAmount withoutMining, withMining, difference;
 };
+// Both declared whole-meter profiles must cover the saved opening through the end of its supply cycle.
+TariffCycleComparison compareTariffProfiles(const TariffDeclaration &d, const PowerTrace &withoutMining,
+    const PowerTrace &withMining, int64_t decisionUtcMs, const std::function<bool()> &stopped = {});
 // The first cycle uses the saved opening. Subsequent complete cycles start at the declared monthly or annual reset.
 std::optional<int64_t> tariffComparisonEnd(const TariffDeclaration &d, unsigned cycles);
 TariffCycleComparison compareTariffCycles(const TariffDeclaration &d, const std::array<ExactDecimal, 2> &watts,

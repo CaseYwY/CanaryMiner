@@ -296,7 +296,7 @@ ElectricityStatus validateTariffImportWindow(const TariffPlan &plan, int64_t beg
 BillEstimate evaluateBill(const TariffPlan &plan, const BillOpening &opening, const PowerTrace &trace,
                           int64_t endUtcMs, int64_t decisionUtcMs,
                           DailyFeeAllocation allocation=DailyFeeAllocation::WholeDay,
-                          const std::atomic<bool> *cancel=nullptr);
+                          const std::atomic<bool> *cancel=nullptr, const std::function<bool()> &stopped={});
 // Exact contiguous-prefix arithmetic. Provisional totals are NOT a payable utility bill or an incremental mining cost.
 // All-units reprices the accumulated register; minimum-cycle floors apply only at the explicit cycle end.
 struct BillExportAccrual {

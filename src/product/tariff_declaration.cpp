@@ -797,6 +797,73 @@ bool tariffDemandHistoryAvailable(const TariffDeclaration &declaration,int64_t c
     return declaration.opening.cycleBeginUtcMs<=cutoff;
 }
 
+namespace {
+ElectricityStatus addComparisonCycle(const TariffDeclaration &d, std::array<BillOpening, 2> &openings,
+    const std::array<std::reference_wrapper<const PowerTrace>, 2> &traces, int64_t decision,
+    const std::atomic<bool> *cancel, const std::function<bool()> &stopped, TariffCycleComparison &result) {
+    std::optional<SeasonalCycleTariff> adjusted;
+    const auto status = seasonalTariffForCycle(d, openings[0], decision, adjusted);
+    if (status != ElectricityStatus::Ok) return status;
+    const auto &plan = adjusted ? adjusted->plan : d.plan;
+    const std::array<ElectricityAmount *, 2> totals{&result.withoutMining, &result.withMining};
+    for (size_t i = 0; i < openings.size(); ++i) {
+        auto &opening = openings[i];
+        auto step = evaluateBill(plan, opening, traces[i], opening.cycleEndUtcMs, decision,
+                                 d.dailyFeeAllocation(), cancel, stopped);
+        if ((cancel && cancel->load(std::memory_order_relaxed)) || (stopped && stopped()))
+            return ElectricityStatus::Unavailable;
+        if (step.status != ElectricityStatus::Ok) return step.status;
+        ElectricityAmount amount;
+        if (step.restrictedCredit && step.restrictedCredit->cashDue)
+            amount = *step.restrictedCredit->cashDue;
+        else if (!step.netChange(amount))
+            return ElectricityStatus::Capacity;
+        if (!totals[i]->numerator.add(amount.numerator, &totals[i]->numerator)) return ElectricityStatus::Capacity;
+        opening = std::move(*step.ending);
+    }
+    return ElectricityStatus::Ok;
+}
+
+TariffCycleComparison finishComparison(TariffCycleComparison result) {
+    if (!result.withMining.numerator.subtract(result.withoutMining.numerator, &result.difference.numerator))
+        return {ElectricityStatus::Capacity, 0, false, {}, {}, {}};
+    result.status = ElectricityStatus::Ok;
+    return result;
+}
+
+bool openingAvailableAtDecision(const TariffDeclaration &d, int64_t decision) {
+    const auto &opening = d.opening;
+    if (opening.throughUtcMs <= decision) return true;
+    // Only a fresh reset can have a known future opening. Even a zero mid-cycle balance asserts future usage.
+    if (opening.throughUtcMs != opening.cycleBeginUtcMs ||
+        (opening.restrictedCredit && !opening.restrictedCredit->lots.empty())) return false;
+    if (const auto &reset = d.plan.demandReset) {
+        const auto month = civilMonthCycleAt(reset->clock, reset->day, opening.throughUtcMs);
+        if (month.status != CivilStatus::Ok || month.beginUtcMs != opening.throughUtcMs) return false;
+    }
+    return true;
+}
+}
+
+TariffCycleComparison compareTariffProfiles(const TariffDeclaration &d, const PowerTrace &withoutMining,
+    const PowerTrace &withMining, int64_t decision, const std::function<bool()> &stopped) {
+    if (stopped && stopped()) return {};
+    if (decision <= 0 || static_cast<uint64_t>(decision) > lastMs || !d.confirmedUtc ||
+        d.opening.evidence.basis != PowerBasis::WholeMeterImport || d.opening.evidence.origin != PowerOrigin::DeclaredForecast)
+        return {ElectricityStatus::Invalid, 0, false, {}, {}, {}};
+    if (d.confirmedUtc > static_cast<uint64_t>(decision / 1000))
+        return {ElectricityStatus::NotYetKnown, 0, false, {}, {}, {}};
+    if (!tariffDemandHistoryAvailable(d, decision))
+        return {ElectricityStatus::DemandHistoryNotYetKnown, 0, false, {}, {}, {}};
+    if (!openingAvailableAtDecision(d, decision))
+        return {ElectricityStatus::NotYetKnown, 0, false, {}, {}, {}};
+    std::array<BillOpening, 2> openings{d.opening, d.opening};
+    TariffCycleComparison result;
+    const auto status = addComparisonCycle(d, openings, {withoutMining, withMining}, decision, nullptr, stopped, result);
+    if (status != ElectricityStatus::Ok) return {status, 1, false, {}, {}, {}};
+    return finishComparison(std::move(result));
+}
+
 TariffCycleComparison compareTariffCycles(const TariffDeclaration &d,const std::array<ExactDecimal,2> &watts,
     unsigned cycles,int64_t decision,const std::atomic<bool> *cancel,
     const std::array<std::optional<ExactDecimal>,2> &apparentVa){
@@ -819,15 +886,11 @@ TariffCycleComparison compareTariffCycles(const TariffDeclaration &d,const std::
                 if(!resetOpening(opening,window,d.plan))
                     return {ElectricityStatus::Invalid,cycle,false,{},{},{}};
         }
-        std::optional<SeasonalCycleTariff> adjusted;
-        const auto status=seasonalTariffForCycle(d,openings[0],decision,adjusted);
-        if(status!=ElectricityStatus::Ok)return {status,cycle,false,{},{},{}};
-        const auto &plan=adjusted?adjusted->plan:d.plan;
-        std::array<ExactDecimal *,2> totals{&result.withoutMining.numerator,&result.withMining.numerator};
+        std::array<PowerTrace, 2> traces;
         for(size_t scenario=0;scenario<openings.size();++scenario){
-            auto &opening=openings[scenario];
+            const auto &opening=openings[scenario];
             PowerInterval interval{opening.throughUtcMs,window.endUtcMs,watts[scenario],apparentVa[scenario]};
-            if(plan.exportPayment){
+            if(d.plan.exportPayment){
                 auto &exportWatts=interval.exportWatts.emplace();
                 if(interval.watts.negative()){
                     if(!exportWatts.subtract(interval.watts,&exportWatts))
@@ -835,24 +898,13 @@ TariffCycleComparison compareTariffCycles(const TariffDeclaration &d,const std::
                     interval.watts={};
                 }
             }
-            const PowerTrace trace{opening.evidence,{std::move(interval)}};
-            auto step=evaluateBill(plan,opening,trace,window.endUtcMs,decision,d.dailyFeeAllocation(),cancel);
-            if(cancel&&cancel->load(std::memory_order_relaxed))return {};
-            if(step.status!=ElectricityStatus::Ok)return {step.status,cycle,false,{},{},{}};
-            ElectricityAmount comparison;
-            if(step.restrictedCredit && step.restrictedCredit->cashDue)
-                comparison=*step.restrictedCredit->cashDue;
-            else if(!step.netChange(comparison))
-                return {ElectricityStatus::Capacity,cycle,false,{},{},{}};
-            if(!totals[scenario]->add(comparison.numerator,totals[scenario]))
-                return {ElectricityStatus::Capacity,cycle,false,{},{},{}};
-            opening=std::move(*step.ending);
+            traces[scenario] = {opening.evidence, {std::move(interval)}};
         }
+        const auto status = addComparisonCycle(d, openings, {traces[0], traces[1]}, decision, cancel, {}, result);
+        if(cancel&&cancel->load(std::memory_order_relaxed))return {};
+        if(status!=ElectricityStatus::Ok)return {status,cycle,false,{},{},{}};
     }
-    if(!result.withMining.numerator.subtract(result.withoutMining.numerator,&result.difference.numerator))
-        return {ElectricityStatus::Capacity,0,false,{},{},{}};
-    result.status=ElectricityStatus::Ok;
-    return result;
+    return finishComparison(std::move(result));
 }
 bool decodeTariffDeclaration(const JsonValue &root,TariffDeclaration *out,TariffProblem *problem){
     try{
