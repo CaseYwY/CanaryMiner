@@ -1,6 +1,7 @@
 """Open saved meter bills in the native idle and running Dashboard Settings terminals."""
 import argparse
 from contextlib import contextmanager
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -10,6 +11,7 @@ import struct
 import subprocess
 import tempfile
 import time
+from typing import NamedTuple
 
 from test_meter_bill_archive_cli import END, HOUR, frames, pack
 from test_meter_bill_named_cli import SCOPE, interval, plan, register, utc
@@ -25,6 +27,14 @@ FRAME_END = b'\x1b[K\x1b[J'
 ANSI = re.compile(rb'\x1b\[[0-9;?]*[A-Za-z]')
 CUTOFF = END + 2 * HOUR
 UTC_CLOCK = {'kind': 'utc', 'fixed_offset_seconds': 0}
+PREVIOUS_END = utc('2024-02-01')
+CURRENT_END = utc('2024-03-01')
+LINK_WARNING = b'The earlier file was not opened or verified.'
+LINK_LINES = (
+    f'Previous cycle verified: closed at {PREVIOUS_END} UTC ms'.encode(),
+    b'Previous closing supply estimate 4.000000 USD',
+    b'Cycle estimate at closing 3.125250 USD',
+)
 REPORT_LINES = (
     f'Review cutoff {CUTOFF} UTC ms'.encode(),
     f'Reviewed interval range [{END-HOUR}, {END}) UTC ms'.encode(),
@@ -112,6 +122,55 @@ def make_compared_archive(cli, directory):
     return output
 
 
+class CycleFiles(NamedTuple):
+    current: Path
+    previous: Path
+    unrelated: Path
+    damaged: Path
+
+
+def save_successor(cli, directory, current, previous, readings):
+    meter = directory / 'private next-register.json'
+    meter.write_text(json.dumps(readings), encoding='ascii')
+    result = subprocess.run([cli, 'meter-bill', '--next-cycle-review', previous.name,
+                             '--intervals', meter.name, '--as-of-utc-ms', str(CURRENT_END),
+                             '--save-review', current.name], cwd=directory, capture_output=True, timeout=10)
+    assert result.returncode == 0 and not result.stderr, result
+    meter.unlink()
+    return result.stdout
+
+
+def make_cycle_files(cli, directory):
+    begin = utc('2023-12-01')
+    first_end = utc('2024-01-01')
+    declaration = plan(begin, begin, first_end, UTC_CLOCK,
+                       {'monthly_day': 1, 'clock': UTC_CLOCK}, CURRENT_END)
+    declaration['schema_version'] = 13
+    declaration['restricted_credit'] = {
+        'accrued_import_subtotal': '0',
+        'lots': [{'expires_utc_ms': PREVIOUS_END + 1, 'amount': '11'}],
+    }
+    previous = directory / 'private-first.cmr'
+    readings = register([(begin, '1'), (first_end, '10'), (PREVIOUS_END, '14')])
+    report = save_bill(cli, directory, previous.name, PREVIOUS_END, declaration, readings)
+    assert report.index(b'Cycle estimate at closing 9.000000 USD') < report.index(b'Cycle estimate at closing 4.000000 USD')
+    assert report.index(b'Cash due after restricted credit 0.000000 USD') < report.index(b'Cash due after restricted credit 2.000000 USD')
+    # A legitimate bill with the same period, consumption and closing amount must still fail the link check.
+    unrelated = directory / 'private-alternate.cmr'
+    declaration['source_reference'] = 'another local declaration'
+    save_bill(cli, directory, unrelated.name, PREVIOUS_END, declaration, readings)
+    current = directory / 'private-second.cmr'
+    report = save_successor(cli, directory, current, previous,
+                            register([(PREVIOUS_END, '14'), (CURRENT_END, '17.12525')]))
+    assert LINK_LINES[2] in report, report
+    damaged = directory / 'private-damaged.cmr'
+    damaged.write_bytes(previous.read_bytes()[:-1])
+    files = CycleFiles(current, previous, unrelated, damaged)
+    for path in files:
+        path.chmod(0o400)
+    return files
+
+
 def make_supplier_archive(cli, root):
     # Momentum Energy, NSW/SA/QLD bill explainer, pp. 1-2 (2023):
     # https://www.momentumenergy.com.au/docs/default-source/default-document-library/bill-explainer-nsw-sa-qld.pdf
@@ -154,7 +213,9 @@ def assert_hidden(screen):
     assert not any(item in screen for item in (b' USD', b' kWh', b'Review cutoff ', b'Reviewed interval range',
                                                b'0.375000', b'0.750000', str(CUTOFF).encode(),
                                                b'102.307440', b'102.37', b'102.31', b'-0.06',
-                                               b' AUD', b'128.238', b'128.24')), screen
+                                               b' AUD', b'128.238', b'128.24', LINK_WARNING,
+                                               b'Previous cycle verified', b'Previous closing supply estimate',
+                                               str(PREVIOUS_END).encode(), str(CURRENT_END).encode())), screen
 
 
 @contextmanager
@@ -179,7 +240,8 @@ def terminal(command, root):
     private = (os.fsencode(root), b'quiet meter', b'truncated quiet', b'rehashed quiet',
                '账单'.encode(), SCOPE.encode(), b'private tariff', b'private intervals', b'private invoice',
                b'compared.cmr', b'supplier-sample.cmr', b'Momentum Energy', b'Smile Power Flexi sample',
-               b'QLD fixture clock', b'FORBIDDEN_DEVICE_SETUP')
+               b'QLD fixture clock', b'private-first', b'private-second', b'private-alternate', b'private-damaged',
+               b'FORBIDDEN_DEVICE_SETUP')
 
     def expect(*labels, private_frames=False):
         deadline = time.monotonic() + 10
@@ -227,7 +289,108 @@ def open_archive_page(send, expect):
     expect(TITLE, ENTER_PATH)
 
 
-def check_entry(cli, root, config, archive, truncated, forged, compared, supplier):
+def check_worker_frames(cli, root, bills):
+    pid = str(os.getpid()).encode('ascii')
+    current, previous = os.fsencode(bills.current), os.fsencode(bills.previous)
+    single = b'CM-METER-OPEN-1\n' + pid + b'\n'
+    paired = b'CM-METER-OPEN-2\n' + pid + b'\n'
+
+    def request(wire):
+        response = subprocess.run([cli, '--local-task-v1'], input=wire, cwd=root, capture_output=True, timeout=10)
+        assert response.returncode == 0 and not response.stderr, response
+        assert os.fsencode(root) not in response.stdout and SCOPE.encode() not in response.stdout
+        return response.stdout
+
+    assert LINK_WARNING in request(single + current)
+    verified = request(paired + current + b'\n' + previous)
+    assert verified.startswith(b'CM-METER-REPORT-1\n') and all(line in verified for line in LINK_LINES)
+    # The predecessor spans two settled cycles. Only its last closing belongs to this link.
+    assert [line for line in verified.splitlines() if line.startswith(b'Previous closing supply estimate')] == [LINK_LINES[1]]
+    assert [line for line in verified.splitlines() if line.startswith(b'Previous cash due')] == [
+        b'Previous cash due after restricted credit 2.000000 USD']
+    assert b'Previous net electricity cost after export payment' not in verified
+    assert LINK_WARNING not in verified
+    for malformed in (single + current + b'\n' + previous, paired + current,
+                      paired + current + b'\n', paired + current + b'\n' + current,
+                      paired + current + b'\n' + previous + b'\nextra',
+                      paired + current + b'\n' + b'a' * 4097,
+                      paired + current + b'\n' + previous.replace(b'.cmr', b'\0.cmr')):
+        assert request(malformed) == b'CM-METER-UNAVAILABLE-1\n'
+
+    with tempfile.TemporaryDirectory(prefix='canary-link-replay-') as scratch:
+        original = bills.previous.read_bytes()
+        cutoff, (tariff, intervals, exact) = frames(original)
+        rows = [json.loads(row) for row in exact.splitlines()]
+        assert len(rows) == 2 and rows[-1][10] is not None
+        rows[-1][10] = str(int(rows[-1][10]) + 1)
+        altered = b''.join(json.dumps(row, separators=(',', ':')).encode() + b'\n' for row in rows)
+        damaged = Path(scratch) / 'earlier.cmr'
+        damaged.write_bytes(pack(cutoff, [tariff, intervals, altered]))
+        # Rebind both the declared opening key and the link to the exact changed predecessor.
+        old_hash = sha256(original).hexdigest().encode()
+        new_hash = sha256(damaged.read_bytes()).hexdigest().encode()
+        body = bills.current.read_bytes()[:-65]
+        assert body.count(old_hash) == 2 and b'meter-next-' + old_hash in body
+        body = body.replace(old_hash, new_hash)
+        rebound = Path(scratch) / 'following.cmr'
+        rebound.write_bytes(body + sha256(body).hexdigest().encode() + b'\n')
+        unpaired = request(single + os.fsencode(rebound))
+        assert LINK_LINES[2] in unpaired and LINK_WARNING in unpaired
+        checked = subprocess.run([cli, 'meter-bill', '--open-review', rebound, '--previous-cycle', damaged],
+                                 cwd=root, capture_output=True, timeout=10)
+        assert checked.returncode == 3 and not checked.stdout
+        assert b'saved review amounts differ from the recalculated amounts' in checked.stderr, checked.stderr
+        assert request(paired + os.fsencode(rebound) + b'\n' + os.fsencode(damaged)) == b'CM-METER-UNAVAILABLE-1\n'
+
+        from test_meter_export_cli import export_tariff, paired as export_registers
+        directory = Path(scratch)
+        begin = utc('2024-01-01')
+        export_plan = export_tariff(begin, PREVIOUS_END, reset={'monthly_day': 1, 'clock': UTC_CLOCK},
+                                    rates_end=CURRENT_END)
+        old_export, new_export = directory / 'old-export.cmr', directory / 'new-export.cmr'
+        old_report = save_bill(cli, directory, old_export.name, PREVIOUS_END, export_plan,
+                               export_registers((begin, '0', '0'), (PREVIOUS_END, '4', '2.5')))
+        assert b'Net electricity cost at closing 9.500000 USD' in old_report
+        save_successor(cli, directory, new_export, old_export,
+                       export_registers((PREVIOUS_END, '4', '2.5'), (CURRENT_END, '7', '5')))
+        verified = request(paired + os.fsencode(new_export) + b'\n' + os.fsencode(old_export))
+        assert b'Previous closing supply estimate 12.000000 USD' in verified
+        assert b'Previous net electricity cost after export payment 9.500000 USD' in verified
+        assert b'Previous cash due after restricted credit' not in verified
+
+
+def check_linked_report(send, expect):
+    expect(READY, HIDDEN, private_frames=True)
+    send(b'i')
+    screen = expect(*LINK_LINES)
+    assert LINK_WARNING not in screen
+    send(b'i')
+    assert_hidden(expect(READY, HIDDEN))
+
+
+def check_link_entry(send, expect, bills):
+    send(b'o')
+    expect(b'Archive path', b'Path hidden (0 characters)', private_frames=True)
+    send(os.fsencode(bills.current) + b'\r')
+    expect(READY, HIDDEN, private_frames=True)
+    send(b'i')
+    single = expect(LINK_WARNING, LINK_LINES[2])
+    assert LINK_LINES[0] not in single and LINK_LINES[1] not in single
+    send(b'p')
+    assert_hidden(expect(b'Previous archive path', b'Path hidden (0 characters)'))
+    previous_path = os.fsencode(bills.previous)
+    send(previous_path)
+    masked = f'Path hidden ({len(previous_path)} characters)'.encode()
+    expect(masked, private_frames=True)
+    send(b'\x1b')
+    expect(TITLE, b'[Enter] Verify selected archive', private_frames=True)
+    send(b'p')
+    expect(b'Previous archive path', b'Path hidden (0 characters)', private_frames=True)
+    send(previous_path + b'\r')
+    check_linked_report(send, expect)
+
+
+def check_entry(cli, root, config, archive, truncated, forged, compared, supplier, bills):
     with terminal([cli, 'settings', '--config', config], root) as (send, expect):
         open_archive_page(send, expect)
 
@@ -272,9 +435,17 @@ def check_entry(cli, root, config, archive, truncated, forged, compared, supplie
             expect(*lines)
             send(b'i')
             assert_hidden(expect(READY, HIDDEN))
+        check_link_entry(send, expect, bills)
+        for invalid in (bills.unrelated, bills.damaged):
+            send(b'p')
+            expect(b'Previous archive path', private_frames=True)
+            submit(invalid)
+            expect(REFUSED, private_frames=True)
+            send(b'i')
+            expect(REFUSED, private_frames=True)
 
 
-def check_preselected(cli, root, config, archive):
+def check_preselected(cli, root, config, archive, bills):
     archive = archive.rename(root / '季度账单 q.cmr')
     before = snapshot(root)
     for verify in (False, True):
@@ -289,9 +460,26 @@ def check_preselected(cli, root, config, archive):
             send(b'\x1b')
             assert_hidden(expect(b'CanaryMiner / Settings', ROW))
         assert snapshot(root) == before
+    # Preselection keeps both private paths hidden; only Enter performs the explicit linked verification.
+    for current, previous, verify, valid in (
+            (bills.current, bills.previous, False, True),
+            (bills.current, bills.previous, True, True),
+            (bills.previous, bills.unrelated, True, False)):
+        with terminal([cli, 'settings', '--config', config, '--meter-review', current,
+                       '--previous-cycle', previous], root) as (send, expect):
+            expect(TITLE, b'Selected archive paths are hidden', b'[Enter] Verify both archives', private_frames=True)
+            if verify:
+                send(b'\r')
+                if valid:
+                    check_linked_report(send, expect)
+                else:
+                    expect(REFUSED, private_frames=True)
+            send(b'\x1b')
+            assert_hidden(expect(b'CanaryMiner / Settings', ROW))
+        assert snapshot(root) == before
 
 
-def check_dashboard(cli, fixture, root, state, archive, forged):
+def check_dashboard(cli, fixture, root, state, archive, forged, bills):
     (state / 'runtime-preferences.json').write_text(json.dumps(
         {'schema_version': 1, 'work_wait_ms': 0, 'history_enabled': False}), encoding='ascii')
     command = [fixture, '--meter-archive-session-test', state, cli]
@@ -313,6 +501,7 @@ def check_dashboard(cli, fixture, root, state, archive, forged):
                 expect(*REPORT_LINES)
                 send(b'i')
                 assert_hidden(expect(READY, HIDDEN))
+        check_link_entry(send, expect, bills)
         send(b'\x1b')
         expect(b'CanaryMiner / Settings', ROW)
         send(b'\x1b')
@@ -332,34 +521,42 @@ def main():
         state = root / 'state'
         state.mkdir()
         archive, truncated, forged = make_archives(cli, root)
+        bills = make_cycle_files(cli, root)
         if args.dashboard_fixture:
-            check_dashboard(cli, args.dashboard_fixture.resolve(strict=True), root, state, archive, forged)
+            check_dashboard(cli, args.dashboard_fixture.resolve(strict=True), root, state, archive, forged, bills)
             print('saved meter bill Dashboard PTY passed: ready and refusal without another key, '
-                  'two-cycle amounts revealed, running Dashboard restored, files preserved')
+                  'two-cycle amounts revealed, running Dashboard restored, files preserved; previous bill verified')
             return
         config = root / 'config.json'
         config.write_text(json.dumps({'schema_version': 1, 'state_dir': str(state)}), encoding='ascii')
         compared = make_compared_archive(cli, root)
         supplier = make_supplier_archive(cli, root)
         before = snapshot(root)
-        check_entry(cli, root, config, archive, truncated, forged, compared, supplier)
+        check_entry(cli, root, config, archive, truncated, forged, compared, supplier, bills)
         assert snapshot(root) == before
         if args.host_options:
+            check_worker_frames(cli, root, bills)
             for bad in (['settings', '--meter-review'],
                         ['settings', '--meter-review', '--no-energy'],
                         ['settings', '--meter-review', '--help'],
                         ['settings', '--meter-review', archive, '--meter-review', archive],
                         ['settings', '--meter-review', archive, '--intervals', archive],
+                        ['settings', '--previous-cycle', bills.previous],
+                        ['settings', '--meter-review', bills.current, '--previous-cycle'],
+                        ['settings', '--meter-review', bills.current,
+                         '--previous-cycle', bills.previous, '--previous-cycle', bills.unrelated],
                         ['status', '--meter-review', archive]):
                 result = subprocess.run([cli, *bad], cwd=root, capture_output=True, timeout=10)
                 assert result.returncode == 2 and result.stderr and not result.stdout
-                forbidden = (archive.name.encode(), b'FORBIDDEN_DEVICE_SETUP', b'interactive terminal')
+                forbidden = (archive.name.encode(), b'private-first', b'private-second', b'private-alternate',
+                             b'FORBIDDEN_DEVICE_SETUP', b'interactive terminal')
                 assert not any(value in result.stderr for value in forbidden), result.stderr
             assert snapshot(root) == before
-        check_preselected(cli, root, config, archive)
+        check_preselected(cli, root, config, archive, bills)
     print('saved meter bill Settings PTY passed: masked entry, exact two-cycle report, invoice difference, '
           'Momentum Energy public sample matched at 128.24 AUD, '
-          'Unicode preselection, cancel/reopen, corruption and rehashed amount refused, files preserved')
+          'Unicode preselection, cancel/reopen, corruption and rehashed amount refused, files preserved; '
+          'linked previous closing verified and invalid predecessors refused')
 
 
 if __name__ == '__main__':

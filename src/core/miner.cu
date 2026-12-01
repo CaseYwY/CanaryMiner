@@ -449,16 +449,20 @@ int main(int argc, char **argv) {
     GpuTuningPlatform tuningPlatform = currentGpuTuningPlatform();
     if (cli.command == Command::Status) return commandStatus(cfg, cli.ov.json);
     if (cli.command == Command::Settings) {
-        if (cli.help) { printf("canary-miner settings [--config FILE] [--meter-review FILE] [--language ID] [--format-locale ID] [--ascii-ui]\nEdit display/runtime/game/presentation requests without starting mining.\nSelect a saved .cmr bill with --meter-review and press Enter in Settings to verify it.\nEffective legacy English remains until all-domain native integration is available.\n"); return kExitOk; }
-        std::string meterArchiveSelection;
-        if (cli.meterReviewArg) {
-            const auto selected = nativeCliArguments(argc, argv, {{1, "settings"}, {cli.meterReviewArg - 1, "--meter-review"}})
-                ? nativeCliPathArgument(argc, argv, cli.meterReviewArg) : std::nullopt;
-            if (!selected || !meter_archive::validPathText(*selected)) {
-                std::fputs("settings: invalid meter archive path\n", stderr);
-                return kExitUsage;
-            }
-            meterArchiveSelection = *selected;
+        if (cli.help) { printf("canary-miner settings [--config FILE] [--meter-review FILE [--previous-cycle FILE]] [--language ID] [--format-locale ID] [--ascii-ui]\nEdit display/runtime/game/presentation requests without starting mining.\nSelect a saved .cmr bill with --meter-review. Add --previous-cycle to check its link to the previous bill. Press Enter in Settings to read the selected files.\nEffective legacy English remains until all-domain native integration is available.\n"); return kExitOk; }
+        meter_archive::Selection meterArchiveSelection;
+        const auto selectPath = [&](int index, const char *option, std::string &path) {
+            if (!index) return true;
+            if (!nativeCliArguments(argc, argv, {{1, "settings"}, {index - 1, option}})) return false;
+            auto selected = nativeCliPathArgument(argc, argv, index);
+            if (!selected || !meter_archive::validPathText(*selected)) return false;
+            path = std::move(*selected);
+            return true;
+        };
+        if (!selectPath(cli.meterReviewArg, "--meter-review", meterArchiveSelection.current) ||
+            !selectPath(cli.previousCycleArg, "--previous-cycle", meterArchiveSelection.previous)) {
+            std::fputs("settings: invalid meter archive path\n", stderr);
+            return kExitUsage;
         }
         if (!cli.rest.empty()) { fprintf(stderr, "settings: unsupported option; no mining was started\n"); return kExitUsage; }
         signal(SIGINT, onSignal);

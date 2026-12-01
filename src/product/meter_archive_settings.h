@@ -11,7 +11,7 @@
 
 namespace om {
 
-using MeterArchiveRead = std::function<std::string(const std::string &, const std::atomic<bool> &)>;
+using MeterArchiveRead = std::function<std::string(const meter_archive::Selection &, const std::atomic<bool> &)>;
 
 class MeterArchiveSettings {
 public:
@@ -23,9 +23,9 @@ public:
         visible = true;
     }
 
-    void openSelected(std::string path) {
+    void openSelected(std::string path, std::string previous = {}) {
         open();
-        path_ = std::move(path);
+        selection_ = {std::move(path), std::move(previous)};
         page_ = Page::Selected;
     }
 
@@ -49,16 +49,20 @@ public:
     // True requests the normal session stop. An editor owns all printable keys, including q/Q.
     bool key(int key) {
         poll();
-        if (key == 3 || (page_ != Page::Edit && (key == 'q' || key == 'Q'))) {
+        if (key == 3 || (!editing() && (key == 'q' || key == 'Q'))) {
             close();
             return true;
         }
-        if (page_ == Page::Edit) {
+        if (editing()) {
             edit(key);
         } else if (key == 27) {
             close();
         } else if (page_ == Page::Selected && (key == '\r' || key == '\n')) {
             submit();
+        } else if ((key == 'p' || key == 'P') &&
+                   (page_ == Page::Ready || page_ == Page::Selected || page_ == Page::Failed)) {
+            openSelected(std::move(selection_.current));
+            page_ = Page::EditPrevious;
         } else if (key == 'o' || key == 'O' || (page_ == Page::Initial && (key == '\r' || key == '\n'))) {
             open();
             page_ = Page::Edit;
@@ -89,19 +93,23 @@ public:
             if (height != 1) out += clip("Resize to 32x12. ^C stops.", width) + "\n";
             return out;
         }
-        if (page_ == Page::Edit) {
-            add("Archive path (.cmr)");
+        if (editing()) {
+            const bool previous = page_ == Page::EditPrevious;
+            const auto &path = previous ? selection_.previous : selection_.current;
+            add(previous ? "Previous archive path (.cmr)" : "Archive path (.cmr)");
             add("ASCII path; spaces are allowed.");
-            add("Unicode: settings --meter-review FILE");
-            if (reveal_) out += path_.substr(path_.size() > width ? path_.size() - width : 0) + "\n";
-            else add("Path hidden (" + std::to_string(path_.size()) + " characters)");
+            add(previous ? "Unicode: settings --meter-review FILE --previous-cycle FILE" :
+                           "Unicode: settings --meter-review FILE");
+            if (!previous && reveal_) out += path.substr(path.size() > width ? path.size() - width : 0) + "\n";
+            else add("Path hidden (" + std::to_string(path.size()) + " characters)");
             if (invalid_) add("Invalid path. Esc cancels this entry.");
             else if (waiting_) add("Previous read stopping. Try Enter again.");
-            add("[Enter] Verify  [F2] Show/hide path  [Esc] Cancel  [^C] Stop");
+            add(previous ? "[Enter] Verify both archives  [Esc] Cancel  [^C] Stop" :
+                           "[Enter] Verify  [F2] Show/hide path  [Esc] Cancel  [^C] Stop");
         } else if (page_ == Page::Ready) {
             add("Verified report ready");
             if (!reveal_) add("Private report hidden");
-            const auto footer = wrapText("[I] Show/hide  [Arrows/Pg] Scroll  [T/B] Top/end  [O] Open another archive  [Esc] Back  [Q/^C] Stop", width);
+            const auto footer = wrapText("[I] Show/hide  [Arrows/Pg] Scroll  [T/B] Top/end  [P] Select previous bill  [O] Open another archive  [Esc] Back  [Q/^C] Stop", width);
             if (reveal_) {
                 const size_t budget = height > 0 ? static_cast<size_t>(height) - 2 - footer.size() : 24;
                 renderReport(out, width, budget);
@@ -109,16 +117,24 @@ public:
             for (const auto &line : footer) out += line + "\n";
         } else {
             if (page_ == Page::Initial) {
-                add("Review one saved meter bill (.cmr).");
+                add("Review a saved meter bill (.cmr).");
+                add("After verification, P selects a previous bill.");
                 add("[Enter] Enter archive path");
             } else if (page_ == Page::Selected) {
-                add("Selected archive path is hidden");
-                add("[Enter] Verify selected archive  [O] Enter another path");
+                if (selection_.previous.empty()) {
+                    add("Selected archive path is hidden");
+                    add("[Enter] Verify selected archive");
+                } else {
+                    add("Selected archive paths are hidden");
+                    add("[Enter] Verify both archives");
+                }
+                if (waiting_) add("Previous read stopping. Try Enter again.");
+                add("[P] Select previous bill  [O] Enter another path");
             } else if (page_ == Page::Reading) {
                 add("Reading saved meter bill");
             } else {
                 add("Could not verify the saved meter bill");
-                add("[O] Open another archive");
+                add("[P] Select previous bill  [O] Open another archive");
             }
             add("[Esc] Back  [Q/^C] Stop");
         }
@@ -126,7 +142,7 @@ public:
     }
 
 private:
-    enum class Page { Initial, Selected, Edit, Reading, Failed, Ready };
+    enum class Page { Initial, Selected, Edit, EditPrevious, Reading, Failed, Ready };
     struct Job {
         std::atomic<bool> cancel{false}, done{false};
         std::string result;
@@ -138,7 +154,8 @@ private:
     };
     Page page_ = Page::Initial;
     bool reveal_ = false, invalid_ = false, waiting_ = false;
-    std::string path_, report_;
+    meter_archive::Selection selection_;
+    std::string report_;
     std::shared_ptr<Job> job_;
     mutable std::vector<size_t> rows_;
     mutable size_t width_ = 0, scroll_ = 0, maxScroll_ = 0;
@@ -146,21 +163,27 @@ private:
     void resetPage() {
         page_ = Page::Initial;
         reveal_ = invalid_ = waiting_ = false;
-        path_.clear();
+        selection_ = {};
         report_.clear();
         rows_.clear();
         width_ = scroll_ = maxScroll_ = 0;
     }
 
+    bool editing() const { return page_ == Page::Edit || page_ == Page::EditPrevious; }
+
     void edit(int key) {
-        if (key == 27) resetPage();
-        else if (key == kKeyF2) reveal_ = !reveal_;
+        const bool previous = page_ == Page::EditPrevious;
+        auto &path = previous ? selection_.previous : selection_.current;
+        if (key == 27) {
+            if (previous) openSelected(std::move(selection_.current));
+            else resetPage();
+        } else if (key == kKeyF2 && !previous) reveal_ = !reveal_;
         else if (key == '\r' || key == '\n') {
-            if (!invalid_ && !path_.empty()) submit();
+            if (!invalid_ && !path.empty()) submit();
         } else if (key == 8 || key == 127) {
-            if (!path_.empty()) path_.pop_back();
+            if (!path.empty()) path.pop_back();
         } else if (key >= 32 && key <= 126) {
-            if (path_.size() < meter_archive::pathLimit) path_ += static_cast<char>(key);
+            if (path.size() < meter_archive::pathLimit) path += static_cast<char>(key);
             else invalid_ = true;
         } else if (key > 0 && key < 256) {
             invalid_ = true; // Never submit a prefix or silently drop an unrepresentable byte.
@@ -174,18 +197,16 @@ private:
         }
         reveal_ = false;
         page_ = Page::Failed;
-        auto path = std::move(path_);
-        path_.clear();
         if (!read) return;
         try {
             auto owned = std::make_shared<Job>();
             auto *job = owned.get();
             const auto epoch = nativeProcessAdmissionEpoch();
-            job->worker = std::thread([job, reader = read, path = std::move(path), epoch] {
+            job->worker = std::thread([job, reader = read, selection = selection_, epoch] {
                 NativeProcessScope original(epoch);
                 try {
                     if (nativeProcessEpochCurrent(epoch) && !job->cancel.load()) {
-                        auto report = reader(path, job->cancel);
+                        auto report = reader(selection, job->cancel);
                         if (!job->cancel.load() && nativeProcessEpochCurrent(epoch) && meter_archive::validReport(report))
                             job->result = std::move(report);
                     }

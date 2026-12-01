@@ -52,16 +52,17 @@ static void savedMeterBillTests() {
     settings.field = 5;
     settings.groupsFocused = false;
     auto &page = settings.meterArchive;
-    page.read = [&](const std::string &path, const std::atomic<bool> &) {
+    page.read = [&](const meter_archive::Selection &selection, const std::atomic<bool> &) {
         ++calls;
-        if (path == "first.cmr") {
+        if (selection.current == "first.cmr" && selection.previous == "prior q.cmr") {
             entered.store(true);
             const auto deadline = std::chrono::steady_clock::now() + 3s;
             while (!release.load() && std::chrono::steady_clock::now() < deadline) std::this_thread::sleep_for(1ms);
             exited.store(true);
             return std::string("PRIVATE FIRST\n");
         }
-        return std::string("PRIVATE SECOND\n");
+        return selection.current == "second q.cmr" && selection.previous.empty()
+            ? std::string("PRIVATE SECOND\n") : std::string{};
     };
     const auto waitFor = [&](const auto &condition) {
         const auto deadline = std::chrono::steady_clock::now() + 3s;
@@ -74,7 +75,10 @@ static void savedMeterBillTests() {
     };
     settings.key('\r', {});
     CHECK(page.visible && calls.load() == 0);
-    page.openSelected("first.cmr");
+    page.openSelected("first.cmr", "prior q.cmr");
+    const auto selected = page.render(80, 24, ColorLevel::None);
+    CHECK(selected.find("Verify both archives") != std::string::npos && calls.load() == 0);
+    CHECK(selected.find("first.cmr") == std::string::npos && selected.find("prior q.cmr") == std::string::npos);
     settings.key('\r', {});
     CHECK(waitFor([&] { return entered.load(); }));
     settings.key(27, {});

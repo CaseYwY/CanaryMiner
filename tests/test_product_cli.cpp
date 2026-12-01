@@ -37,6 +37,25 @@ int main() {
     CHECK(parseArgs({"--pool", "f2pool", "-u", "prl1abc.rig1"}).command == Command::Run);
     CHECK(parseArgs({"run", "-o", "f2pool"}).command == Command::Run);
     CHECK(parseArgs({"settings"}).command == Command::Settings);
+    {
+        const auto pair = parseArgs({"settings", "--previous-cycle", "previous bill.cmr", "--ascii-ui",
+                                     "--meter-review", "current.cmr"});
+        CHECK(pair.command == Command::Settings && pair.previousCycleArg == 3 && pair.meterReviewArg == 6);
+        const auto solo = parseArgs({"settings", "--meter-review", "current.cmr"});
+        CHECK(solo.command == Command::Settings && solo.meterReviewArg == 3 && !solo.previousCycleArg);
+        for (const std::vector<std::string> &args : std::vector<std::vector<std::string>>{
+                 {"settings", "--previous-cycle", "old.cmr", "--help"},
+                 {"settings", "--meter-review", "now.cmr", "--previous-cycle", "--ascii-ui"},
+                 {"settings", "--meter-review", "now.cmr", "--previous-cycle", ""},
+                 {"settings", "--meter-review", "now.cmr", "--previous-cycle=old.cmr"},
+                 {"settings", "--meter-review", "now.cmr", "--previous-cycle", "old.cmr", "--previous-cycle", "other.cmr"},
+                 {"settings", "--meter-review", "now.cmr", "--previous-cycles", "old.cmr"},
+                 {"run", "--previous-cycle", "old.cmr"}}) {
+            std::string error;
+            parseArgs(args, &error);
+            CHECK(!error.empty() && error.find(".cmr") == std::string::npos);
+        }
+    }
     CHECK(parseArgs({"--no-history"}).ov.noHistory);
     CHECK(parseArgs({"settings", "--help"}).help);
     CHECK(contains(productHelpText(), "canary-miner settings"));

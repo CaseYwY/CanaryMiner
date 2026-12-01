@@ -7,10 +7,15 @@
 
 namespace om::meter_archive {
 inline constexpr char requestPrefix[] = "CM-METER-OPEN-1\n";
+inline constexpr char linkedRequestPrefix[] = "CM-METER-OPEN-2\n";
 inline constexpr char reportPrefix[] = "CM-METER-REPORT-1\n";
 inline constexpr char unavailable[] = "CM-METER-UNAVAILABLE-1\n";
 inline constexpr size_t pathLimit = 4096;
 inline constexpr auto frameProfile = LocalTaskFrameProfile::MeterArchive;
+
+struct Selection {
+    std::string current, previous;
+};
 
 inline bool validPathText(std::string_view text) {
     if (text.empty() || text.size() > pathLimit || !validUtf8(text)) return false;
@@ -22,21 +27,35 @@ inline bool validPathText(std::string_view text) {
     return true;
 }
 
-inline bool decodeRequest(const std::string &wire, uint64_t &parent, std::filesystem::path &path) {
+inline bool decodePath(std::string_view filename, std::filesystem::path &path) {
+    if (!validPathText(filename)) return false;
+    auto selected = std::filesystem::u8path(filename.begin(), filename.end());
+    if (!localTaskPath(selected) || selected.extension() != ".cmr") return false;
+    path = std::move(selected);
+    return true;
+}
+
+inline bool decodeRequest(const std::string &wire, uint64_t &parent, std::filesystem::path &path,
+                          std::filesystem::path &previous) {
     const std::string_view bytes(wire);
     constexpr size_t begin = sizeof(requestPrefix) - 1;
-    if (bytes.substr(0, begin) != requestPrefix) return false;
+    static_assert(sizeof(requestPrefix) == sizeof(linkedRequestPrefix));
+    const bool linked = bytes.substr(0, begin) == linkedRequestPrefix;
+    if (!linked && bytes.substr(0, begin) != requestPrefix) return false;
     const auto end = bytes.find('\n', begin);
     if (end == bytes.npos || end == begin || bytes[begin] == '0') return false;
     uint32_t pid = 0;
     const auto parsed = std::from_chars(bytes.data() + begin, bytes.data() + end, pid);
     if (parsed.ec != std::errc{} || parsed.ptr != bytes.data() + end || !pid) return false;
-    const auto filename = bytes.substr(end + 1);
-    if (!validPathText(filename)) return false;
-    const auto selected = std::filesystem::u8path(filename.begin(), filename.end());
-    if (!localTaskPath(selected) || selected.extension() != ".cmr") return false;
+    const auto filenames = bytes.substr(end + 1);
+    const auto separator = filenames.find('\n');
+    if (linked != (separator != filenames.npos)) return false;
+    std::filesystem::path currentPath, previousPath;
+    if (!decodePath(filenames.substr(0, separator), currentPath)) return false;
+    if (linked && (!decodePath(filenames.substr(separator + 1), previousPath) || currentPath == previousPath)) return false;
     parent = pid;
-    path = selected;
+    path = std::move(currentPath);
+    previous = std::move(previousPath);
     return true;
 }
 
