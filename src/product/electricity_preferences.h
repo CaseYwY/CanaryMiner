@@ -7,6 +7,7 @@ struct ElectricityPreferences {
     bool collectEnergy=false, showEnergy=true, tariffEnabled=false, exclusionsAcknowledged=false;
     unsigned recordIntervalMs=1000, maximumGapMs=5000;
     std::string country, region, supplier, product, version, currency, ratePerKwh;
+    std::string sessionTariffKey; // empty uses the existing flat-rate controls
     bool fixedStandardTime=false;
     int fixedOffsetSeconds=0;
     uint64_t effectiveFromUtc=0, effectiveThroughUtc=0, confirmedUtc=0;
@@ -14,7 +15,8 @@ struct ElectricityPreferences {
         return collectEnergy==b.collectEnergy && showEnergy==b.showEnergy && tariffEnabled==b.tariffEnabled && exclusionsAcknowledged==b.exclusionsAcknowledged &&
             recordIntervalMs==b.recordIntervalMs && maximumGapMs==b.maximumGapMs && country==b.country && region==b.region && supplier==b.supplier && product==b.product &&
             version==b.version && currency==b.currency && ratePerKwh==b.ratePerKwh && fixedStandardTime==b.fixedStandardTime && fixedOffsetSeconds==b.fixedOffsetSeconds &&
-            effectiveFromUtc==b.effectiveFromUtc && effectiveThroughUtc==b.effectiveThroughUtc && confirmedUtc==b.confirmedUtc;
+            effectiveFromUtc==b.effectiveFromUtc && effectiveThroughUtc==b.effectiveThroughUtc && confirmedUtc==b.confirmedUtc &&
+            sessionTariffKey==b.sessionTariffKey;
     }
     bool operator!=(const ElectricityPreferences &b) const { return !(*this==b); }
 };
@@ -23,8 +25,8 @@ inline bool sameElectricityDeclaration(const ElectricityPreferences &a,const Ele
         a.ratePerKwh==b.ratePerKwh && a.fixedStandardTime==b.fixedStandardTime && a.fixedOffsetSeconds==b.fixedOffsetSeconds &&
         a.effectiveFromUtc==b.effectiveFromUtc && a.effectiveThroughUtc==b.effectiveThroughUtc;
 }
-inline bool electricityLabel(const std::string &s) {
-    if(s.size()>64)return false;
+inline bool electricityLabel(const std::string &s,size_t maxLength=64) {
+    if(s.size()>maxLength)return false;
     for(unsigned char c:s)if(c<32 || c>126)return false; // native ASCII editor only until reviewed UTF-8/cell/RTL infrastructure
     return s.empty() || (s.front()!=' ' && s.back()!=' ');
 }
@@ -42,14 +44,26 @@ inline bool canonicalElectricityRate(const std::string &input, std::string *out)
     while(!fraction.empty()&&fraction.back()=='0')fraction.pop_back();
     *out=(negative&&(integer!="0"||!fraction.empty())?"-":"")+integer+(fraction.empty()?"":"."+fraction); return true;
 }
-inline bool electricityPreferencesValid(const ElectricityPreferences &p,std::string *error=nullptr) {
-    auto fail=[&](const char *s){if(error)*error=s; return false;};
+enum class SessionTariffProblem { None, InvalidKey, ConflictingSources, MissingConfirmation };
+inline bool electricityPreferencesValid(const ElectricityPreferences &p,std::string *error=nullptr,
+                                       SessionTariffProblem *planProblem=nullptr) {
+    if(planProblem)*planProblem=SessionTariffProblem::None;
+    auto fail=[&](const char *s,SessionTariffProblem problem=SessionTariffProblem::None){
+        if(error)*error=s;
+        if(planProblem)*planProblem=problem;
+        return false;
+    };
     if(p.recordIntervalMs<500 || p.recordIntervalMs>60000 || p.maximumGapMs<p.recordIntervalMs || p.maximumGapMs>60000)return fail("Energy selection: 500..60000 ms; maximum gap must be >= selection and <=60000 ms.");
     for(const auto *label:{&p.country,&p.region,&p.supplier,&p.product,&p.version})if(!electricityLabel(*label))return fail("Use <=64 printable ASCII characters with no surrounding space; no account/credential identifiers.");
     if(!p.currency.empty() && (p.currency.size()!=3 || p.currency.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ")!=std::string::npos))return fail("Currency must be an explicit three-uppercase-letter identifier; no symbol, peg or FX inference.");
     if(p.fixedOffsetSeconds < -64800 || p.fixedOffsetSeconds>64800 || p.fixedOffsetSeconds%60 || (!p.fixedStandardTime&&p.fixedOffsetSeconds))return fail("Choose UTC (offset 0) or a fixed STANDARD offset in whole minutes within +/-18 hours; no DST inference.");
     if(p.effectiveFromUtc>253402300799ULL || p.effectiveThroughUtc>253402300799ULL || p.confirmedUtc>253402300799ULL)return fail("Electricity UTC seconds are outside the supported range.");
     std::string normalized;
+    if(!p.sessionTariffKey.empty()){
+        if(!electricityLabel(p.sessionTariffKey,128))return fail("Use the exact saved tariff plan key, up to 128 printable characters.",SessionTariffProblem::InvalidKey);
+        if(p.tariffEnabled)return fail("Choose either the saved tariff plan or the flat board rate.",SessionTariffProblem::ConflictingSources);
+        if(!p.exclusionsAcknowledged||!p.confirmedUtc)return fail("A saved plan needs confirmed energy-only exclusions.",SessionTariffProblem::MissingConfirmation);
+    }
     if(!p.ratePerKwh.empty() && (!canonicalElectricityRate(p.ratePerKwh,&normalized)||normalized!=p.ratePerKwh))return fail("Rate must be a canonical signed decimal (<=38 digits / <=18 decimals); zero is valid.");
     if(p.tariffEnabled) {
         if(p.country.empty()||p.region.empty()||p.supplier.empty()||p.product.empty()||p.version.empty()||p.currency.empty()||p.ratePerKwh.empty())return fail("Enabled tariff needs country, region, supplier, product, version, currency and an explicit rate (zero allowed).");
@@ -59,30 +73,41 @@ inline bool electricityPreferencesValid(const ElectricityPreferences &p,std::str
     }
     return true;
 }
-inline bool confirmElectricityPreferences(ElectricityPreferences *p,uint64_t nowUtc,std::string *error) {
+inline bool confirmElectricityPreferences(ElectricityPreferences *p,uint64_t nowUtc,std::string *error,
+                                         SessionTariffProblem *planProblem=nullptr) {
+    if(planProblem)*planProblem=SessionTariffProblem::None;
     if(!p||!nowUtc||nowUtc>253402300799ULL){if(error)*error="UTC clock unavailable; electricity settings unchanged."; return false;}
     auto value=*p; value.confirmedUtc=nowUtc;
-    if(!electricityPreferencesValid(value,error))return false;
+    if(!electricityPreferencesValid(value,error,planProblem))return false;
     *p=std::move(value); return true;
 }
 inline std::string electricityPreferencesJson(const ElectricityPreferences &p) {
-    return "{\n\"schema_version\":1,\"rule_model\":\"flat_energy_only\",\"measurement_basis\":\"gpu_board_proxy\",\n\"collect_energy\":"+std::string(p.collectEnergy?"true":"false")+
+    return "{\n\"schema_version\":1,\"rule_model\":"+jsonQuote(p.sessionTariffKey.empty()?"flat_energy_only":"saved_unit_price_plan")+
+        ",\"measurement_basis\":\"gpu_board_proxy\",\n\"collect_energy\":"+std::string(p.collectEnergy?"true":"false")+
         ",\"show_energy\":"+(p.showEnergy?"true":"false")+",\"tariff_enabled\":"+(p.tariffEnabled?"true":"false")+",\"exclusions_acknowledged\":"+(p.exclusionsAcknowledged?"true":"false")+
         ",\n\"record_interval_ms\":"+std::to_string(p.recordIntervalMs)+",\"maximum_gap_ms\":"+std::to_string(p.maximumGapMs)+",\n\"country\":"+jsonQuote(p.country)+",\"region\":"+jsonQuote(p.region)+
         ",\"supplier\":"+jsonQuote(p.supplier)+",\"product\":"+jsonQuote(p.product)+",\"version\":"+jsonQuote(p.version)+",\"currency\":"+jsonQuote(p.currency)+",\"rate_per_kwh\":"+jsonQuote(p.ratePerKwh)+
         ",\n\"clock\":"+jsonQuote(p.fixedStandardTime?"fixed_standard":"utc")+",\"fixed_offset_seconds\":"+std::to_string(p.fixedOffsetSeconds)+",\"effective_from_utc\":"+std::to_string(p.effectiveFromUtc)+
-        ",\"effective_through_utc\":"+std::to_string(p.effectiveThroughUtc)+",\"confirmed_utc\":"+std::to_string(p.confirmedUtc)+"\n}\n";
+        ",\"effective_through_utc\":"+std::to_string(p.effectiveThroughUtc)+",\"confirmed_utc\":"+std::to_string(p.confirmedUtc)+
+        (p.sessionTariffKey.empty()?std::string{}:",\"session_tariff_key\":"+jsonQuote(p.sessionTariffKey))+"\n}\n";
 }
 inline bool parseElectricityPreferences(const std::string &text,ElectricityPreferences *out,std::string *error) {
     auto fail=[&](const char *s){if(error)*error=s; return false;};
     JsonValue root;
     if(!out||text.size()>8192||!parseJsonStrict(text,&root,nullptr)||!root.isObject())return fail("Invalid electricity preferences; file preserved.");
     const char *keys[]={"schema_version","rule_model","measurement_basis","collect_energy","show_energy","tariff_enabled","exclusions_acknowledged","record_interval_ms","maximum_gap_ms","country","region","supplier","product","version","currency","rate_per_kwh","clock","fixed_offset_seconds","effective_from_utc","effective_through_utc","confirmed_utc"};
-    if(root.members.size()!=21)return fail("Missing/unknown electricity preference; no rules are silently flattened.");
+    const auto *schedule=root.find("session_tariff_key");
+    if(root.members.size()!=(schedule?22u:21u))return fail("Missing/unknown electricity preference; no rules are silently flattened.");
     for(const auto *key:keys)if(!root.find(key))return fail("Missing/unknown electricity preference; file preserved.");
     uint64_t schema=0,selection=0,gap=0; ElectricityPreferences p;
+    if(schedule){
+        if(!schedule->isString()||schedule->text.empty())return fail("Saved session tariff key must be a nonempty string.");
+        p.sessionTariffKey=schedule->text;
+    }
     auto is=[&](const char *key,const char *value){const auto *v=root.find(key);return v->isString()&&v->text==value;};
-    if(!root.find("schema_version")->asUint64(&schema)||schema!=1||!is("rule_model","flat_energy_only")||!is("measurement_basis","gpu_board_proxy"))return fail("Unsupported electricity schema/model/basis; file preserved.");
+    if(!root.find("schema_version")->asUint64(&schema)||schema!=1||
+       !is("rule_model",schedule?"saved_unit_price_plan":"flat_energy_only")||!is("measurement_basis","gpu_board_proxy"))
+        return fail("Unsupported electricity schema/model/basis; file preserved.");
     for(const auto &item:std::vector<std::pair<const char *,bool *>>{{"collect_energy",&p.collectEnergy},{"show_energy",&p.showEnergy},{"tariff_enabled",&p.tariffEnabled},{"exclusions_acknowledged",&p.exclusionsAcknowledged}}) {
         const auto *v=root.find(item.first); if(!v->isBool())return fail("Invalid electricity toggle type."); *item.second=v->boolean;
     }

@@ -10,7 +10,21 @@ std::string unisolate(std::string text){for(const auto *mark:{u8"\u2066",u8"\u20
 std::string unpaint(const std::string &text){std::string result;for(std::size_t i=0;i<text.size();){if(text[i]!='\x1b'){result+=text[i++];continue;}
     CHECK(i+1<text.size()&&text[i+1]=='[');i+=2;while(i<text.size()&&((text[i]>='0'&&text[i]<='9')||text[i]==';'))++i;CHECK(i<text.size()&&text[i]=='m');if(i<text.size())++i;}return result;}
 void catalog(){
-    CHECK(i18n::electricityContextMessageKeyCount==11&&i18n::electricityContextLocalePacks().size()==16);std::set<std::string> identities;
+    CHECK(i18n::electricityContextMessageKeyCount==18&&i18n::electricityContextLocalePacks().size()==16);std::set<std::string> identities;
+    for(std::size_t i=11;i<i18n::electricityContextMessageKeyCount;++i){
+        const auto key=static_cast<Key>(i);
+        const auto source=i18n::electricityContextMessage("en",key),fallback=i18n::electricityContextMessage("zh-Hans",key);
+        CHECK(!source.text.empty()&&!source.fallback&&fallback.fallback&&fallback.locale=="en"&&fallback.text==source.text);
+        CHECK(identities.insert(std::string(i18n::electricityContextMessageKeyName(key))).second);
+    }
+    const std::string longKey(128,'x');
+    CHECK(i18n::electricityContextEnglish(Key::PlanChanged,{{"old_plan",longKey},{"plan","{old_plan}"}})==
+          "Saved tariff plan: "+longKey+" -> {old_plan}");
+    CHECK(i18n::electricityContextEnglish(Key::PlanKey,{{"plan",longKey+"x"}}).empty());
+    TerminalElectricityContextMessageRequest plan;plan.language="zh-Hans";plan.key=Key::PlanKey;
+    plan.arguments.push_back({"plan",{{longKey,{},true},Tone::Red}});
+    TerminalTextPolicy policy;policy.columns=256;TerminalMessageLine line;
+    CHECK(layoutTerminalElectricityContextMessage(plan,policy,&line)&&line.metadata.languageFallback&&line.line.line.text.find(longKey)!=std::string::npos);
     const std::array<std::string,11> english={{"Field {position}/17 | configured next-session defaults","Model/basis: flat ENERGY-ONLY / GPU BOARD proxy; clock {clock}, offset {offset} seconds.","Declared effective UTC: {from} to {through} (end exclusive).","Declared effective UTC: {from} to not supplied (end exclusive).","Declared effective UTC: not supplied to {through} (end exclusive).","Declared effective UTC: not supplied to not supplied (end exclusive).","Current session collection: on","Current session collection: off/no active session","Current collection: off (--no-energy)","Current collection: on (frozen session defaults)","Current collection: off/no active session"}};
     for(std::size_t key=0;key<11;++key){const auto k=static_cast<Key>(key);CHECK(identities.insert(std::string(i18n::electricityContextMessageKeyName(k))).second&&i18n::electricityContextMessageKeyName(k).find("electricity.context.")==0&&i18n::electricityContextMessage("en",k).text==english[key]);}
     for(std::size_t p=0;p<16;++p){const auto &pack=i18n::electricityContextLocalePacks()[p];const auto &common=i18n::localePacks()[p];CHECK(pack.id==common.id&&pack.review==common.review&&pack.rtl==common.rtl);

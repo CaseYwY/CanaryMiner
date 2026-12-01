@@ -958,9 +958,14 @@ ElectricityStatus timeRate(const TariffPlan &p, const TariffRevision &r, int64_t
     if (tierRegister) *tierRegister = r.baseTierRegister;
     if (r.timeMode == TimeRateMode::Dynamic) {
         const auto found = std::lower_bound(r.dynamic.begin(),r.dynamic.end(),now,[](const DynamicRate &d, int64_t t){return d.endUtcMs <= t;});
-        if (found == r.dynamic.end() || found->beginUtcMs > now) return ElectricityStatus::MissingPrice;
+        if (found == r.dynamic.end()) return ElectricityStatus::MissingPrice;
+        if (found->beginUtcMs > now) {
+            cut(found->beginUtcMs,now,next);
+            return ElectricityStatus::MissingPrice;
+        }
+        cut(found->endUtcMs,now,next);
         if (found->publishedUtcMs > decision) return ElectricityStatus::NotYetKnown;
-        rate = found->ratePerKwh; cut(found->endUtcMs,now,next);
+        rate = found->ratePerKwh;
     }
     if (r.timeMode == TimeRateMode::Calendar) {
         const CalendarRate *winner = nullptr;
@@ -1138,6 +1143,19 @@ ElectricityStatus validateTaxEnergy(const TariffPlan &plan, const BillOpening &o
 }
 
 }  // namespace
+
+ElectricityStatus tariffUnitRateAt(const TariffPlan &plan,int64_t at,int64_t decision,ExactDecimal &rate,int64_t &limit) {
+    const auto revision = std::lower_bound(plan.revisions.begin(),plan.revisions.end(),at,
+        [](const TariffRevision &row,int64_t time){return row.endUtcMs<=time;});
+    if(revision==plan.revisions.end())return ElectricityStatus::Unavailable;
+    if(at<revision->beginUtcMs){
+        limit=(std::min)(limit,revision->beginUtcMs);
+        return ElectricityStatus::Unavailable;
+    }
+    limit=(std::min)(limit,revision->endUtcMs);
+    CivilStamp stamp;
+    return timeRate(plan,*revision,at,decision,rate,limit,stamp);
+}
 
 ElectricityStatus validateTariffImportWindow(const TariffPlan &plan, int64_t begin, int64_t end,
                                              int64_t decision, const std::function<bool()> &stopped) {

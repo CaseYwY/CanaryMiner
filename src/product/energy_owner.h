@@ -22,7 +22,8 @@ struct SessionEnergySnapshot {
 class SessionEnergySink {
    public:
     virtual ~SessionEnergySink()=default;
-    virtual bool start(uint64_t generation,uint64_t utcMs,uint64_t monotonicMs,unsigned channels,const ElectricityPreferences &preferences,PowerOrigin origin)=0;
+    virtual bool start(uint64_t generation,uint64_t utcMs,uint64_t monotonicMs,unsigned channels,const ElectricityPreferences &preferences,
+                       PowerOrigin origin,std::string tariffDocument={})=0;
     virtual EnergyAdmission submit(uint64_t generation,SessionPowerInput input)=0;
     virtual void requestStop()=0; // in-memory revocation only
     virtual void stop()=0; // join outside mining/render/safety loop

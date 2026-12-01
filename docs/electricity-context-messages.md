@@ -2,6 +2,8 @@
 
 M-I18N/M-UI; R-I18N-001/002; T-I18N/T-UI/T-CONFIG/T-PRIVACY; D-138.
 
+The saved session tariff adds seven typed rows for selecting, changing and displaying its plan key. The new rows use the catalog's English fallback. The `plan` and `old_plan` parameters have the tariff declaration's 128-byte bound. Other invariant context parameters keep their 64-byte limit.
+
 **English-only native extraction and independent typed drafts.** Eleven stable `electricity.context.*` keys in sixteen packs
 (176 templates/texts) cover field position, complete flat-model/clock/offset description, four effective-start/end presence
 forms, current-session collection and browse collection/CLI/frozen-default states. Non-English entries remain machine-
