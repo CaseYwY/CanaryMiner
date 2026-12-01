@@ -590,7 +590,7 @@ inline std::string productHelpText() {
         "       --allow-public-candles        also allow hourly Dashboard candles with either quote flag\n"
         "       --allow-public-hour-only      allow hourly Dashboard candles for this launch\n"
         "       --kraken-fallback             also allow Kraken FX candles for an incomplete Coinbase hour\n"
-        "       --market-dns-server IP|cloudflare-doh  choose a resolver for this run's authorized Dashboard feeds\n"
+        "       --market-dns-server IP|system|cloudflare-doh  override the resolver for this run's authorized Dashboard feeds\n"
         "       --no-energy                   disable optional session energy recording; safety telemetry stays\n"
         "       --language ID                 requested message language; never infers format/currency/timezone\n"
         "       --format-locale ID            independent requested number/date style; no implicit Save\n"

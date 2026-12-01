@@ -101,13 +101,15 @@ static void storeTests(const std::filesystem::path &directory) {
     CHECK(parseRuntimePreferences(runtimePreferencesJson(value), &value, &error));
     CHECK(parseRuntimePreferences("{\"schema_version\":1}", &value, &error) && value.workWaitMs == 0 && value.historyEnabled &&
           !value.economicModeRequested && !value.publicTickersRequested && value.marketRefresh == MarketRefresh{} &&
-          value.economicMarketTiming == EconomicMarketTiming{});
+          value.economicMarketTiming == EconomicMarketTiming{} && !value.publicMarketCloudflareDoh);
     for (const auto &text : {"{}", "[]", "{\"schema_version\":2}", "{\"schema_version\":1,\"work_wait_ms\":1001}",
             "{\"schema_version\":1,\"work_wait_ms\":-1}", "{\"schema_version\":1,\"work_wait_ms\":1.5}",
             "{\"schema_version\":1,\"history_enabled\":1}", "{\"schema_version\":1,\"schema_version\":1}",
             "{\"schema_version\":1,\"economic_mode_requested\":1}",
             "{\"schema_version\":1,\"public_tickers_requested\":\"on\"}",
             "{\"schema_version\":1,\"public_tickers_requested\":true,\"public_tickers_requested\":false}",
+            "{\"schema_version\":1,\"public_market_cloudflare_doh\":\"cloudflare-doh\"}",
+            "{\"schema_version\":1,\"public_market_cloudflare_doh\":true,\"public_market_cloudflare_doh\":false}",
             "{\"schema_version\":1,\"public_quote_refresh_seconds\":0}",
             "{\"schema_version\":1,\"public_quote_refresh_seconds\":1.5}",
             "{\"schema_version\":1,\"public_hour_refresh_seconds\":true}",
@@ -141,6 +143,7 @@ static void storeTests(const std::filesystem::path &directory) {
     value.historyEnabled = false;
     value.economicModeRequested = true;
     value.publicTickersRequested = true;
+    value.publicMarketCloudflareDoh = true;
     value.marketRefresh = {1, 86400};
     value.economicMarketTiming = {60, 719};
     CHECK(store.save(value, &error));
@@ -153,10 +156,11 @@ static void storeTests(const std::filesystem::path &directory) {
     RuntimePreferencesStore second(path);
     RuntimePreferences loaded;
     CHECK(second.load(&loaded, &error) && loaded == value);
-    CHECK(loaded.economicModeRequested && loaded.publicTickersRequested);
+    CHECK(loaded.economicModeRequested && loaded.publicTickersRequested && loaded.publicMarketCloudflareDoh);
     value.workWaitMs = 50;
     value.economicModeRequested = false;
     value.publicTickersRequested = false;
+    value.publicMarketCloudflareDoh = false;
     value.marketRefresh = {};
     value.economicMarketTiming = {};
     CHECK(store.save(value, &error));
@@ -164,6 +168,7 @@ static void storeTests(const std::filesystem::path &directory) {
     CHECK(second.load(&loaded, &error) && loaded == value);
     CHECK(runtimePreferencesJson(loaded).find("economic_mode_requested") == std::string::npos);
     CHECK(runtimePreferencesJson(loaded).find("public_tickers_requested") == std::string::npos);
+    CHECK(runtimePreferencesJson(loaded).find("public_market_cloudflare_doh") == std::string::npos);
     CHECK(runtimePreferencesJson(loaded).find("public_quote_refresh_seconds") == std::string::npos);
     CHECK(runtimePreferencesJson(loaded).find("public_hour_refresh_seconds") == std::string::npos);
     CHECK(runtimePreferencesJson(loaded).find("economic_market_refresh_seconds") == std::string::npos);
@@ -191,7 +196,8 @@ static void publicTickerTests() {
     root.group=3;
     root.groupsFocused=false;
     root.field=2;
-    CHECK(root.fields()==5 && root.key('\r',{})==SettingsResult::OpenRuntime);
+    CHECK(root.fields() == 6);
+    CHECK(root.key('\r', {}) == SettingsResult::OpenRuntime);
     CHECK(root.runtimeSection()==RuntimeSettingsSection::PublicTickers);
     RuntimeContext context;
     context.running=true;
@@ -306,6 +312,44 @@ static void marketRefreshTests(const std::filesystem::path &directory) {
     CHECK(effectiveRuntimePreferences(reloaded,context).marketRefresh==reloaded.marketRefresh);
 }
 
+static void marketDnsTests(const std::filesystem::path &directory) {
+    SettingsPanel root;
+    root.open({});
+    root.group = 3;
+    root.groupsFocused = false;
+    root.field = 4;
+    root.key(kKeyDown, {});
+    CHECK(root.field == 5 && root.runtimeSection() == RuntimeSettingsSection::MarketDns);
+    CHECK(root.render(80, 16, ColorLevel::None).find("> Market DNS [Enter]") != std::string::npos);
+    CHECK(root.key('\r', {}) == SettingsResult::OpenRuntime);
+    RuntimeContext context;
+    context.running = true;
+    context.cliNoMarket = true;
+    const auto path = directory / "market-dns-runtime.json";
+    RuntimePreferencesStore store(path);
+    openRuntimeControls(&root, &store, context);
+    auto &panel = root.runtime;
+    const auto save = [&](const RuntimePreferences &value, std::string *error) { return store.save(value, error); };
+    CHECK(panel.render(20, 12, ColorLevel::None).find("> System DNS") != std::string::npos);
+    CHECK(panel.render(20, 12, ColorLevel::None).find("Polling unavailable") != std::string::npos);
+    panel.context.publicTickerRuntimeAvailable = true;
+    CHECK(panel.render(80, 16, ColorLevel::None).find("next authorized Dashboard market launch") != std::string::npos);
+    panel.key(' ', save);
+    CHECK(panel.render(20, 12, ColorLevel::None).find("> Cloudflare DoH") != std::string::npos);
+    panel.key('v', save);
+    const auto review = panel.render(80, 16, ColorLevel::None);
+    CHECK(review.find("System DNS -> Cloudflare DoH") != std::string::npos);
+    CHECK(review.find("--no-market") != std::string::npos && !std::filesystem::exists(path));
+    panel.key('\r', save);
+    RuntimePreferences loaded;
+    CHECK(store.load(&loaded, nullptr) && loaded.publicMarketCloudflareDoh && loaded == panel.active);
+    CHECK(!loaded.publicTickersRequested && !loaded.economicModeRequested && !panel.context.effective.publicMarketCloudflareDoh);
+    panel.key(' ', save);
+    panel.key(27, save);
+    panel.key('d', save);
+    CHECK(store.load(&loaded, nullptr) && loaded.publicMarketCloudflareDoh && !panel.visible);
+}
+
 static void independentTargets(const std::filesystem::path &directory) {
     SettingsPanel panel;
     panel.open({});
@@ -388,6 +432,7 @@ int main() {
     publicTickerTests();
     storeTests(directory);
     marketRefreshTests(directory);
+    marketDnsTests(directory);
     economicTimingTests(directory);
     independentTargets(directory);
     std::error_code ignored;

@@ -48,10 +48,12 @@ struct RuntimePreferences {
     bool publicTickersRequested = false;
     MarketRefresh marketRefresh{};
     EconomicMarketTiming economicMarketTiming{};
+    bool publicMarketCloudflareDoh = false;
     bool operator==(const RuntimePreferences &other) const {
         return workWaitMs == other.workWaitMs && historyEnabled == other.historyEnabled &&
                economicModeRequested == other.economicModeRequested && publicTickersRequested == other.publicTickersRequested &&
-               marketRefresh == other.marketRefresh && economicMarketTiming == other.economicMarketTiming;
+               marketRefresh == other.marketRefresh && economicMarketTiming == other.economicMarketTiming &&
+               publicMarketCloudflareDoh == other.publicMarketCloudflareDoh;
     }
     bool operator!=(const RuntimePreferences &other) const { return !(*this == other); }
 };
@@ -76,6 +78,7 @@ inline std::string runtimePreferencesJson(const RuntimePreferences &value) {
         ",\n  \"history_enabled\": " + (value.historyEnabled ? "true" : "false") +
         (value.economicModeRequested ? ",\n  \"economic_mode_requested\": true" : "") +
         (value.publicTickersRequested ? ",\n  \"public_tickers_requested\": true" : "") +
+        (value.publicMarketCloudflareDoh ? ",\n  \"public_market_cloudflare_doh\": true" : "") +
         (value.marketRefresh.latestSeconds == defaultMarketRefreshSeconds ? "" :
             ",\n  \"public_quote_refresh_seconds\": " + std::to_string(value.marketRefresh.latestSeconds)) +
         (value.marketRefresh.hourSeconds == defaultMarketRefreshSeconds ? "" :
@@ -96,6 +99,7 @@ inline bool parseRuntimePreferences(const std::string &text, RuntimePreferences 
     for (const auto &item : root.members)
         if (item.first != "schema_version" && item.first != "work_wait_ms" && item.first != "history_enabled" &&
             item.first != "economic_mode_requested" && item.first != "public_tickers_requested" &&
+            item.first != "public_market_cloudflare_doh" &&
             item.first != "public_quote_refresh_seconds" && item.first != "public_hour_refresh_seconds" &&
             item.first != "economic_market_refresh_seconds" && item.first != "economic_market_lookback_minutes")
             return fail("unknown runtime preference");
@@ -116,6 +120,10 @@ inline bool parseRuntimePreferences(const std::string &text, RuntimePreferences 
     if (const auto *publicTickers = root.find("public_tickers_requested")) {
         if (!publicTickers->isBool()) return fail("public_tickers_requested must be true or false");
         value.publicTickersRequested = publicTickers->boolean;
+    }
+    if (const auto *cloudflare = root.find("public_market_cloudflare_doh")) {
+        if (!cloudflare->isBool()) return fail("public_market_cloudflare_doh must be true or false");
+        value.publicMarketCloudflareDoh = cloudflare->boolean;
     }
     const auto bounded = [&](const char *key, unsigned minimum, unsigned maximum, unsigned &target) {
         const auto *item = root.find(key);

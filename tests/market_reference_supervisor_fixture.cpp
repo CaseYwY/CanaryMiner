@@ -4,6 +4,7 @@
 #include "product/manual_market.h"
 #include "product/market_reference_runtime.h"
 #include "product/market_owner.h"
+#include "product/market_native_arguments.h"
 #include "product/market_ticker_runtime.h"
 #include <csignal>
 #include <fstream>
@@ -56,8 +57,13 @@ int main(int argc,char **argv){
     options.uiPreferencesPath=(dir/"ui-preferences.json").u8string();options.runtimePreferencesPath=(dir/"runtime-preferences.json").u8string();
     MarketReferenceFactory installed;
     if(hourly){
+        RuntimePreferences saved;
+        RuntimePreferencesStore store(dir / "runtime-preferences.json");
+        if (!store.load(&saved, nullptr)) { local.stop(); platformShutdown(); return 2; }
         installed=installedPublicTickerFactory(std::filesystem::u8path(options.exe),
-            {true,!onlyHour,true,true,false,true,argc==4?argv[3]:"",trade,fallback,{},onlyHour});
+            {true,!onlyHour,true,true,false,true,
+             market_detail::dashboardMarketDnsServer(argc == 4 ? argv[3] : "", saved.publicMarketCloudflareDoh),
+             trade,fallback,{},onlyHour});
         if(!installed){local.stop();platformShutdown();return 2;}
     }
     if(mode!="--hour-only-unavailable"){

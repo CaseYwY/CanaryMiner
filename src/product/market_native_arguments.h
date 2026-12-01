@@ -5,6 +5,16 @@
 
 namespace om::market_detail {
 
+inline bool validDashboardMarketDnsServer(std::string_view argument) {
+    return argument == "system" || validPublicDnsServer(argument);
+}
+
+inline std::string dashboardMarketDnsServer(std::string_view argument, bool savedCloudflareDoh) {
+    if (argument == "system") return {};
+    if (!argument.empty()) return std::string(argument);
+    return savedCloudflareDoh ? std::string(publicCloudflareDoh) : std::string();
+}
+
 inline bool nativeMarketArguments(int argc, const char *const *argv,
                                   std::initializer_list<std::pair<int, std::string_view>> expected) {
     return nativeCliArguments(argc, argv, expected);

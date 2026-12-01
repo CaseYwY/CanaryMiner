@@ -562,8 +562,8 @@ int main(int argc, char **argv) {
             const int flagIndex = cli.restArgIndices[i];
             if (a != "--market-dns-server" || cli.command != Command::Run || publicDnsArg ||
                 i + 1 >= cli.rest.size() || cli.restArgIndices[i + 1] != flagIndex + 1 ||
-                !validPublicDnsServer(cli.rest[i + 1])) {
-                fprintf(stderr, "--market-dns-server requires one unicast IPv4 or unscoped IPv6 address for run, or cloudflare-doh\n");
+                !market_detail::validDashboardMarketDnsServer(cli.rest[i + 1])) {
+                fprintf(stderr, "--market-dns-server requires one unicast IPv4 or unscoped IPv6 address for run, or system or cloudflare-doh\n");
                 return kExitUsage;
             }
             publicDnsArg = flagIndex;
@@ -772,7 +772,7 @@ int main(int argc, char **argv) {
                 "  --allow-public-candles  also allow public hourly candles for this dashboard run\n"
                 "  --allow-public-hour-only  allow hourly candles as the sole public market reference for this run\n"
                 "  --kraken-fallback       allow Kraken FX candles for an incomplete Coinbase hour\n"
-                "  --market-dns-server IP|cloudflare-doh  choose a resolver for authorized Dashboard feeds\n"
+                "  --market-dns-server IP|system|cloudflare-doh  override DNS for authorized Dashboard feeds\n"
                 "  --no-energy       disable optional session board-energy recording this run\n"
                 "  --work-wait-ms N  0..1000 ms between complete work batches (default 0);\n"
                 "                    not duty cycle; runtime defaults can be edited in Settings\n"
@@ -1482,7 +1482,8 @@ int main(int argc, char **argv) {
                 publicLatestArg != 0 || so.publicHourOnlyRequested,
                 ordinaryRuntime && so.dashboard && !opt.plain && !opt.autotune, so.noMarket,
                 publicHourPermissionArg != 0 || so.publicHourOnlyRequested,
-                std::move(publicDnsServer), publicTradePermissionArg != 0,
+                market_detail::dashboardMarketDnsServer(publicDnsServer, so.runtimeContext.effective.publicMarketCloudflareDoh),
+                publicTradePermissionArg != 0,
                 publicKrakenFallbackArg != 0, so.runtimeContext.effective.marketRefresh, so.publicHourOnlyRequested};
             so.marketReferenceFactory = installedPublicTickerFactory(std::filesystem::u8path(so.exe), launch);
         }

@@ -25,6 +25,12 @@ When economic mode has been requested and a [native economic session](economic-e
 
 Set the interval and lookback back to 3600 and 480 before rolling back to an older build. Saving those defaults omits both optional keys.
 
+### Market DNS
+
+Use [Market DNS](market-reference-runtime.md#choose-the-dashboard-market-resolver) to choose System DNS or Cloudflare DoH for authorized Dashboard feeds. System DNS is the default. Saving Cloudflare DoH writes `public_market_cloudflare_doh` to the runtime preferences. Saving System DNS removes the optional key.
+
+### Runtime preferences file
+
 Runtime defaults use `state_dir/runtime-preferences.json`, [schema v1](../config/runtime-preferences-v1.schema.json):
 
 ```json
