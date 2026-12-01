@@ -321,8 +321,14 @@ class ElectricityPreferencesSchemaTests(unittest.TestCase):
         writer = native.split('inline std::string electricityPreferencesJson', 1)[1].split('inline bool parseElectricityPreferences', 1)[0]
         parser = re.search(r'const char \*keys\[\]\s*=\s*\{([^}]+)\}', native).group(1)
         self.assertEqual(set(re.findall(r'\\"([a-z_]+)\\":', writer)), set(schema['properties']))
-        self.assertEqual(set(re.findall(r'"([a-z_]+)"', parser)), set(schema['properties']))
-        self.assertEqual(set(schema['required']), set(schema['properties']))
+        self.assertEqual(set(re.findall(r'"([a-z_]+)"', parser)), set(schema['required']))
+        self.assertEqual(set(schema['properties']) - set(schema['required']), {'session_tariff_key'})
+        selected = {**example, 'session_tariff_key': 'declared-day-night', 'rule_model': 'saved_unit_price_plan',
+                    'exclusions_acknowledged': True, 'confirmed_utc': 1}
+        self.assertEqual(validate(selected, schema, schema), [])
+        for changed in ({'session_tariff_key': ' '}, {'tariff_enabled': True},
+                        {'exclusions_acknowledged': False}, {'confirmed_utc': 0}, {'rule_model': 'flat_energy_only'}):
+            self.assertTrue(validate({**selected, **changed}, schema, schema))
 
 
 class TariffDeclarationSchemaTests(unittest.TestCase):

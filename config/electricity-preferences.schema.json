@@ -1,16 +1,17 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "CanaryMiner session GPU-board energy / declared flat ENERGY-ONLY defaults v1",
+  "title": "CanaryMiner session GPU-board energy and unit-price preferences v1",
   "type": "object",
   "additionalProperties": false,
   "required": ["schema_version", "rule_model", "measurement_basis", "collect_energy", "show_energy", "tariff_enabled", "exclusions_acknowledged", "record_interval_ms", "maximum_gap_ms", "country", "region", "supplier", "product", "version", "currency", "rate_per_kwh", "clock", "fixed_offset_seconds", "effective_from_utc", "effective_through_utc", "confirmed_utc"],
   "properties": {
     "schema_version": {"const": 1},
-    "rule_model": {"const": "flat_energy_only"},
+    "rule_model": {"enum": ["flat_energy_only", "saved_unit_price_plan"]},
     "measurement_basis": {"const": "gpu_board_proxy"},
     "collect_energy": {"type": "boolean"},
     "show_energy": {"type": "boolean"},
     "tariff_enabled": {"type": "boolean"},
+    "session_tariff_key": {"type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[!-~]([ -~]*[!-~])?$"},
     "exclusions_acknowledged": {"type": "boolean"},
     "record_interval_ms": {"type": "integer", "minimum": 500, "maximum": 60000},
     "maximum_gap_ms": {"type": "integer", "minimum": 500, "maximum": 60000},
@@ -27,5 +28,8 @@
     "effective_through_utc": {"type": "integer", "minimum": 0, "maximum": 253402300799},
     "confirmed_utc": {"type": "integer", "minimum": 0, "maximum": 253402300799}
   },
-  "$comment": "Native validation also checks gap>=selection, enabled tariff metadata/rate/ordered validity/confirmation, UTC offset=0, signed decimal capacity, trimmed ASCII identifiers and explicit exclusions acknowledgement. This model never flattens tier/TOU/dynamic/fees/taxes/shared-meter billing. It is not a qualified utility tariff, whole-PC measurement, FX or net-income forecast."
+  "if": {"required": ["session_tariff_key"]},
+  "then": {"properties": {"rule_model": {"const": "saved_unit_price_plan"}, "tariff_enabled": {"const": false}, "exclusions_acknowledged": {"const": true}, "confirmed_utc": {"minimum": 1}}},
+  "else": {"properties": {"rule_model": {"const": "flat_energy_only"}}},
+  "$comment": "Native validation checks interval ordering, signed decimal capacity and flat-rate identity. An optional session_tariff_key selects a separately reviewed, energy-only unit-price plan for board measurements."
 }

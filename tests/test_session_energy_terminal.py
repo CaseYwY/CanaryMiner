@@ -191,6 +191,45 @@ def main():
             send(b'\x03')  # Ctrl+C stops from inside the text editor without implicitly saving
 
         session([supervisor, '--dashboard-session-test', str(state)], hidden)
+
+        template = Path(__file__).resolve().parents[1] / 'config' / 'tariff-declaration.example.json'
+        tariff = json.loads(template.read_text())
+        now = int(time.time())
+        begin = (now // 86400 - 1) * 86400000
+        end = begin + 3 * 86400000
+        tariff['confirmed_utc'] = now - 10
+        plan = tariff['plan']
+        plan.update(key='saved-day-night', tiers='none', cycle_charge='0', subtotal_multiplier='1')
+        rev = plan['revisions'][0]
+        rev.update(begin_utc_ms=begin, end_utc_ms=end, published_utc_ms=begin, bands=[], charge_per_civil_day='0')
+        rev['calendar'][0].update(begin_minute=0, end_minute=1440, published_utc_ms=begin, rate_per_kwh='0.37')
+        tariff['opening'].update(cycle_begin_utc_ms=begin, cycle_end_utc_ms=end, through_utc_ms=begin)
+        (state / 'tariff-declaration.json').write_text(json.dumps(tariff), encoding='utf8')
+
+        def select_plan(send, until, electricity):
+            until(b'CanaryMiner / Settings')
+            electricity()
+            send(b'\t t')  # show energy again, then select a plan
+            until(b'Saved energy-only tariff plan key', True)
+            send(b'saved-day-night\rv')
+            until(b'off -> saved-day-night', True)
+            send(b'\r')
+            until(b'Saved for NEXT EXPLICIT SESSION ONLY', True)
+            stored = json.loads(file.read_text())
+            assert stored['rule_model'] == 'saved_unit_price_plan' and stored['session_tariff_key'] == 'saved-day-night'
+            assert stored['show_energy'] and not stored['tariff_enabled'] and stored['rate_per_kwh'] == '0'
+            send(b'q')
+
+        session([cli, 'settings', '--config', str(config)], select_plan)
+
+        def show_plan(send, until, _):
+            main = until(b'0.37 USD/kWh')
+            assert b'USER-DECLARED energy-only plan: saved-day-night' in main
+            assert b'PRODUCTION AND REFERENCE VALUATION' not in main
+            send(b'q')
+
+        session([supervisor, '--dashboard-session-test', str(state)], show_plan)
+        checks += 4
         assert not (state / 'ui-preferences.json').exists() and not (state / 'runtime-preferences.json').exists()
         assert not list(state.glob('*credit*'))
         checks += 2

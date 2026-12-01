@@ -1,5 +1,6 @@
 #include "preferences_owner.h"
 #include "preferences_document.h"
+#include "civil_time.h"
 #include "duplex_task_process.h"
 #include <chrono>
 #include <condition_variable>
@@ -70,6 +71,10 @@ struct PreferencesOwner::Impl {
                 const bool allowed=op==PreferencesOperation::Init?status==PreferencesReplyStatus::Ready:
                     op==PreferencesOperation::Load?(status==PreferencesReplyStatus::Loaded||status==PreferencesReplyStatus::Rejected):
                     (status==PreferencesReplyStatus::Saved||status==PreferencesReplyStatus::Rejected||status==PreferencesReplyStatus::Unknown);
+                // A headless parent also validates the helper's returned tariff. Initialize its
+                // own bundled clock on the preference thread, only for an admitted tariff read.
+                if(op==PreferencesOperation::Load&&value.kind==PreferencesKind::Tariff&&status==PreferencesReplyStatus::Loaded)
+                    configureBundledCivilTimeData();
                 if(!allowed||(status==PreferencesReplyStatus::Saved&&value.document!=job->request.document)||
                    ((status==PreferencesReplyStatus::Loaded||status==PreferencesReplyStatus::Saved)&&!canonicalPreferencesDocument(value.kind,value.document,status==PreferencesReplyStatus::Loaded))){*failure=LocalTaskStatus::Invalid;return false;}
                 const auto finished=std::chrono::steady_clock::now()-began;

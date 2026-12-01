@@ -707,7 +707,8 @@ class Supervisor {
     std::unique_ptr<PreferencesSettings> preferencesSettings_;
     std::unique_ptr<WorkerFleet> fleet_; // destroyed before its borrowed intent; retained across child restarts/settings
     std::vector<std::unique_ptr<Worker>> workers_;  // declared after mu_ and inbox_: workers (and their readers) go first
-    std::array<bool,3> bootstrapReads_{};
+    std::array<bool,4> bootstrapReads_{};
+    std::string sessionTariffDocument_;
     unsigned bootstrapStep_=0;
     uint64_t bootstrapTicket_=0,startupUtc_=0;
     bool bootstrapPending_=false,sessionActivated_=false,settingsRequested_=false,tuningStarted_=false;
@@ -788,7 +789,7 @@ class Supervisor {
     }
     void updatePreferenceBootstrap(){
         if(!preferences_||preferences_->foreignCaller())return;
-        const PreferencesKind kinds[]={PreferencesKind::Ui,PreferencesKind::Manual,PreferencesKind::Electricity};
+        const PreferencesKind kinds[]={PreferencesKind::Ui,PreferencesKind::Manual,PreferencesKind::Electricity,PreferencesKind::Tariff};
         try{
             auto state=preferences_->snapshot();
             if(state.state==PreferencesOwnerState::Faulted||state.state==PreferencesOwnerState::Stopped){
@@ -799,14 +800,20 @@ class Supervisor {
                 if(reply->kind==kinds[bootstrapStep_]&&reply->status==PreferencesReplyStatus::Loaded){
                     if(reply->kind==PreferencesKind::Ui){UiPreferences value;loaded=parseUiPreferences(reply->document,&value,nullptr);if(loaded)ui_=std::move(value);}
                     else if(reply->kind==PreferencesKind::Manual){ManualMarketPreferences value;loaded=parseManualMarket(reply->document,&value,nullptr);if(loaded){manualEffective_=std::move(value);manualKnown_=manualLoaded_=true;}}
-                    else{ElectricityPreferences value;loaded=parseElectricityPreferences(reply->document,&value,nullptr);if(loaded){electricityEffective_=std::move(value);electricityKnown_=true;}}
+                    else if(reply->kind==PreferencesKind::Electricity){
+                        ElectricityPreferences value;loaded=parseElectricityPreferences(reply->document,&value,nullptr);
+                        if(loaded){
+                            electricityEffective_=std::move(value);electricityKnown_=true;
+                            bootstrapReads_[3]=electricityEffective_.collectEnergy&&!electricityEffective_.sessionTariffKey.empty();
+                        }
+                    }else{sessionTariffDocument_=reply->document;loaded=true;}
                 }
                 if(!loaded)addEvent("Initial preference read refused; associated optional sources withheld. File preserved.");
                 bootstrapTicket_=0;++bootstrapStep_;nextFrame_=0;
                 state=preferences_->snapshot();
             }
-            while(bootstrapStep_<3&&!bootstrapReads_[bootstrapStep_])++bootstrapStep_;
-            if(bootstrapStep_==3){bootstrapPending_=false;nextFrame_=0;return;}
+            while(bootstrapStep_<bootstrapReads_.size()&&!bootstrapReads_[bootstrapStep_])++bootstrapStep_;
+            if(bootstrapStep_==bootstrapReads_.size()){bootstrapPending_=false;nextFrame_=0;return;}
             if(state.state==PreferencesOwnerState::Ready){
                 const auto admitted=preferences_->load(kinds[bootstrapStep_]);
                 if(admitted.status==PreferencesAdmission::Queued)bootstrapTicket_=admitted.ticket;
@@ -886,7 +893,7 @@ class Supervisor {
             if(electricityKnown_&&!opt_.noEnergy&&electricityEffective_.collectEnergy&&opt_.energyFactory&&!workers_.empty()){
                 energy_=opt_.energyFactory();if(!current())return false;
                 const auto utc=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-                const bool admitted=energy_&&energy_->start(sessionToken_.epoch,utc>0?static_cast<uint64_t>(utc):0,supervisorNowMs(),static_cast<unsigned>(workers_.size()),electricityEffective_,PowerOrigin::ObservedTelemetry);
+                const bool admitted=energy_&&energy_->start(sessionToken_.epoch,utc>0?static_cast<uint64_t>(utc):0,supervisorNowMs(),static_cast<unsigned>(workers_.size()),electricityEffective_,PowerOrigin::ObservedTelemetry,std::move(sessionTariffDocument_));
                 if(!current())return false;
                 if(!admitted){energy_.reset();addEvent("Session board-energy collection unavailable; mining settings unchanged.");}
             }

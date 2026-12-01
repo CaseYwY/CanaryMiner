@@ -276,7 +276,8 @@ bool prepare(const TerminalElectricityValueMessageRequest &request,TerminalMessa
 bool prepare(const TerminalElectricityContextMessageRequest &request,TerminalMessageRequest &message,terminal_message_detail::Templates &templates){
     if(!bounded(request.language,request.arguments))return false;
     for(const auto &argument:request.arguments){const auto &content=argument.value.content;const bool human=argument.name=="clock"||argument.name=="position";
-        const std::size_t maximum=human?256:64;
+        const bool plan=argument.name=="plan"||argument.name=="old_plan";
+        const std::size_t maximum=human?256:plan?128:64;
         if(content.text.empty()||content.text.size()>maximum||content.ascii.size()>maximum||(human?content.invariant:!content.invariant))return false;
         if(argument.name=="position"&&content.atom!=TerminalTextAtom::LeftToRight)return false;
     }

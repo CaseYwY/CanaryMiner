@@ -1,4 +1,4 @@
-# Native flat-energy defaults and session GPU-board estimates (P-05b / P-08b)
+# Session GPU-board energy and electricity cost
 
 **Default off; development integration, not an actual-profit or utility-bill feature.** This adds native reviewed electricity defaults and an optional in-memory background session energy owner to the ordinary supervised miner. It does not start an actual-credit collector, supply today's forecast/net income, select an economic profile, tune hardware or replace an installed miner. `FinancialView.enabled` remains false.
 
@@ -26,6 +26,16 @@ Tab/arrows select a field. Enter/Space changes a supported value; Enter in an ed
 
 **`--no-energy`** suppresses this session's optional energy recording/display, even after saving enabled future defaults. It preserves the saved file and does not stop ordinary safety/statistics telemetry or comprehensively anonymize existing logs/API. Idle settings accepts it so the review can show that precedence. Plain summaries do not print tariff/energy values; explicitly enabled session collection can still run without a dashboard.
 
+## Use a saved time-of-use plan
+
+In **Settings → Electricity → Combined tariff / declared whole-meter opening**, save a plan with its actual currency, clock, effective revisions and signed unit prices. For an energy-only plan select **tiers = none**, **final display only** rounding, a subtotal multiplier of **1**, zero cycle and daily charges, and no minimum or other bill components. Calendar plans support weekday, seasonal and date-specific prices with a base rate. Dynamic plans use their declared UTC intervals.
+
+Open **Session board energy**, enable collection, acknowledge the energy-only exclusions and press **T**. Enter the exact saved `plan.key`, press **Enter**, then **V** and **Enter** to save. The next explicit session freezes the selected declaration. Choosing a plan turns off flat pricing and preserves the entered flat-rate fields. To switch back, enable the flat rate and save. To stop pricing while keeping measurements, clear the plan key and leave the flat rate off. Old preferences keep their existing behavior.
+
+The Dashboard shows the unit rate at the last observed energy timestamp, the known cost in the plan's currency, and priced versus covered GPU time. A hold can span several prices. Each price change leaves two seconds on either side unpriced because of the energy clock's uncertainty. Consecutive equal prices retain full coverage across their common boundary. Missing prices, an expired revision or an unsupported plan leave the affected energy unpriced. A changed plan key requires a new selection. The meter opening is validated as part of the saved document and supplies no power or household usage to the board estimate.
+
+This option reads the local declaration without an account or network request. It affects session estimates only. The `energy-periods` command retains its own flat and Octopus pricing inputs. To use older builds with a strict preference decoder, clear the plan key and save before downgrading.
+
 ## Measurement contract and honest scope
 
 The new `GpuTelemetry::powerValid` is independent of device availability: NVML `nvmlDeviceGetPowerUsage` success sets it, including for a genuine zero. Missing function/failed read leaves it false; a default numeric zero cannot create an energy observation. The native product stats/dashboard now distinguish that missing reading from zero. This does not qualify other legacy telemetry backends or add hardware support beyond the existing mining scope.
@@ -52,7 +62,7 @@ If an enabled declaration covers a held interval, its exact W·ms numerator is m
 
 The terminal section **SESSION GPU-BOARD ENERGY / DECLARED ENERGY-ONLY COST** shows basis/model, source, observed horizon, device-time coverage, gaps/dropped observations, optional declaration/version/effective range/confirmation and priced coverage. A late/current tail remains explicitly unavailable; no result becomes fresh merely because a frame renders.
 
-No shared household allowance, meter opening balance, all-units jump, fixed fee, minimum bill, tax ordering or future schedule is inferred. The pure core's supported combined rules and full-meter counterfactuals remain separate and unused here. No actual-income/forecast/net row is enabled, even with a configured tariff. Matching qualified revenue/FX/time/energy horizons remain prerequisites to estimated net USD.
+The scheduled source uses the same calendar and dynamic unit-price selection as the whole-meter calculator. A plan with tiers, fees, a minimum bill, tax, demand, export or other unsupported components leaves board cost unavailable. Whole-meter counterfactuals and their opening balances belong to the separate whole-meter review. Estimated net income would also require matching revenue, FX, time and energy evidence.
 
 ## Bounded ownership, storage and rollback
 
@@ -89,6 +99,6 @@ cmake --build --preset tests --target test_session_energy test_product_superviso
 ctest --preset tests -R "^(session_energy|session_energy_terminal|config_schemas|native_build_recipe)$" --output-on-failure
 ```
 
-[P-05c](tariff-declaration.md) subsequently adds separate native combined-rule and declared-opening settings, without feeding this session owner. Still unfinished: observed persistent billing ledgers and independent reset clocks, named reporting-zone packaging, persistent energy history, qualified driver/whole-PC/incremental adapters and baselines, real-source actual-today/reward forecasts and net FX integration, economic curves/policy/game/TLS/i18n and full release qualification. The whole planning-book objective remains active.
+[P-05c](tariff-declaration.md) introduced the separate combined-rule and declared-opening settings. Sessions now accept the energy-only subset when the user selects its plan key. The board estimate still uses GPU-board readings. Whole-PC and incremental energy measurements, credit-aligned forecasts and net FX integration require their own sources and verification.
 
 [P-05d/P-08c](energy-history.md) subsequently implements a separate bounded raw-power history/reset-window core and isolated owner. It does not change this session collector's memory-only activation or convert its generation/ordinal label into persistent identity. Native persistence consent/binding, long-run retention, durable pending input and the producer bridge remain integration work; monetary bill state and the other forecast/release gates above remain unfinished.
