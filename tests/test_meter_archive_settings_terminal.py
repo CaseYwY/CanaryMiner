@@ -1,4 +1,4 @@
-"""Open a synthetic saved meter bill in the native idle Settings terminal."""
+"""Open saved meter bills in the native idle and running Dashboard Settings terminals."""
 import argparse
 from contextlib import contextmanager
 import json
@@ -158,7 +158,7 @@ def assert_hidden(screen):
 
 
 @contextmanager
-def terminal(cli, root, config, *options):
+def terminal(command, root):
     import fcntl
     import pty
     import termios
@@ -171,7 +171,7 @@ def terminal(cli, root, config, *options):
         fcntl.ioctl(0, termios.TIOCSCTTY, 0)
 
     try:
-        child = subprocess.Popen([cli, 'settings', *options, '--config', config], cwd=root,
+        child = subprocess.Popen(command, cwd=root,
                                  stdin=slave, stdout=slave, stderr=slave, preexec_fn=own_terminal)
     finally:
         os.close(slave)
@@ -219,13 +219,17 @@ def terminal(cli, root, config, *options):
         os.close(master)
 
 
+def open_archive_page(send, expect):
+    expect(b'CanaryMiner / Settings')
+    send(b'\x1b[C' * 2 + b'\t' + b'\x1b[B' * 5)
+    expect(ROW)
+    send(b'\r')
+    expect(TITLE, ENTER_PATH)
+
+
 def check_entry(cli, root, config, archive, truncated, forged, compared, supplier):
-    with terminal(cli, root, config) as (send, expect):
-        expect(b'CanaryMiner / Settings')
-        send(b'\x1b[C' * 2 + b'\t' + b'\x1b[B' * 5)
-        expect(ROW)
-        send(b'\r')
-        expect(TITLE, ENTER_PATH)
+    with terminal([cli, 'settings', '--config', config], root) as (send, expect):
+        open_archive_page(send, expect)
 
         def edit(key):
             send(key)
@@ -274,7 +278,7 @@ def check_preselected(cli, root, config, archive):
     archive = archive.rename(root / '季度账单 q.cmr')
     before = snapshot(root)
     for verify in (False, True):
-        with terminal(cli, root, config, '--meter-review', archive) as (send, expect):
+        with terminal([cli, 'settings', '--meter-review', archive, '--config', config], root) as (send, expect):
             expect(TITLE, b'Selected archive path is hidden', b'[Enter] Verify selected archive',
                    private_frames=True)
             if verify:
@@ -287,19 +291,54 @@ def check_preselected(cli, root, config, archive):
         assert snapshot(root) == before
 
 
+def check_dashboard(cli, fixture, root, state, archive, forged):
+    (state / 'runtime-preferences.json').write_text(json.dumps(
+        {'schema_version': 1, 'work_wait_ms': 0, 'history_enabled': False}), encoding='ascii')
+    command = [fixture, '--meter-archive-session-test', state, cli]
+    with terminal(command, root) as (send, expect):
+        expect(b'GPU 0: worker started', b'Donation', b'999')  # The fixture publishes 999 donation shares.
+        assert (state / 'fixture-worker-starts.txt').read_text().splitlines() == ['start']
+        before = snapshot(root)
+        send(b's')
+        open_archive_page(send, expect)
+        for key, path, result in ((b'\r', archive, READY), (b'o', forged, REFUSED)):
+            send(key)
+            expect(b'Path hidden (0 characters)')
+            send(os.fsencode(path) + b'\r')
+            # No further key may be needed to publish either verification result.
+            screen = expect(result, private_frames=True)
+            if result == READY:
+                assert HIDDEN in screen
+                send(b'i')
+                expect(*REPORT_LINES)
+                send(b'i')
+                assert_hidden(expect(READY, HIDDEN))
+        send(b'\x1b')
+        expect(b'CanaryMiner / Settings', ROW)
+        send(b'\x1b')
+        expect(b'[M] Main', b'GPU 0: worker started')
+    assert snapshot(root) == before
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('cli', type=Path, help='built or installed CLI, with its ordinary sibling helpers')
     parser.add_argument('--host-options', action='store_true', help='check invalid arguments on the CPU test host')
+    parser.add_argument('--dashboard-fixture', type=Path, help='run only the CPU supervisor Dashboard case')
     args = parser.parse_args()
     cli = args.cli.resolve(strict=True)
     with tempfile.TemporaryDirectory(prefix='canary-archive-pty-') as name:
         root = Path(name)
         state = root / 'state'
         state.mkdir()
+        archive, truncated, forged = make_archives(cli, root)
+        if args.dashboard_fixture:
+            check_dashboard(cli, args.dashboard_fixture.resolve(strict=True), root, state, archive, forged)
+            print('saved meter bill Dashboard PTY passed: ready and refusal without another key, '
+                  'two-cycle amounts revealed, running Dashboard restored, files preserved')
+            return
         config = root / 'config.json'
         config.write_text(json.dumps({'schema_version': 1, 'state_dir': str(state)}), encoding='ascii')
-        archive, truncated, forged = make_archives(cli, root)
         compared = make_compared_archive(cli, root)
         supplier = make_supplier_archive(cli, root)
         before = snapshot(root)

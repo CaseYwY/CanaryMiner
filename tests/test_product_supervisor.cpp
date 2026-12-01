@@ -21,6 +21,7 @@
 #include "../src/product/fee.h"
 #include "cpu_telemetry_fixture.h"
 #include "../src/product/supervisor.h"
+#include "../src/product/meter_archive_reader.h"
 #include "../src/product/manual_market.h"
 #include "product_test_util.h"
 
@@ -1063,11 +1064,12 @@ int main(int argc, char **argv) {
 #endif
     if (argc >= 2 && (std::string(argv[1]) == kFakeChild || std::string(argv[1]) == kFakeCrash || std::string(argv[1]) == kFakeHang || std::string(argv[1]) == kFakeLatched))
         return fakeChild(argv[1]);
-    if (argc == 3 && (std::string(argv[1]) == "--dashboard-session-test" || std::string(argv[1]) == "--manual-no-market-session-test" || std::string(argv[1]) == "--no-energy-session-test" || std::string(argv[1]) == "--pool-transport-session-test" || std::string(argv[1]) == "--pool-tls-migration-session-test"
+    const bool meterArchiveSession = argc == 4 && std::string(argv[1]) == "--meter-archive-session-test";
+    if (meterArchiveSession || (argc == 3 && (std::string(argv[1]) == "--dashboard-session-test" || std::string(argv[1]) == "--manual-no-market-session-test" || std::string(argv[1]) == "--no-energy-session-test" || std::string(argv[1]) == "--pool-transport-session-test" || std::string(argv[1]) == "--pool-tls-migration-session-test"
 #ifdef CANARY_ENERGY_RUNTIME_SUPERVISOR_TEST
         || std::string(argv[1]) == "--energy-runtime-session-test"
 #endif
-        )) {
+        ))) {
         if (!platformInit()) return 83;
         StatsServer probe;
         std::string error;
@@ -1091,10 +1093,11 @@ int main(int argc, char **argv) {
         options.poolSecurityPreferencesPath=(std::filesystem::path(argv[2])/"pool-security-preferences.json").u8string();
         options.languagePreferencesPath=(std::filesystem::path(argv[2])/"language-preferences.json").u8string();
         options.gameContext.running=true;options.gameContext.effective=GamePreferences{}; // frozen synthetic running session
-        options.noMarket = std::string(argv[1]) == "--manual-no-market-session-test";
+        options.noMarket = meterArchiveSession || std::string(argv[1]) == "--manual-no-market-session-test";
         options.electricityPreferencesPath = (std::filesystem::path(argv[2]) / "electricity-preferences.json").u8string();
         options.energyFactory = makeSessionEnergyOwner;
-        options.noEnergy = std::string(argv[1]) == "--no-energy-session-test";
+        options.noEnergy = meterArchiveSession || std::string(argv[1]) == "--no-energy-session-test";
+        if (meterArchiveSession) options.meterArchiveRead = makeMeterArchiveRead(std::filesystem::u8path(argv[3]));
         if(std::string(argv[1])=="--pool-transport-session-test"){
             options.userArgs.insert(options.userArgs.end(),{"--fixture-pool-transport",(std::filesystem::path(argv[2])/"fixture-pool-transport.txt").u8string()});
             options.poolEndpoint="pool-fixture.test:8048";options.resolvedPoolTlsUrl="stratum+ssl://pool-fixture.test:8048";

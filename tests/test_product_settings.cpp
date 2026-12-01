@@ -66,7 +66,7 @@ static void savedMeterBillTests() {
     const auto waitFor = [&](const auto &condition) {
         const auto deadline = std::chrono::steady_clock::now() + 3s;
         do {
-            settings.updateBillingReview();
+            page.poll();
             if (condition()) return true;
             std::this_thread::sleep_for(1ms);
         } while (std::chrono::steady_clock::now() < deadline);

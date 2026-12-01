@@ -567,6 +567,7 @@ class Supervisor {
                 pending = pending || w.restartPending;
             }
             latchNativeFault();
+            settings_.meterArchive.poll();
             if(energyCapture_&&intent_.permits(sessionToken_)){
                 const auto utc=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
                 // A single ordered batch must be consumed before advancing the capture delivery clock.

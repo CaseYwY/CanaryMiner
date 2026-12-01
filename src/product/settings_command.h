@@ -123,6 +123,7 @@ inline int runSettingsCommand(const std::string &stateDir, volatile sig_atomic_t
         }
         if(runtime){const auto utc=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();runtime->tick(utc,0);}
         panel.updateCreditReview();panel.updateEnergyReview();panel.updateEnergyAuthorization();panel.updateBillingReview();
+        panel.meterArchive.poll();
         const auto color=panel.active.color?detectColorLevel():ColorLevel::None;
 #if defined(_WIN32)
         const auto terminal=output->snapshot();const int columns=static_cast<int>(terminal.columns),rows=static_cast<int>(terminal.rows);
