@@ -205,12 +205,13 @@ static void panelTests() {
     CHECK(p.render(60,12,ColorLevel::None).find("HTTPS build off") != std::string::npos);
     p.marketReadiness.setContext(true, true);
     struct Feed { const char *pair, *role, *flag, *shortFlag; };
-    const std::array<Feed,5> feeds = {{
+    const std::array<Feed,6> feeds = {{
         {"Gate PEARL_USDT", "Latest Pearl price", "--allow-public-trades", "Request + flag"},
         {"Kraken USDTUSD", "Latest USD FX", "--allow-public-tickers", "Request + flag"},
         {"MEXC PEARLUSDT", "1h Pearl closes", "--allow-public-hour-only", "Hour only / paired"},
         {"Coinbase USDT-USD", "1h USD FX closes", "--allow-public-hour-only", "Hour only / paired"},
-        {"Kraken USDTUSD", "1h USD FX fallback", "--kraken-fallback", "Hour + fallback"}
+        {"Kraken USDTUSD", "1h USD FX fallback", "--kraken-fallback", "Hour + fallback"},
+        {"Pearl Blockbook", "Next block subsidy", "--allow-public-reward", "Request + flag"}
     }};
     for (size_t i = 0; i < feeds.size(); ++i) {
         const auto &feed = feeds[i];
@@ -218,7 +219,7 @@ static void panelTests() {
         CHECK(wide.find(feed.pair) != std::string::npos && wide.find(feed.role) != std::string::npos &&
               wide.find(feed.flag) != std::string::npos);
         const auto compact = p.render(20,12,ColorLevel::None);
-        CHECK(compact.find("Public feeds " + std::to_string(i + 1) + "/5") != std::string::npos &&
+        CHECK(compact.find("Public feeds " + std::to_string(i + 1) + "/6") != std::string::npos &&
               compact.find(feed.pair) != std::string::npos && compact.find(feed.role) != std::string::npos &&
               compact.find(feed.shortFlag) != std::string::npos &&
               compact.find("HTTPS build on") != std::string::npos &&
@@ -236,10 +237,12 @@ static void panelTests() {
         }
         p.key('\t', ok);
     }
-    CHECK(p.render(60,12,ColorLevel::None).find("Public feeds 1/5") != std::string::npos);
+    CHECK(p.render(60,12,ColorLevel::None).find("Public feeds 1/6") != std::string::npos);
+    p.key(kKeyBackTab, ok);
+    CHECK(p.render(60,12,ColorLevel::None).find("Next block subsidy") != std::string::npos);
     p.key(kKeyBackTab, ok);
     const auto fallback = p.render(60,12,ColorLevel::None);
-    CHECK(fallback.find("Public feeds 5/5") != std::string::npos &&
+    CHECK(fallback.find("Public feeds 5/6") != std::string::npos &&
           fallback.find("verified Coinbase gap") != std::string::npos &&
           fallback.find("provisional last row") != std::string::npos);
     CHECK(p.render(20,8,ColorLevel::None).find("[Esc] Back [Q] Stop") != std::string::npos);
@@ -247,7 +250,7 @@ static void panelTests() {
     p.key(27, ok);
     CHECK(!p.marketReadiness.visible && p.field == 1 && !p.dirty());
     CHECK(p.key('\r', ok) == SettingsResult::None);
-    CHECK(p.render(60,12,ColorLevel::None).find("Public feeds 1/5") != std::string::npos);
+    CHECK(p.render(60,12,ColorLevel::None).find("Public feeds 1/6") != std::string::npos);
 }
 
 static void storeTests() {

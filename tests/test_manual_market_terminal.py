@@ -158,19 +158,20 @@ def main():
                 (b"MEXC PEARLUSDT", b"1h Pearl closes"),
                 (b"Coinbase USDT-USD", b"1h USD FX closes"),
                 (b"Kraken USDTUSD", b"1h USD FX fallback"),
+                (b"Pearl Blockbook", b"Next block subsidy"),
             ):
                 send(b"\t")
                 assert pair in until(role, True)
                 checks += 1
             send(b"\x1b[Z")
-            assert b"Coinbase USDT-USD" in until(b"1h USD FX closes", True)
+            assert b"Kraken USDTUSD" in until(b"1h USD FX fallback", True)
             assert not any(path.exists() for path in (file, ui_file, runtime_file, count))
             checks += 3
             send(b"q")
 
         session([cli, "settings", "--no-market", "--config", str(config)], readiness)
         if sys.argv[2] == "--readiness-only":
-            print(f"Installed public feed readiness: {checks} checks; five roles, CLI suppression, no preference writes")
+            print(f"Installed public feed readiness: {checks} checks; six roles, CLI suppression, no preference writes")
             return
         supervisor = str(Path(sys.argv[2]).resolve(strict=True))
 

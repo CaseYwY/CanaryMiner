@@ -8,6 +8,7 @@ add_library(canary_economics STATIC
   "${CMAKE_SOURCE_DIR}/src/product/meter_prepaid.cpp"
   "${CMAKE_SOURCE_DIR}/src/product/market_reward.cpp"
   "${CMAKE_SOURCE_DIR}/src/product/market_reward_public.cpp"
+  "${CMAKE_SOURCE_DIR}/src/product/market_reward_runtime.cpp"
   "${CMAKE_SOURCE_DIR}/src/product/octopus_meter_rates.cpp"
   "${CMAKE_SOURCE_DIR}/src/product/octopus_meter_rates_public.cpp"
   "${CMAKE_SOURCE_DIR}/src/product/energy_owner.cpp")

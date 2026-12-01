@@ -101,7 +101,8 @@ static void storeTests(const std::filesystem::path &directory) {
     CHECK(parseRuntimePreferences(runtimePreferencesJson(value), &value, &error));
     CHECK(parseRuntimePreferences("{\"schema_version\":1}", &value, &error) && value.workWaitMs == 0 && value.historyEnabled &&
           !value.economicModeRequested && !value.publicTickersRequested && value.marketRefresh == MarketRefresh{} &&
-          value.economicMarketTiming == EconomicMarketTiming{} && !value.publicMarketCloudflareDoh);
+          value.economicMarketTiming == EconomicMarketTiming{} && !value.publicMarketCloudflareDoh &&
+          !value.publicRewardRequested && value.rewardRefreshSeconds == 300);
     CHECK(value.marketRefresh.maxAttempts == 3);
     for (unsigned attempts = 1; attempts <= 5; ++attempts) {
         const auto json = "{\"schema_version\":1,\"public_market_max_attempts\":" + std::to_string(attempts) + "}";
@@ -117,6 +118,15 @@ static void storeTests(const std::filesystem::path &directory) {
             "{\"schema_version\":1,\"economic_mode_requested\":1}",
             "{\"schema_version\":1,\"public_tickers_requested\":\"on\"}",
             "{\"schema_version\":1,\"public_tickers_requested\":true,\"public_tickers_requested\":false}",
+            "{\"schema_version\":1,\"public_reward_requested\":1}",
+            "{\"schema_version\":1,\"public_reward_requested\":\"true\"}",
+            "{\"schema_version\":1,\"public_reward_requested\":true,\"public_reward_requested\":false}",
+            "{\"schema_version\":1,\"public_reward_refresh_seconds\":59}",
+            "{\"schema_version\":1,\"public_reward_refresh_seconds\":86401}",
+            "{\"schema_version\":1,\"public_reward_refresh_seconds\":60.5}",
+            "{\"schema_version\":1,\"public_reward_refresh_seconds\":\"60\"}",
+            "{\"schema_version\":1,\"public_reward_refresh_seconds\":true}",
+            "{\"schema_version\":1,\"public_reward_refresh_seconds\":60,\"public_reward_refresh_seconds\":61}",
             "{\"schema_version\":1,\"public_market_cloudflare_doh\":\"cloudflare-doh\"}",
             "{\"schema_version\":1,\"public_market_cloudflare_doh\":true,\"public_market_cloudflare_doh\":false}",
             "{\"schema_version\":1,\"public_quote_refresh_seconds\":0}",
@@ -162,6 +172,8 @@ static void storeTests(const std::filesystem::path &directory) {
     value.economicModeRequested = true;
     value.publicTickersRequested = true;
     value.publicMarketCloudflareDoh = true;
+    value.publicRewardRequested = true;
+    value.rewardRefreshSeconds = 86400;
     value.marketRefresh = {1, 86400, 5};
     value.economicMarketTiming = {60, 719};
     CHECK(store.save(value, &error));
@@ -172,16 +184,22 @@ static void storeTests(const std::filesystem::path &directory) {
     invalidRefresh.marketRefresh.maxAttempts = 6;
     CHECK(!store.save(invalidRefresh, &error));
     auto invalidTiming = value;
+    invalidTiming.rewardRefreshSeconds = 59;
+    CHECK(!store.save(invalidTiming, &error));
+    invalidTiming = value;
     invalidTiming.economicMarketTiming.lookbackMinutes = 720;
     CHECK(!store.save(invalidTiming, &error));
     RuntimePreferencesStore second(path);
     RuntimePreferences loaded;
     CHECK(second.load(&loaded, &error) && loaded == value);
-    CHECK(loaded.economicModeRequested && loaded.publicTickersRequested && loaded.publicMarketCloudflareDoh);
+    CHECK(loaded.economicModeRequested && loaded.publicTickersRequested && loaded.publicMarketCloudflareDoh &&
+          loaded.publicRewardRequested && loaded.rewardRefreshSeconds == 86400);
     value.workWaitMs = 50;
     value.economicModeRequested = false;
     value.publicTickersRequested = false;
     value.publicMarketCloudflareDoh = false;
+    value.publicRewardRequested = false;
+    value.rewardRefreshSeconds = 300;
     value.marketRefresh = {};
     value.economicMarketTiming = {};
     CHECK(store.save(value, &error));
@@ -189,6 +207,8 @@ static void storeTests(const std::filesystem::path &directory) {
     CHECK(second.load(&loaded, &error) && loaded == value);
     CHECK(runtimePreferencesJson(loaded).find("economic_mode_requested") == std::string::npos);
     CHECK(runtimePreferencesJson(loaded).find("public_tickers_requested") == std::string::npos);
+    CHECK(runtimePreferencesJson(loaded).find("public_reward_requested") == std::string::npos);
+    CHECK(runtimePreferencesJson(loaded).find("public_reward_refresh_seconds") == std::string::npos);
     CHECK(runtimePreferencesJson(loaded).find("public_market_cloudflare_doh") == std::string::npos);
     CHECK(runtimePreferencesJson(loaded).find("public_quote_refresh_seconds") == std::string::npos);
     CHECK(runtimePreferencesJson(loaded).find("public_hour_refresh_seconds") == std::string::npos);
@@ -218,7 +238,7 @@ static void publicTickerTests() {
     root.group=3;
     root.groupsFocused=false;
     root.field=2;
-    CHECK(root.fields() == 6);
+    CHECK(root.fields() == 7);
     CHECK(root.key('\r', {}) == SettingsResult::OpenRuntime);
     CHECK(root.runtimeSection()==RuntimeSettingsSection::PublicTickers);
     RuntimeContext context;
@@ -404,6 +424,56 @@ static void marketDnsTests(const std::filesystem::path &directory) {
     CHECK(store.load(&loaded, nullptr) && loaded.publicMarketCloudflareDoh && !panel.visible);
 }
 
+static void publicRewardTests(const std::filesystem::path &directory) {
+    SettingsPanel root;
+    root.open({});
+    root.group = 3;
+    root.groupsFocused = false;
+    root.field = 5;
+    root.key(kKeyDown, {});
+    CHECK(root.field == 6 && root.runtimeSection() == RuntimeSettingsSection::PublicReward);
+    CHECK(root.render(80, 16, ColorLevel::None).find("> Pearl block subsidy [Enter]") != std::string::npos);
+    CHECK(root.render(20, 12, ColorLevel::None).find("> Pearl subsidy") != std::string::npos);
+    CHECK(root.key('\r', {}) == SettingsResult::OpenRuntime);
+    RuntimeContext context;
+    context.cliNoMarket = true;
+    const auto path = directory / "subsidy-runtime.json";
+    RuntimePreferencesStore store(path);
+    openRuntimeControls(&root, &store, context);
+    auto &panel = root.runtime;
+    const auto save = [&](const RuntimePreferences &value, std::string *error) { return store.save(value, error); };
+    const auto edit = [&](std::string_view digits) {
+        panel.key('\r', save);
+        for (char key : digits) panel.key(key, save);
+        panel.key('\r', save);
+    };
+    CHECK(!panel.active.publicRewardRequested && panel.active.rewardRefreshSeconds == 300);
+    panel.key(' ', save);
+    panel.key(kKeyDown, save);
+    for (const auto *invalid : {"59", "86401", "60.0", "-60", "60x"}) {
+        edit(invalid);
+        CHECK(panel.page == RuntimeSettingsPage::EditRefresh && panel.message == "Enter 60 to 86400 s.");
+        CHECK(panel.draft.rewardRefreshSeconds == 300);
+        panel.key(27, save);
+    }
+    edit("60");
+    panel.key('v', save);
+    const auto review = panel.render(90, 18, ColorLevel::None);
+    CHECK(review.find("Request off -> on") != std::string::npos && review.find("Refresh 300 -> 60 s") != std::string::npos);
+    CHECK(review.find("--allow-public-reward") != std::string::npos && review.find("--no-market") != std::string::npos);
+    CHECK(!std::filesystem::exists(path) && !panel.context.effective.publicRewardRequested);
+    panel.key('\r', save);
+    RuntimePreferences loaded;
+    CHECK(store.load(&loaded, nullptr) && loaded == panel.active && loaded.publicRewardRequested && loaded.rewardRefreshSeconds == 60);
+    CHECK(!loaded.economicModeRequested && !loaded.publicTickersRequested && !panel.dirty());
+    edit("86400");
+    CHECK(panel.draft.rewardRefreshSeconds == 86400);
+    panel.key(27, save);
+    CHECK(panel.key('d', save) == RuntimeSettingsResult::Close);
+    openRuntimeControls(&root, &store, context);
+    CHECK(panel.active == loaded && !panel.dirty());
+}
+
 static void independentTargets(const std::filesystem::path &directory) {
     SettingsPanel panel;
     panel.open({});
@@ -487,6 +557,7 @@ int main() {
     storeTests(directory);
     marketRefreshTests(directory);
     marketDnsTests(directory);
+    publicRewardTests(directory);
     economicTimingTests(directory);
     independentTargets(directory);
     std::error_code ignored;

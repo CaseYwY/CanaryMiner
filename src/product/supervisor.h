@@ -153,6 +153,7 @@ struct SupervisorOptions {
     std::string manualMarketPreferencesPath;
     ManualMarketFactory manualMarketFactory;
     MarketReferenceFactory marketReferenceFactory; // default empty; explicit caller-owned source/consent/qualification
+    MarketReferenceFactory rewardReferenceFactory;
     bool noMarket = false;
     bool publicHourOnlyRequested = false;
     std::string electricityPreferencesPath;
@@ -611,6 +612,7 @@ class Supervisor {
         if(energyCapture_)energyCapture_->requestStop();
         if(forecast_)forecast_->requestStop();
         if(marketReference_){marketReferenceStarted_=false;marketReference_->requestStop();}
+        if(rewardReference_){rewardReferenceStarted_=false;rewardReference_->requestStop();}
         if(fleet_)fleet_->requestStop();
         sampling_.requestStop();
         for (auto &w : workers_) {
@@ -636,6 +638,7 @@ class Supervisor {
         if(fleet_){fleet_->stop();for(unsigned i=0;i<workers_.size();++i){const auto control=fleet_->snapshot(i);
             controlFault=controlFault||control.ownershipUnresolved;forced=forced||control.exitCode==kExitShutdownForced;}}
         if (marketReference_) marketReference_->stop(); // optional data joining cannot delay controlled-worker settlement
+        if (rewardReference_) rewardReference_->stop();
         if(preferences_)preferences_->stop(); // optional file/helper joining only after worker drain/settlement
         publish(supervisorNowMs(), t0, "stopped");
         server.stop();
@@ -687,6 +690,8 @@ class Supervisor {
     ManualMarketProjector manualProjection_;
     std::unique_ptr<MarketReferenceSink> marketReference_;
     bool marketReferenceStarted_=false;
+    std::unique_ptr<MarketReferenceSink> rewardReference_;
+    bool rewardReferenceStarted_=false;
     ElectricityPreferences electricityEffective_;
     std::unique_ptr<SessionEnergySink> energy_;
     std::unique_ptr<EnergyCaptureSink> energyCapture_;
@@ -756,7 +761,7 @@ class Supervisor {
         context.manual.running=true;context.manual.cliDisabled=opt_.noMarket;context.manual.effective=manualEffective_;
         context.electricity.running=true;context.electricity.cliNoEnergy=opt_.noEnergy;context.electricity.effective=electricityEffective_;
         context.electricity.effective.collectEnergy=energy_&&energy_->snapshot()->state==SessionEnergyState::Running;
-        context.manualProjectionAvailable=static_cast<bool>(opt_.manualMarketFactory);context.publicReferencesRequested=publicReferencesRequested();
+        context.manualProjectionAvailable=static_cast<bool>(opt_.manualMarketFactory);context.publicReferencesRequested=publicReferencesRequested() || static_cast<bool>(opt_.rewardReferenceFactory);
         context.manualFactory=opt_.manualMarketFactory;return context;
     }
     void startPreferences(){
@@ -850,6 +855,31 @@ class Supervisor {
                         : "Public ticker request saved; polling unavailable in this build.");
                 }
                 else if(manualLoaded_&&opt_.manualMarketFactory){manualProjection_=opt_.manualMarketFactory(manualEffective_,startupUtc_,t0);if(!current())return false;}
+
+                if (!current()) return false;
+                if (manualKnown_ && (opt_.rewardReferenceFactory || opt_.runtimeContext.effective.publicRewardRequested)) {
+                    if (manualEffective_.enabled) {
+                        addEvent("Pearl block subsidy withheld while the manual source is enabled.");
+                    } else if (opt_.rewardReferenceFactory) {
+                        try {
+                            rewardReference_ = opt_.rewardReferenceFactory();
+                            if (!current()) return false;
+                            rewardReferenceStarted_ = rewardReference_ && rewardReference_->start(sessionToken_.epoch);
+                            if (!current()) return false;
+                            if (!rewardReferenceStarted_) {
+                                if (rewardReference_) rewardReference_->requestStop();
+                                addEvent("Pearl block subsidy source unavailable.");
+                            }
+                        } catch (...) {
+                            if (rewardReference_) rewardReference_->requestStop();
+                            addEvent("Pearl block subsidy source could not start.");
+                        }
+                    } else {
+                        addEvent(opt_.runtimeContext.publicTickerRuntimeAvailable
+                            ? "Pearl block subsidy requires an ordinary Dashboard launch with --allow-public-reward."
+                            : "Pearl block subsidy request saved. Polling unavailable in this build.");
+                    }
+                }
             }
             if(!current())return false;
             if(!opt_.historyPath.empty())history_.reset(new AcceptedHistory(std::filesystem::u8path(opt_.historyPath)));
@@ -966,6 +996,7 @@ class Supervisor {
         settings_.stopBillingReview();
         if(forecast_)forecast_->requestStop();
         if(marketReference_){marketReferenceStarted_=false;marketReference_->requestStop();}
+        if(rewardReference_){rewardReferenceStarted_=false;rewardReference_->requestStop();}
         if(energy_)energy_->requestStop();
         if(energyCapture_)energyCapture_->requestStop();
         addEvent("stopping: draining every GPU");
@@ -1159,8 +1190,12 @@ class Supervisor {
         if (history_) model.history = history_->snapshot();
         if(forecast_&&intent_.permits(sessionToken_))model.finances=forecast_->snapshot()->view;
         if (history_) for (const auto &worker : workers_) if (!worker->historySeen || worker->historyOutage) model.history.gaps = true;
-        if (opt_.dashboard && !opt_.noMarket && manualProjection_ && intent_.permits(sessionToken_)) model.publicMarket=manualProjection_(static_cast<uint64_t>(time(nullptr)),now);
-        if(opt_.dashboard&&!opt_.noMarket&&marketReferenceStarted_&&intent_.permits(sessionToken_))model.publicMarket=marketReference_->view(static_cast<uint64_t>(time(nullptr)),now);
+        if (opt_.dashboard && !opt_.noMarket && intent_.permits(sessionToken_)) {
+            const auto utc = static_cast<uint64_t>(time(nullptr));
+            if (manualProjection_) model.publicMarket = manualProjection_(utc, now);
+            if (marketReferenceStarted_) model.publicMarket = marketReference_->view(utc, now);
+            if (rewardReferenceStarted_) model.publicReward = rewardReference_->view(utc, now);
+        }
         if(energy_&&intent_.permits(sessionToken_)) {
             const auto energy=energy_->snapshot();model.energy=energy->view;
             if(model.energy.enabled&&now>=energy->throughMonoMs&&now-energy->throughMonoMs>electricityEffective_.maximumGapMs)

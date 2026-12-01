@@ -41,6 +41,15 @@ int main() {
     CHECK(parseArgs({"settings", "--help"}).help);
     CHECK(contains(productHelpText(), "canary-miner settings"));
     {
+        const char *argv[] = {"canary-miner", "run", "--worker", "--allow-public-reward", "--allow-public-reward"};
+        CliParse parsed;
+        CHECK(parseProductCli(5, argv, &parsed, nullptr));
+        CHECK(parsed.ov.worker == "--allow-public-reward");
+        CHECK((parsed.restArgIndices == std::vector<int>{4}));
+        CHECK((supervisorUserArguments(5, argv, parsed, {4}) ==
+               std::vector<std::string>{"run", "--worker", "--allow-public-reward"}));
+    }
+    {
         std::string error;
         const auto permitted = parseArgs({"run", "--worker", "--allow-public-tickers", "--allow-public-tickers", "--no-market"}, &error);
         CHECK(error.empty() && permitted.rest==std::vector<std::string>{"--allow-public-tickers"} && permitted.ov.noMarket);

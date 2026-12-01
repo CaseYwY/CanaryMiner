@@ -1,0 +1,199 @@
+#include "market_reward_runtime.h"
+
+#include "market_public_sample.h"
+#include "market_reward_sample.h"
+
+#include <condition_variable>
+#include <mutex>
+#include <thread>
+
+namespace om {
+namespace {
+using market_detail::MarketSampleClock;
+using market_detail::marketSampleClockContinuous;
+
+struct RewardSnapshot {
+    std::optional<PearlSubsidyObservation> sample;
+    MarketSampleClock completed{};
+    uint64_t observedUtc = 0;
+    std::string problem = "awaiting Blockbook sample";
+    std::string providerDelay;
+};
+
+bool providerPause(PublicFeed, const PublicJsonResponse &reply) noexcept {
+    return reply.retryAfterSeconds || reply.httpStatus == 429;
+}
+
+struct RewardClockFault {};
+
+class RewardRuntime final : public MarketReferenceSink {
+public:
+    RewardRuntime(MarketFetch fetch, unsigned refreshSeconds, std::string dnsServer, MarketClock clock)
+        : fetch_(std::move(fetch)), refreshSeconds_(refreshSeconds), dnsServer_(std::move(dnsServer)), clock_(std::move(clock)) {}
+
+    ~RewardRuntime() override { stop(); }
+
+    bool start(uint64_t generation) override {
+        if (attempted_) return false;
+        attempted_ = true;
+        if (cancel_ || !generation || !fetch_ || !clock_ || !validRewardRefreshSeconds(refreshSeconds_) ||
+            (!dnsServer_.empty() && !validPublicDnsServer(dnsServer_)) || !lifetime_.begin()) return false;
+        try {
+            const auto initial = clock_();
+            if (!initial.second || initial.second > rewardUtcLimit) return false;
+            worker_ = std::thread([this, initial] { run(initial); });
+            started_ = true;
+            return true;
+        } catch (...) { return false; }
+    }
+
+    PublicMarketView view(uint64_t utc, uint64_t mono) const override {
+        if (!started_) return {};
+        RewardSnapshot snapshot;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            snapshot = snapshot_;
+        }
+        PublicMarketView view{true, {}, "PEARL MAINNET BLOCK SUBSIDY"};
+        const auto &sample = snapshot.sample;
+        std::string problem = snapshot.problem;
+        const auto *terminalError = terminalError_.load();
+        if (cancel_) problem = "stopped";
+        else if (terminalError) problem = terminalError;
+        else if (!lifetime_.current()) problem = "helper ownership uncertain";
+        else if (sample) {
+            const auto maxAgeMs = MarketFreshnessPolicy{}.maxObservationAgeMs;
+            if (!marketSampleClockContinuous(snapshot.completed, snapshot.completed, {mono, utc}))
+                problem = "invalid observation clock";
+            else if (utc - snapshot.observedUtc > maxAgeMs / 1000 || mono - snapshot.completed.first > maxAgeMs)
+                problem = "stale Blockbook observation";
+            else if (utc - sample->indexUpdateUtc > maxRewardIndexAgeSeconds)
+                problem = "stale Blockbook index";
+        }
+        if (!problem.empty()) {
+            view.lines.push_back("Next block subsidy: N/A (" + problem + ")");
+        } else {
+            view.lines.push_back("Next block subsidy: " + formatPearlSubsidy(sample->nextBlockGrains) +
+                                 " PRL | next height " + std::to_string(sample->tipHeight + 1));
+            view.lines.emplace_back("Blockbook Pearl mainnet | tip/hash/tip verified | excluding fees");
+            view.lines.push_back("Closing observation UTC: " + std::to_string(snapshot.observedUtc) +
+                                 " | index update UTC: " + std::to_string(sample->indexUpdateUtc));
+        }
+        if (!cancel_ && !terminalError && !snapshot.providerDelay.empty()) view.lines.push_back(std::move(snapshot.providerDelay));
+        return view;
+    }
+
+    void requestStop() override {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            cancel_ = true;
+        }
+        wake_.notify_all();
+    }
+
+    void stop() override {
+        requestStop();
+        if (worker_.joinable()) worker_.join();
+    }
+
+private:
+    void publish(RewardSnapshot next) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!cancel_) snapshot_ = std::move(next);
+    }
+
+    void run(MarketSampleClock initial) noexcept {
+        try {
+            const NativeProcessScope scope(lifetime_.epoch());
+            auto previous = initial;
+            const MarketClock readClock = [&] {
+                const auto now = clock_();
+                if (!marketSampleClockContinuous(initial, previous, now)) throw RewardClockFault{};
+                previous = now;
+                return now;
+            };
+            uint64_t nextDue = initial.first;
+            while (!cancel_ && lifetime_.permitted()) {
+                const auto now = readClock();
+                if (now.first < nextDue) {
+                    std::unique_lock<std::mutex> lock(mutex_);
+                    wake_.wait_for(lock, std::chrono::milliseconds((std::min)(nextDue - now.first, uint64_t{250})),
+                                   [&] { return cancel_.load(); });
+                    continue;
+                }
+                PublicHttpsLimits limits;
+                limits.dnsServer = dnsServer_;
+                limits.isProviderStop = providerPause;
+                unsigned retryAfter = 0;
+                bool ownershipFault = false, ambiguousDelay = false;
+                long httpStatus = 0;
+                const auto request = [&](const PublicJsonRequest &query, const PublicHttpsLimits &budget) {
+                    auto response = fetch_(query, cancel_, budget);
+                    retryAfter = (std::max)(retryAfter, response.retryAfterSeconds);
+                    ambiguousDelay = response.providerStopObserved || retryAfter >= maxPublicRetryAfterSeconds;
+                    ownershipFault = response.status == PublicHttpsStatus::Unreaped;
+                    httpStatus = response.httpStatus;
+                    return response;
+                };
+                // Stop the sequence at any requested pause, including a Retry-After on a successful response.
+                const auto stopped = [&] { return cancel_ || retryAfter || ambiguousDelay; };
+                MarketRewardCapture capture;
+                const auto *problem = collectMarketReward(request, readClock, lifetime_, stopped, limits, capture);
+                if (cancel_) return;
+                RewardSnapshot next;
+                next.completed = previous;
+                if (ownershipFault || !lifetime_.permitted()) {
+                    next.problem = "helper ownership uncertain";
+                    publish(std::move(next));
+                    return;
+                }
+                if (ambiguousDelay || retryAfter) {
+                    next.problem = "Blockbook requested a pause";
+                    next.providerDelay = ambiguousDelay ? "Retry-After unknown or at limit | automatic refresh stopped" :
+                        "Retry-After: " + std::to_string(retryAfter) + " s";
+                } else if (!problem) {
+                    PearlSubsidyObservation sample;
+                    problem = assessMarketReward(capture, next.completed.second, sample);
+                    if (!problem) {
+                        next.sample = std::move(sample);
+                        next.observedUtc = capture.receipts.back().response.observedUtc;
+                    }
+                    next.problem = problem ? problem : "";
+                } else next.problem = problem;
+                if (httpStatus && httpStatus != 200) next.problem += " | HTTP " + std::to_string(httpStatus);
+                const auto settled = readClock();
+                publish(std::move(next));
+                if (ambiguousDelay) return;
+                const auto delay = uint64_t{1000} * (std::max)(refreshSeconds_, retryAfter);
+                if (UINT64_MAX - settled.first < delay) throw RewardClockFault{};
+                nextDue = settled.first + delay;
+            }
+        } catch (const RewardClockFault &) {
+            terminalError_.store("local clock changed");
+        } catch (...) {
+            // An optional source must be able to report failure even after an allocation fails.
+            terminalError_.store("could not complete the public sample");
+        }
+    }
+
+    const MarketFetch fetch_;
+    const unsigned refreshSeconds_;
+    const std::string dnsServer_;
+    const MarketClock clock_;
+    NativeProcessLifetime lifetime_;
+    bool attempted_ = false, started_ = false;  // lifecycle and view share the supervisor's control thread
+    std::atomic<bool> cancel_{false};
+    std::atomic<const char *> terminalError_{nullptr};
+    mutable std::mutex mutex_;
+    std::condition_variable wake_;
+    RewardSnapshot snapshot_;
+    std::thread worker_;
+};
+}  // namespace
+
+std::unique_ptr<MarketReferenceSink> makeMarketRewardRuntime(MarketFetch fetch, unsigned refreshSeconds,
+        std::string dnsServer, MarketClock clock) {
+    return std::make_unique<RewardRuntime>(std::move(fetch), refreshSeconds, std::move(dnsServer), std::move(clock));
+}
+
+}  // namespace om

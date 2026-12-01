@@ -724,7 +724,7 @@ void testChildPipes() {
 }
 
 /** Stops long-lived fake workers after `stopAfterMs` of observed admission, not helper startup. */
-int supervisedRun(const std::vector<std::string> &userArgs, int workers, uint64_t stopAfterMs, SupervisorTuning *tuning = nullptr, EnergyCaptureFactory capture = {}, bool noEnergy = false, EnergyRuntimeFactory runtime = {}, ForecastSinkFactory forecast = {}, BillingReviewAccess billing = {}, MarketReferenceFactory market = {}, bool noMarket = false, bool dashboard = false) {
+int supervisedRun(const std::vector<std::string> &userArgs, int workers, uint64_t stopAfterMs, SupervisorTuning *tuning = nullptr, EnergyCaptureFactory capture = {}, bool noEnergy = false, EnergyRuntimeFactory runtime = {}, ForecastSinkFactory forecast = {}, BillingReviewAccess billing = {}, MarketReferenceFactory market = {}, bool noMarket = false, bool dashboard = false, MarketReferenceFactory reward = {}) {
     volatile sig_atomic_t stop = 0;
     SupervisorOptions o = baseOptions();
     o.exe = selfExecutablePath();
@@ -740,6 +740,7 @@ int supervisedRun(const std::vector<std::string> &userArgs, int workers, uint64_
     o.forecastFactory=std::move(forecast);
     o.billingReviewAccess=std::move(billing);
     o.marketReferenceFactory=std::move(market);o.noMarket=noMarket;
+    o.rewardReferenceFactory=std::move(reward);
     std::atomic<bool> finished{false},admitted{false};
     class Reader final:public DisplaySampleReader {public:
         DisplaySampleReading read(size_t,const std::atomic<bool> &)override{
@@ -851,6 +852,7 @@ void testSupervisedRestartBudget() {
 void testStopAlreadyRequested() {
     volatile sig_atomic_t stop = 1;
     auto options = baseOptions();
+    options.dashboard = true;
     options.exe = "must-not-be-executed";
     options.seeds = {seed(0)};
     options.stop = &stop;
@@ -860,6 +862,7 @@ void testStopAlreadyRequested() {
     options.energyRuntimeFactory=[&](bool,bool)->std::unique_ptr<EnergyRuntime>{++factories;return {};};
     options.forecastFactory=[&](bool,bool)->std::unique_ptr<ForecastSink>{++factories;return {};};
     options.marketReferenceFactory=[&]()->std::unique_ptr<MarketReferenceSink>{++factories;return {};};
+    options.rewardReferenceFactory=[&]()->std::unique_ptr<MarketReferenceSink>{++factories;return {};};
     unsigned billingStops=0;options.billingReviewAccess.requestStop=[&]{++billingStops;};
     Supervisor supervisor(std::move(options));
     CHECK(supervisor.run() == kExitOk);
@@ -934,6 +937,12 @@ class MarketProbe final:public MarketReferenceSink {
     void requestStop()override{state_.revoked=true;}
     void stop()override{CHECK(state_.revoked&&(!fleetJoined_||*fleetJoined_));++state_.stops;}
 };
+MarketReferenceFactory rewardProbeFactory(CaptureProbeState &state,const bool *fleetJoined=nullptr) {
+    return [&state,fleetJoined] {
+        ++state.factories;
+        return std::make_unique<MarketProbe>(state,true,nullptr,fleetJoined);
+    };
+}
 class MarketJoinOrderFleet final:public WorkerFleet {
     bool &joined_,revoked_=false;
    public:
@@ -948,17 +957,21 @@ class MarketJoinOrderFleet final:public WorkerFleet {
     void stop()override{CHECK(revoked_);joined_=true;}
 };
 void testMarketReferenceBridge(){
-    {CaptureProbeState state;bool fleetJoined=false;auto options=baseOptions();options.dashboard=true;options.seeds={seed(0)};options.exe="must-not-be-executed";
+    {CaptureProbeState state,reward;bool fleetJoined=false;auto options=baseOptions();options.dashboard=true;options.seeds={seed(0)};options.exe="must-not-be-executed";
         options.workerFleetFactory=[&](const SessionIntent &,SessionToken)->std::unique_ptr<WorkerFleet>{return std::make_unique<MarketJoinOrderFleet>(fleetJoined);};
         options.marketReferenceFactory=[&]()->std::unique_ptr<MarketReferenceSink>{++state.factories;return std::make_unique<MarketProbe>(state,true,nullptr,&fleetJoined);};
-        Supervisor supervisor(std::move(options));CHECK(supervisor.run()==kExitOk&&fleetJoined&&state.factories==1&&state.starts==1&&state.stops==1&&state.revoked&&!state.late);}
+        options.rewardReferenceFactory=rewardProbeFactory(reward,&fleetJoined);
+        Supervisor supervisor(std::move(options));CHECK(supervisor.run()==kExitOk&&fleetJoined&&state.factories==1&&state.starts==1&&state.stops==1&&state.revoked&&!state.late);
+        CHECK(reward.factories==1&&reward.starts==1&&reward.stops==1&&reward.revoked&&!reward.late);}
     {CaptureProbeState state;auto options=baseOptions();options.dashboard=true;
         options.marketReferenceFactory=[&]()->std::unique_ptr<MarketReferenceSink>{++state.factories;return std::make_unique<MarketProbe>(state);};
         Supervisor supervisor(std::move(options));CHECK(supervisor.run()==kExitOk&&state.factories==1&&state.starts==1&&state.samples==0&&state.stops==1&&state.revoked&&!state.late);}
-    for(bool dashboard:{false,true})for(bool disabled:{false,true}){CaptureProbeState state;
+    for(bool dashboard:{false,true})for(bool disabled:{false,true}){CaptureProbeState state,reward;
         auto factory=[&]()->std::unique_ptr<MarketReferenceSink>{++state.factories;return std::make_unique<MarketProbe>(state);};
-        CHECK(supervisedRun({kFakeChild},2,500,nullptr,{},false,{},{},{},factory,disabled,dashboard)==kExitOk);
+        CHECK(supervisedRun({kFakeChild},2,500,nullptr,{},false,{},{},{},factory,disabled,dashboard,rewardProbeFactory(reward))==kExitOk);
         const bool active=dashboard&&!disabled;CHECK(state.factories==(active?1u:0u)&&state.starts==(active?1u:0u)&&state.stops==(active?1u:0u)&&!state.late);
+        CHECK(reward.factories==state.factories&&reward.starts==state.starts&&reward.stops==state.stops&&!reward.late);
+        CHECK(active?(reward.samples>0&&reward.revoked):reward.samples==0);
         CHECK(active?(state.samples>0&&state.revoked):state.samples==0);}
     {volatile sig_atomic_t stop=0;CaptureProbeState state;auto options=baseOptions();options.exe="must-not-be-executed";options.stop=&stop;options.dashboard=true;
         options.marketReferenceFactory=[&]()->std::unique_ptr<MarketReferenceSink>{++state.factories;stop=1;return std::make_unique<MarketProbe>(state);};

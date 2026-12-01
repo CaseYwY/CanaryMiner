@@ -1904,6 +1904,10 @@ add_executable(market_tickers_cli_fixture ${R}/tests/market_tickers_cli_fixture.
 target_link_libraries(market_tickers_cli_fixture PRIVATE canary_public_https)
 add_test(NAME market_tickers_cli COMMAND ${Python3_EXECUTABLE} -B ${R}/tests/test_market_tickers_cli.py $<TARGET_FILE:test_pearl_cuda_cli_host> $<TARGET_FILE:market_tickers_cli_fixture> $<BOOL:${CANARY_ENABLE_PUBLIC_HTTPS}>)
 set_tests_properties(market_tickers_cli PROPERTIES TIMEOUT 45 SKIP_RETURN_CODE 77)
+add_executable(test_market_reward_runtime ${R}/tests/test_market_reward_runtime.cpp)
+target_link_libraries(test_market_reward_runtime PRIVATE canary_economics)
+add_test(NAME market_reward_runtime COMMAND $<TARGET_FILE:test_market_reward_runtime>)
+set_tests_properties(market_reward_runtime PROPERTIES TIMEOUT 30)
 add_test(NAME market_reward_review_cli COMMAND ${Python3_EXECUTABLE} -B ${R}/tests/test_market_reward_cli.py
     $<TARGET_FILE:test_pearl_cuda_cli_host> --offline)
 add_test(NAME market_reward_public_cli COMMAND ${Python3_EXECUTABLE} -B ${R}/tests/test_market_reward_cli.py

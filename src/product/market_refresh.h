@@ -5,6 +5,8 @@ namespace om {
 inline constexpr unsigned minMarketRefreshSeconds = 1;
 inline constexpr unsigned maxMarketRefreshSeconds = 86400;
 inline constexpr unsigned defaultMarketRefreshSeconds = 60;
+inline constexpr unsigned minRewardRefreshSeconds = 60;
+inline constexpr unsigned defaultRewardRefreshSeconds = 300;
 inline constexpr unsigned minMarketAttempts = 1;
 inline constexpr unsigned maxMarketAttempts = 5;
 inline constexpr unsigned defaultMarketAttempts = 3;
@@ -15,6 +17,10 @@ constexpr bool validMarketRefreshSeconds(uint64_t seconds) {
 
 constexpr bool validMarketAttempts(uint64_t attempts) {
     return attempts >= minMarketAttempts && attempts <= maxMarketAttempts;
+}
+
+constexpr bool validRewardRefreshSeconds(uint64_t seconds) {
+    return seconds >= minRewardRefreshSeconds && seconds <= maxMarketRefreshSeconds;
 }
 
 struct MarketRefresh {

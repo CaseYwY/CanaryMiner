@@ -46,6 +46,7 @@
 #endif
 #include "../product/manual_market.h"
 #include "../product/market_ticker_runtime.h"
+#include "../product/market_reward_runtime.h"
 #include "../product/market_ticker_review.h"
 #include "../product/market_native_arguments.h"
 #include "../product/native_cli_arguments.h"
@@ -499,7 +500,7 @@ int main(int argc, char **argv) {
     // H-032: a worker child is one GPU of a supervised run (the supervisor passes these; they are not in --help).
     bool workerChild = false, noDashboard = false;
     int publicTickerPermissionArg = 0, publicTradePermissionArg = 0, publicHourPermissionArg = 0, publicDnsArg = 0;
-    int publicKrakenFallbackArg = 0, publicHourOnlyArg = 0;
+    int publicKrakenFallbackArg = 0, publicHourOnlyArg = 0, publicRewardArg = 0;
     std::string publicDnsServer;
     bool workerPoolTlsSeen=false;
     std::string workerPoolTlsUrl;
@@ -526,7 +527,14 @@ int main(int argc, char **argv) {
         auto next = [&]() -> std::string {
             return (i + 1 < cli.rest.size()) ? cli.rest[++i] : std::string();
         };
-        if (a == "--allow-public-tickers") {
+        if (a == "--allow-public-reward" || a.rfind("--allow-public-reward=", 0) == 0) {
+            if (a != "--allow-public-reward" || cli.command != Command::Run || publicRewardArg) {
+                fprintf(stderr, "--allow-public-reward is accepted once without a value, for run only\n");
+                return kExitUsage;
+            }
+            publicRewardArg = cli.restArgIndices[i];
+        }
+        else if (a == "--allow-public-tickers") {
             // This pass also consumes legacy values, so an identical password/path is never permission.
             if (cli.command != Command::Run || publicTickerPermissionArg) {
                 fprintf(stderr, "--allow-public-tickers is accepted once, for run only\n");
@@ -786,7 +794,8 @@ int main(int argc, char **argv) {
                 "  --allow-public-tickers  allow public tickers for a saved Dashboard market request\n"
                 "  --allow-public-trades   allow trade-time references for a saved Dashboard market request\n"
                 "  --allow-public-candles  also allow public hourly candles for this dashboard run\n"
-                "  --allow-public-hour-only  allow hourly candles as the sole public market reference for this run\n"
+                "  --allow-public-hour-only  allow hourly candles without latest prices for this run\n"
+                "  --allow-public-reward   allow a saved Pearl block subsidy request for this Dashboard run\n"
                 "  --kraken-fallback       allow Kraken FX candles for an incomplete Coinbase hour\n"
                 "  --market-dns-server IP|system|cloudflare-doh  override DNS for authorized Dashboard feeds\n"
                 "  --no-energy       disable optional session board-energy recording this run\n"
@@ -850,6 +859,10 @@ int main(int argc, char **argv) {
         }
     }
 
+    if (publicRewardArg && workerChild) {
+        fprintf(stderr, "--allow-public-reward requires the Dashboard parent\n");
+        return kExitUsage;
+    }
     if (publicTradePermissionArg && (publicTickerPermissionArg || workerChild)) {
         fprintf(stderr, "--allow-public-trades requires the Dashboard parent and cannot be combined with --allow-public-tickers\n");
         return kExitUsage;
@@ -867,13 +880,13 @@ int main(int argc, char **argv) {
         fprintf(stderr, "--kraken-fallback requires --allow-public-candles at the Dashboard parent, or --allow-public-hour-only\n");
         return kExitUsage;
     }
-    if (publicDnsArg && ((!publicLatestArg && !publicHourOnlyArg) || workerChild)) {
-        fprintf(stderr, "--market-dns-server requires --allow-public-tickers at the Dashboard parent, --allow-public-trades, or --allow-public-hour-only\n");
+    if (publicDnsArg && ((!publicLatestArg && !publicHourOnlyArg && !publicRewardArg) || workerChild)) {
+        fprintf(stderr, "--market-dns-server requires --allow-public-tickers at the Dashboard parent, --allow-public-trades, --allow-public-hour-only or --allow-public-reward\n");
         return kExitUsage;
     }
-    if ((publicLatestArg || publicHourOnlyArg) && !market_detail::validDashboardMarketArguments(argc, argv, publicLatestArg,
+    if ((publicLatestArg || publicHourOnlyArg || publicRewardArg) && !market_detail::validDashboardMarketArguments(argc, argv, publicLatestArg,
             publicTradePermissionArg!=0, publicHourPermissionArg, publicKrakenFallbackArg, publicDnsArg,
-            publicDnsServer, publicHourOnlyArg)) {
+            publicDnsServer, publicHourOnlyArg, publicRewardArg)) {
         fprintf(stderr, "Dashboard market access requires the exact public-feed arguments\n");
         return kExitUsage;
     }
@@ -1446,7 +1459,7 @@ int main(int argc, char **argv) {
         so.meterArchiveRead = makeMeterArchiveRead(std::filesystem::u8path(so.exe));
         so.userArgs = supervisorUserArguments(argc, argv, cli,
             {publicLatestArg, publicHourPermissionArg, publicHourOnlyArg, publicKrakenFallbackArg, publicDnsArg,
-             publicDnsArg ? publicDnsArg + 1 : 0});
+             publicDnsArg ? publicDnsArg + 1 : 0, publicRewardArg});
         for (const DeviceIdentity &d : chosenAll) {
             WorkerSeed seed;
             seed.index = d.index;
@@ -1502,7 +1515,11 @@ int main(int argc, char **argv) {
                 market_detail::dashboardMarketDnsServer(publicDnsServer, so.runtimeContext.effective.publicMarketCloudflareDoh),
                 publicTradePermissionArg != 0,
                 publicKrakenFallbackArg != 0, so.runtimeContext.effective.marketRefresh, so.publicHourOnlyRequested};
-            so.marketReferenceFactory = installedPublicTickerFactory(std::filesystem::u8path(so.exe), launch);
+            const auto module = std::filesystem::u8path(so.exe);
+            so.marketReferenceFactory = installedPublicTickerFactory(module, launch);
+            if (launch.dashboard && !launch.suppressed && so.runtimeContext.effective.publicRewardRequested && publicRewardArg)
+                so.rewardReferenceFactory = installedMarketRewardFactory(module, so.runtimeContext.effective.rewardRefreshSeconds,
+                                                                        launch.dnsServer);
         }
         so.electricityPreferencesPath = (std::filesystem::u8path(cfg.stateDir) / "electricity-preferences.json").u8string();
         so.energyFactory = makeSessionEnergyOwner;

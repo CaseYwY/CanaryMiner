@@ -10,7 +10,8 @@ enum class MarketReadinessMessageKey {
     LatestFlags, HourFlags, FallbackFlags, LatestFlagsShort, HourFlagsShort, FallbackFlagsShort,
     BuildOn, BuildOff, CliBlocked, Approval, ApprovalShort,
     Credit, CreditShort,
-    Economy, EconomyChange, EconomyChangeCompact, EconomyOff, EconomyOffCompact, EconomySaved
+    Economy, EconomyChange, EconomyChangeCompact, EconomyOff, EconomyOffCompact, EconomySaved,
+    Blockbook, Subsidy, SubsidyTiming, SubsidyShort, SubsidyFlags
 };
 
 inline LocalizedMessage marketReadinessMessage(std::string_view locale, MarketReadinessMessageKey key) {
@@ -32,7 +33,9 @@ inline LocalizedMessage marketReadinessMessage(std::string_view locale, MarketRe
         "Approval pending", "Credits are unqualified. Subsidy review is separate.", "Credits unqualified",
         "Economy req [{request}]", "Economic mode request: {before} -> {after}", "Econ req {before} -> {after}",
         "Economic mode is inactive. Requests require qualified price and cost inputs.",
-        "Economy inactive", "Request saved. Economic mode is inactive."
+        "Economy inactive", "Request saved. Economic mode is inactive.",
+        "Pearl Blockbook", "Next block subsidy", "Check the tip, its indexed hash, then the tip again.",
+        "Tip, index, tip", "Save the subsidy request and launch with --allow-public-reward."
     };
     const auto index = static_cast<size_t>(key);
     if (index >= sizeof(messages) / sizeof(*messages)) return {};

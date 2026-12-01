@@ -58,12 +58,13 @@ class MarketReadinessSettings {
     struct Feed {
         Key pair, role, timing, shortTiming, flags, shortFlags;
     };
-    static constexpr std::array<Feed, 5> feeds_ = {{
+    static constexpr std::array<Feed, 6> feeds_ = {{
         {Key::Gate, Key::PearlLatest, Key::LatestTiming, Key::LatestShort, Key::LatestFlags, Key::LatestFlagsShort},
         {Key::Kraken, Key::FxLatest, Key::LatestTiming, Key::LatestShort, Key::LatestFlags, Key::LatestFlagsShort},
         {Key::Mexc, Key::PearlHour, Key::PearlHourTiming, Key::HourShort, Key::HourFlags, Key::HourFlagsShort},
         {Key::Coinbase, Key::FxHour, Key::FxHourTiming, Key::HourShort, Key::HourFlags, Key::HourFlagsShort},
-        {Key::Kraken, Key::FxFallback, Key::FallbackTiming, Key::FallbackShort, Key::FallbackFlags, Key::FallbackFlagsShort}
+        {Key::Kraken, Key::FxFallback, Key::FallbackTiming, Key::FallbackShort, Key::FallbackFlags, Key::FallbackFlagsShort},
+        {Key::Blockbook, Key::Subsidy, Key::SubsidyTiming, Key::SubsidyShort, Key::SubsidyFlags, Key::LatestFlagsShort}
     }};
     size_t selected_ = 0;
     bool httpsAvailable_ = false, cliNoMarket_ = false;

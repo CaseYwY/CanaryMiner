@@ -3,6 +3,7 @@
 #include "product/supervisor.h"
 #include "product/manual_market.h"
 #include "product/market_reference_runtime.h"
+#include "product/market_reward_runtime.h"
 #include "product/market_owner.h"
 #include "product/market_native_arguments.h"
 #include "product/market_ticker_runtime.h"
@@ -42,8 +43,9 @@ int main(int argc,char **argv){
     const bool fallback=mode=="--kraken-hour-fixture";
     const bool onlyHour=mode=="--hour-only-fixture" || mode=="--hour-only-unavailable";
     const bool hourly=mode=="--hour-fixture" || mode=="--hour-only-fixture" || trade || fallback;
+    const bool reward = mode=="--reward-fixture" || mode=="--reward-and-ticker-fixture" || mode=="--reward-suppressed-fixture";
     if(argc<2||argc>4||(argc==4&&!hourly))return 2;
-    const auto dir=std::filesystem::u8path(argv[1]);std::filesystem::create_directories(dir);Counts counts;
+    const auto dir=std::filesystem::u8path(argv[1]);std::filesystem::create_directories(dir);Counts counts,rewardCounts;
     if(!platformInit())return 3;
     StatsServer local;std::string error;if(!local.start("127.0.0.1",0,[]{return "{}";},"{}",&error)){platformShutdown();return 4;}
     std::signal(SIGINT,stopSignal);std::signal(SIGTERM,stopSignal);
@@ -51,7 +53,7 @@ int main(int argc,char **argv){
     options.displaySampleFactory=cpu_fixture::statsOnly();
     WorkerSeed seed;seed.index=0;seed.uuid="SYNTHETIC-GPU-0";seed.name="inert fixture";options.seeds={seed};
     options.userArgs={"--fixture-child",(dir/"worker-starts").u8string()};options.workerPortBase=local.port();options.apiEnabled=false;options.dashboard=true;options.stop=&stopped;options.drainMs=1000;
-    options.noMarket=argc==3&&std::string(argv[2])=="--no-market";
+    options.noMarket=mode=="--no-market" || mode=="--reward-suppressed-fixture";
     options.publicHourOnlyRequested=onlyHour;
     options.manualMarketPreferencesPath=(dir/"manual-market-preferences.json").u8string();options.manualMarketFactory=makeManualMarketProjector;
     options.uiPreferencesPath=(dir/"ui-preferences.json").u8string();options.runtimePreferencesPath=(dir/"runtime-preferences.json").u8string();
@@ -66,13 +68,30 @@ int main(int argc,char **argv){
              trade,fallback,{},onlyHour});
         if(!installed){local.stop();platformShutdown();return 2;}
     }
-    if(mode!="--hour-only-unavailable"){
+    if(reward){
+        RuntimePreferences saved;
+        RuntimePreferencesStore store(dir / "runtime-preferences.json");
+        if(!store.load(&saved,nullptr) || !saved.publicRewardRequested){local.stop();platformShutdown();return 2;}
+        options.runtimeContext.effective=saved;
+        auto factory=installedMarketRewardFactory(std::filesystem::u8path(options.exe),saved.rewardRefreshSeconds,
+            market_detail::dashboardMarketDnsServer("",saved.publicMarketCloudflareDoh));
+        if(factory){
+            options.rewardReferenceFactory=[&rewardCounts,factory=std::move(factory)]{
+                ++rewardCounts.factories;
+                return std::make_unique<Counted>(rewardCounts,factory());
+            };
+        }
+    }
+    if(mode!="--hour-only-unavailable" && (!reward || mode=="--reward-and-ticker-fixture")){
         options.marketReferenceFactory=[&]()->std::unique_ptr<MarketReferenceSink>{
             ++counts.factories;
             return std::make_unique<Counted>(counts,installed?installed():nullptr);
         };
     }
     Supervisor supervisor(std::move(options));const auto result=supervisor.run();local.stop();platformShutdown();
-    std::ofstream(dir/"result.json")<<"{\"factories\":"<<counts.factories<<",\"starts\":"<<counts.starts<<",\"views\":"<<counts.views<<",\"joins\":"<<counts.joins<<",\"fetches\":"<<counts.fetches.load()<<",\"late\":"<<(counts.late?"true":"false")<<"}\n";
+    std::ofstream(dir/"result.json")<<"{\"factories\":"<<counts.factories<<",\"starts\":"<<counts.starts<<",\"views\":"<<counts.views<<",\"joins\":"<<counts.joins<<",\"fetches\":"<<counts.fetches.load()
+        <<",\"reward_factories\":"<<rewardCounts.factories<<",\"reward_starts\":"<<rewardCounts.starts<<",\"reward_views\":"<<rewardCounts.views
+        <<",\"reward_joins\":"<<rewardCounts.joins<<",\"reward_revoked\":"<<(rewardCounts.revoked?"true":"false")
+        <<",\"late\":"<<(counts.late||rewardCounts.late?"true":"false")<<"}\n";
     return result;
 }
