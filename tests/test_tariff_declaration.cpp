@@ -36,6 +36,151 @@ void checkComparison(const TariffCycleComparison &value,const char *base,const c
     CHECK(value.difference.format(6,&amount)&&amount==delta);
 }
 
+void separateTierRegisters(JsonValue draft) {
+    set(draft,"schema_version","21");
+    auto &plan=member(draft,"plan");
+    auto &opening=member(draft,"opening");
+    plan.members.emplace_back("tier_registers",json(R"(["base","peak"])"));
+    auto &rate=member(plan,"revisions").items.front();
+    rate.members.emplace_back("base_tier_register",json(R"("base")"));
+    auto &period=member(rate,"calendar").items.front();
+    period.members.emplace_back("tier_register",json(R"("peak")"));
+    opening.members.emplace_back("tier_register_kwh",json(R"({"peak":"0","base":"0"})"));
+    TariffDeclaration declared;
+    CHECK(decodeTariffDeclaration(draft,&declared));
+    CHECK(declared.plan.tierRegisters==std::vector<std::string>({"base","peak"}));
+    if(declared.plan.revisions.empty() || declared.plan.revisions.front().calendar.empty())return;
+    CHECK(declared.plan.revisions.front().baseTierRegister=="base");
+    CHECK(declared.plan.revisions.front().calendar.front().tierRegister=="peak");
+
+    const auto refuses=[&](const JsonValue &value) { CHECK(!decodeTariffDeclaration(value,&declared)); };
+    auto incompatible=draft;
+    set(incompatible,"schema_version","1");
+    refuses(incompatible);
+    for(const char *registers:{R"(["peak"])",R"(["peak","peak"])",R"(["base","peak.one"])",R"(["base","missing"])"}) {
+        auto value=draft;
+        set(member(value,"plan"),"tier_registers",registers);
+        refuses(value);
+    }
+    for(const char *balances:{R"({"peak":"0"})",R"({"peak":"0","wrong":"0"})",R"({"base":"0","peak":"-1"})",R"({"base":"0","peak":"1"})"}) {
+        auto value=draft;
+        set(member(value,"opening"),"tier_register_kwh",balances);
+        refuses(value);
+    }
+    auto wrongRule=draft;
+    set(member(wrongRule,"plan"),"tiers",R"("all_units")");
+    refuses(wrongRule);
+    auto wrongPeriod=draft;
+    set(member(member(member(wrongPeriod,"plan"),"revisions").items.front(),"calendar").items.front(),
+        "tier_register",R"("undeclared")");
+    refuses(wrongPeriod);
+    auto wrongBase=draft;
+    set(member(member(wrongBase,"plan"),"revisions").items.front(),"base_tier_register",R"("undeclared")");
+    refuses(wrongBase);
+
+    // Balances are keyed by identity, independent of JSON object member order.
+    set(draft,"reset_policy",R"({"monthly_day":1,"clock":{"kind":"utc","fixed_offset_seconds":0}})");
+    TariffCycleBounds bounds;
+    CHECK(deriveTariffRecurringCycle(member(draft,"reset_policy"),member(opening,"through_utc_ms"),bounds));
+    set(opening,"cycle_begin_utc_ms",std::to_string(bounds.beginUtcMs));
+    set(opening,"cycle_end_utc_ms",std::to_string(bounds.endUtcMs));
+    set(rate,"begin_utc_ms",std::to_string(bounds.beginUtcMs));
+    set(rate,"end_utc_ms",std::to_string(bounds.endUtcMs));
+    set(opening,"imported_kwh",R"("7.5")");
+    set(opening,"tier_register_kwh",R"({"peak":"1.5","base":"6"})");
+    CHECK(decodeTariffDeclaration(draft,&declared));
+    CHECK(declared.opening.tierRegisterKwh.size()==2);
+    if(declared.opening.tierRegisterKwh.size()!=2)return;
+    std::string amount;
+    CHECK(declared.opening.tierRegisterKwh[0].format(1,&amount)&&amount=="6.0");
+    CHECK(declared.opening.tierRegisterKwh[1].format(1,&amount)&&amount=="1.5");
+    auto settled=declared.opening;
+    settled.throughUtcMs=settled.cycleEndUtcMs;
+    bool split=false;
+    CHECK(advanceTariffOpening(declared,settled,settled.cycleEndUtcMs,split)==ElectricityStatus::Ok);
+    CHECK(settled.importedKwh.numerator.zero()&&settled.tierRegisterKwh.size()==2);
+    for(const auto &balance:settled.tierRegisterKwh)CHECK(balance.numerator.zero());
+}
+
+void tierRegisterSettings(JsonValue source){
+    TariffSettingsPanel panel;
+    panel.open(source);
+    const auto key=[&](int code){panel.key(code,{},T/1000);};
+    const auto browse=[&](std::initializer_list<const char *> fields){
+        panel.route.clear();panel.field=0;
+        for(const auto *field:fields)enter(panel,field);
+    };
+    const auto toggle=[&]{
+        browse({"plan","tiers"});key(27);
+        CHECK(panel.render(120,24,ColorLevel::None).find("[I]")!=std::string::npos);
+        key('i');
+    };
+    toggle();
+    CHECK(panel.draft.find("schema_version")->text=="21");
+    TariffDeclaration check;
+    CHECK(decodeTariffDeclaration(panel.draft,&check));
+    CHECK(check.plan.tierRegisters==std::vector<std::string>({"base","period"}));
+    const auto retained=panel.draft;
+    CHECK(tariffJson(panel.active)==tariffJson(source));
+
+    browse({"plan","tier_registers"});key('a');
+    CHECK(panel.field==2);
+    key('\r');type(panel,"period");CHECK(panel.page==TariffSettingsPage::Edit);
+    key(27);
+    key('\r');type(panel,"through_kwh");
+    panel.field=1;key('\r');type(panel,"schema_version");
+    const auto balances=[&]()->const JsonValue&{return *panel.draft.find("opening")->find("tier_register_kwh");};
+    const auto rate=[&]()->const JsonValue&{return panel.draft.find("plan")->find("revisions")->items.front();};
+    CHECK(balances().find("schema_version")&&rate().find("calendar")->items.front().find("tier_register")->text=="schema_version");
+    key('x');key('\r');CHECK(panel.message.find("Reassign")!=std::string::npos);
+    browse({"opening","tier_register_kwh","through_kwh"});key(127);key('\r');
+    CHECK(balances().find("through_kwh")->isString()&&balances().find("through_kwh")->text.empty());
+    browse({"opening","tier_register_kwh","through_kwh"});type(panel,"1");
+    browse({"plan","tier_registers"});panel.field=2;key('x');key('\r');
+    CHECK(panel.message.find("opening balance")!=std::string::npos&&balances().find("through_kwh"));
+    browse({"opening","tier_register_kwh","through_kwh"});type(panel,"0");
+    browse({"plan","tier_registers"});panel.field=2;key('x');key('\r');
+    CHECK(!balances().find("through_kwh"));
+    browse({"opening","tier_register_kwh","schema_version"});CHECK(panel.page==TariffSettingsPage::Edit);
+    type(panel,"0");CHECK(balances().find("schema_version")->isString());
+    CHECK(decodeTariffDeclaration(panel.draft,&check));
+    // Adding a calendar row/revision starts with a real register ID.
+    browse({"plan","revisions"});key('\r');enter(panel,"calendar");key('a');
+    CHECK(rate().find("calendar")->items.back().find("tier_register")->text=="base");
+    browse({"plan","revisions"});key('a');
+    const auto &newRate=panel.draft.find("plan")->find("revisions")->items.back();
+    CHECK(newRate.find("base_tier_register")->text=="base"&&newRate.find("time_mode")->text=="calendar");
+
+    auto mid=retained;
+    auto &opening=member(mid,"opening");
+    set(opening,"through_utc_ms",std::to_string(T+3600000));
+    set(opening,"imported_kwh",R"("7")");set(opening,"accrued_subtotal",R"("2")");
+    set(opening,"tier_register_kwh",R"({"period":"1","base":"6"})");
+    CHECK(decodeTariffDeclaration(mid,&check));
+    panel.open(mid);
+    toggle();CHECK(panel.draft.find("schema_version")->text=="21"&&tariffJson(panel.draft)==tariffJson(mid));
+    browse({"plan","revisions"});key('\r');enter(panel,"base_rate_per_kwh");type(panel,"0.5");
+    CHECK(balances().find("base")->text=="6"&&balances().find("period")->text=="1");
+    CHECK(panel.draft.find("opening")->find("accrued_subtotal")->text.empty());
+    enter(panel,"calendar");key('\r');enter(panel,"tier_register");type(panel,"missing");
+    CHECK(panel.page==TariffSettingsPage::Edit);key(27);enter(panel,"tier_register");type(panel,"base");
+    CHECK(balances().find("base")->text.empty()&&balances().find("period")->text.empty());
+    CHECK(panel.draft.find("opening")->find("imported_kwh")->text=="7"&&tariffJson(panel.active)==tariffJson(mid));
+    toggle();CHECK(panel.draft.find("schema_version")->text=="1"&&!panel.draft.find("opening")->find("tier_register_kwh"));
+    CHECK(!rate().find("base_tier_register")&&!rate().find("calendar")->items.front().find("tier_register"));
+
+    panel.open(retained);browse({"plan","revisions"});key('\r');enter(panel,"base_rate_per_kwh");key(27);key('c');
+    CHECK(panel.draft.find("schema_version")->text=="21");
+    panel.open(retained);key('v');CHECK(panel.page==TariffSettingsPage::Review);
+    CHECK(std::any_of(panel.review.begin(),panel.review.end(),[](const auto &line){return line.find("bands accumulate independently")!=std::string::npos;}));
+    bool saved=false;
+    panel.key('\r',[&](const JsonValue &draft,std::string *){saved=decodeTariffDeclaration(draft,&check);return saved;},T/1000);
+    CHECK(saved&&!panel.dirty());
+    auto incompatible=source;
+    set(member(incompatible,"plan"),"tiers",R"("none")");
+    panel.open(incompatible);toggle();CHECK(!panel.dirty());
+}
+
 void comparisonHorizon(JsonValue saved){
     constexpr int64_t march=1711843200000, april=1714435200000, nextFebruary=1740700800000;
     const std::array<ExactDecimal,2> watts{dec("0"),dec("1000")};
@@ -1407,6 +1552,8 @@ void monthlyCycles(const JsonValue &original) {
 }
 int main(int argc,char **argv){
     auto original=fixture();TariffDeclaration d;TariffProblem error;CHECK(decodeTariffDeclaration(original,&d,&error));
+    separateTierRegisters(original);
+    tierRegisterSettings(original);
     monthlyCycles(original);
     annualCycles(original);
     bimonthlyCycles(original);

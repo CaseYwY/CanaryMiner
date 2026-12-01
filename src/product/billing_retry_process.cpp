@@ -60,7 +60,7 @@ BillingRetryResult BillingRetryProcessClient::transact(const BillingQueryRequest
     BillingRetryResult result;bool idle=false;if(!busy_.compare_exchange_strong(idle,true)){result.transport=LocalTaskStatus::Busy;return result;}
     struct Release {std::atomic<bool> &busy;~Release(){busy=false;}} release{busy_};const auto start=std::chrono::steady_clock::now();
     if(timeout<50||timeout>60000||validateBinding(r.binding,r.limits,r.nowUtcMs)!=S::Ok||reviewed.status!=S::Ok||(reviewed.state!=R::Prepared&&reviewed.state!=R::Confirmed)||!reviewed.original||
-        !boundedChunk(*reviewed.original)||!hash(reviewed.revision)||revision(r,reviewed)!=reviewed.revision||reviewed.recordedUtcMs>r.nowUtcMs){result.transport=LocalTaskStatus::Invalid;return result;}
+        !reviewed.committed.opening.tierRegisterKwh.empty()||!boundedChunk(*reviewed.original)||!hash(reviewed.revision)||revision(r,reviewed)!=reviewed.revision||reviewed.recordedUtcMs>r.nowUtcMs){result.transport=LocalTaskStatus::Invalid;return result;}
     BillingRetryRequest request{r.generation,r.ticket,r.file,sha256Hex(bindingText(r.binding,r.limits)),reviewed.revision,sha256Hex(chunkText(*reviewed.original)),r.nowUtcMs};std::string wire;
     if(!encodeBillingRetryRequest(request,localTaskProcessId(),&wire)){result.transport=LocalTaskStatus::Invalid;return result;}
     if(cancel.load()){result.transport=LocalTaskStatus::Cancelled;return result;}

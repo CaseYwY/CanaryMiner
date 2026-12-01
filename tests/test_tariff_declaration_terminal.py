@@ -448,6 +448,55 @@ def main():
 
         session([cli, 'settings', '--config', str(config)], reopen_explicit)
 
+        tier_state = root / 'independent-tiers'
+        tier_state.mkdir()
+        tier_config = root / 'tier-settings.json'
+        tier_config.write_text(json.dumps({'schema_version': 1, 'state_dir': str(tier_state)}))
+        tier_file = tier_state / 'tariff-declaration.json'
+        tier_original = json.dumps(example).encode()
+        tier_file.write_bytes(tier_original)
+
+        def save_tier_registers(send, until, open_tariff):
+            nonlocal checks
+            down = b'\x1b[B'
+            until(b'CanaryMiner / Settings')
+            open_tariff()
+            send(down * 6 + b'\r\rnew-tier-plan\r' + down * 6)
+            until(b'[I] Shared/independent tier registers', True)
+            send(b'i')
+            until(b'Independent tiers. Review the base and calendar register assignments.', True)
+            send(b'\x1b')
+            until(b'> plan:', True)
+            send(down + b'\r\rnew-tier-opening\rv')
+            until(b'Progressive bands accumulate independently', True)
+            assert tier_file.read_bytes() == tier_original
+            send(b'\r')
+            until(b'Saved offline declaration + opening ONLY', True)
+            saved = json.loads(tier_file.read_bytes())
+            assert saved['schema_version'] == 21 and saved['plan']['key'] == 'new-tier-plan'
+            assert saved['plan']['tier_registers'] == ['base', 'period']
+            revision, = saved['plan']['revisions']
+            assert revision['base_tier_register'] == 'base' and revision['calendar'][0]['tier_register'] == 'period'
+            assert saved['opening'] == {**example['opening'], 'key': 'new-tier-opening',
+                                        'tier_register_kwh': {'base': '0', 'period': '0'}}
+            checks += 5
+            send(b'q')
+
+        session([cli, 'settings', '--config', str(tier_config)], save_tier_registers)
+        tier_saved = tier_file.read_bytes()
+
+        def reopen_tier_registers(send, until, open_tariff):
+            nonlocal checks
+            until(b'CanaryMiner / Settings')
+            open_tariff()
+            send(b'v')
+            until(b'Progressive bands accumulate independently', True)
+            assert tier_file.read_bytes() == tier_saved
+            checks += 1
+            send(b'q')
+
+        session([cli, 'settings', '--config', str(tier_config)], reopen_tier_registers)
+
         annual_state = root / 'annual-cycle'
         annual_state.mkdir()
         annual_config = root / 'annual-settings.json'
@@ -582,7 +631,7 @@ def main():
                 send(b'q')
 
             session([cli, 'settings', '--config', str(config)], reopen_named)
-    print(f'tariff declaration PTY: {checks} checks; author/review/save/comparison/conflict/active-session/stop/monthly and annual policies passed')
+    print(f'tariff declaration PTY: {checks} checks; author/review/save/comparison/conflict/active-session/stop, independent tiers and monthly/annual policies passed')
 
 
 if __name__ == '__main__':
