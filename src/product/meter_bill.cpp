@@ -29,7 +29,7 @@ namespace {
 
 using namespace meter_bill_detail;
 constexpr size_t maxOrdinaryMeterIntervals = 8192;
-constexpr size_t maxAnnualMeterIntervals = 18432;
+constexpr size_t maxExtendedMeterIntervals = 18432;
 
 using MeterSeries = std::variant<std::vector<PowerInterval>, std::vector<MeterImportInterval>>;
 struct MeterReadings {
@@ -51,7 +51,7 @@ std::optional<MeterBillPaths> meterBillPaths(const MeterBillOptions &options, in
         options.prepareCycleArg ? options.prepareCycleArg : options.archiveArg ? options.archiveArg :
         options.nextCycleArg ? options.nextCycleArg : options.extendArg;
     for (int index : {archiveIndex, options.tariffArg, options.intervalsArg, options.reviewCutoffArg,
-                      options.withoutMiningArg, options.withMiningArg,
+                      options.withoutMiningArg, options.withMiningArg, options.cyclesArg,
                       options.saveArg, options.ratesArg, options.invoiceArg, options.prepaidArg, options.previousCycleArg,
                       options.saveTariffArg, options.saveRegisterArg, options.dnsServerArg, options.importPagesArg,
                       options.saveReadingsArg, options.watchArg, options.declaredRatesArg})
@@ -95,6 +95,9 @@ std::optional<MeterBillPaths> meterBillPaths(const MeterBillOptions &options, in
     if (options.watchArg && (!matches(options.watchArg, L"--watch-every-seconds") ||
         std::wstring_view(args.values[options.watchArg]) != std::to_wstring(options.watchSeconds)))
         return std::nullopt;
+    if (options.cyclesArg && (!matches(options.cyclesArg, L"--cycles") ||
+        std::wstring_view(args.values[options.cyclesArg]) != std::to_wstring(options.comparisonCycles)))
+        return std::nullopt;
     if (options.allowPublicRatesArg && std::wstring_view(args.values[options.allowPublicRatesArg]) != L"--allow-public-rates")
         return std::nullopt;
     if (options.confirmImportArg &&
@@ -129,11 +132,13 @@ std::optional<MeterBillPaths> meterBillPaths(const MeterBillOptions &options, in
 
 const char *decodeIntervals(const JsonValue &intervals, const BillOpening &opening, int64_t cutoff,
                             const char *lateReadingError, const DemandChargeRule *apparent, bool netPower,
-                            std::vector<PowerInterval> &readings, std::vector<std::string> &apparentSources) {
+                            std::vector<PowerInterval> &readings, std::vector<std::string> &apparentSources,
+                            const std::function<bool()> &stopped) {
     auto cursor = opening.throughUtcMs;
     readings.reserve(intervals.items.size());
     if (apparent) apparentSources.reserve(intervals.items.size());
     for (const auto &row : intervals.items) {
+        if (stopped && stopped()) return "meter interval decoding cancelled";
         PowerInterval reading;
         if (!row.isObject() || (!apparent && row.members.size() != 3) ||
             !instant(row.find("begin_utc_ms"), reading.beginUtcMs) ||
@@ -280,12 +285,12 @@ const char *decodeRegisterCsv(std::string_view input, const RegisterCsvSchema &s
 const char *decodeMeterReadings(const std::string &text, const TariffDeclaration &declaration,
                                const BillOpening &opening, int64_t cutoff,
                                const char *lateReadingError, MeterReadings &readings,
-                               const std::function<bool()> &stopped) {
+                               const std::function<bool()> &stopped, bool multiCycleForecast = false) {
     const bool annual = declaration.resetSchedule && declaration.resetSchedule->annualMonth;
     const bool exported = declaration.plan.exportPayment.has_value();
-    const bool extended = annual || declaration.plan.hasDemand() || exported;
+    const bool extended = annual || declaration.plan.hasDemand() || exported || multiCycleForecast;
     const auto byteLimit = extended ? maxMeterFileBytes : maxOrdinaryMeterFileBytes;
-    const auto intervalLimit = extended ? maxAnnualMeterIntervals : maxOrdinaryMeterIntervals;
+    const auto intervalLimit = extended ? maxExtendedMeterIntervals : maxOrdinaryMeterIntervals;
     if (text.size() > byteLimit) return "interval file unavailable, oversized or not a regular file";
     JsonValue root;
     std::string_view csv(text);
@@ -319,7 +324,7 @@ const char *decodeMeterReadings(const std::string &text, const TariffDeclaration
     if (isPower)
         return decodeIntervals(*rows, opening, cutoff, lateReadingError,
                                apparent, exported,
-                               readings.series.emplace<std::vector<PowerInterval>>(), readings.apparentSources);
+                               readings.series.emplace<std::vector<PowerInterval>>(), readings.apparentSources, stopped);
     auto &imports = readings.series.emplace<std::vector<MeterImportInterval>>();
     if (isRegister) {
         const bool paired = apparent || exported;
@@ -773,23 +778,24 @@ const char *decodeMeterTariff(const std::string &bytes, TariffDeclaration &decla
 }
 
 const char *loadForecastProfile(const std::filesystem::path &path, const TariffDeclaration &declaration,
-                                const std::function<bool()> &stopped, PowerTrace &profile) {
+                                int64_t horizonEnd, const std::function<bool()> &stopped, PowerTrace &profile) {
     if (stopped()) return "forecast comparison cancelled";
     std::string bytes;
     if (!readLocalReviewInput(path, maxMeterFileBytes, bytes)) return "forecast file unavailable or invalid";
     MeterReadings readings;
     const auto &opening = declaration.opening;
-    if (const auto *problem = decodeMeterReadings(bytes, declaration, opening, opening.cycleEndUtcMs,
-            "forecast extends past the end of the supply cycle", readings, stopped)) return problem;
+    if (const auto *problem = decodeMeterReadings(bytes, declaration, opening, horizonEnd,
+            "forecast extends past the end of the selected supply cycles", readings, stopped,
+            horizonEnd > opening.cycleEndUtcMs)) return problem;
     auto *intervals = std::get_if<std::vector<PowerInterval>>(&readings.series);
     if (!intervals) return "forecast requires modeled power intervals";
-    if (intervals->empty() || intervals->back().endUtcMs != opening.cycleEndUtcMs)
-        return "forecast must cover the complete remainder of the supply cycle";
+    if (intervals->empty() || intervals->back().endUtcMs != horizonEnd)
+        return "forecast must cover the complete remainder of the selected supply cycles";
     profile = {opening.evidence, std::move(*intervals)};
     return nullptr;
 }
 
-const char *prepareLoadComparison(const MeterBillPaths &paths, int64_t decision, int64_t now,
+std::string prepareLoadComparison(const MeterBillPaths &paths, unsigned cycles, int64_t decision, int64_t now,
                                   const std::function<bool()> &stopped, std::string &report) {
     if (now < 1 || now > meterBillMaxUtcMs || decision > now) return "invalid decision time or local clock";
     std::string bytes;
@@ -798,33 +804,59 @@ const char *prepareLoadComparison(const MeterBillPaths &paths, int64_t decision,
     if (!readLocalReviewInput(paths.tariff, tariffDeclarationMaxBytes, bytes))
         return "saved tariff declaration unavailable or invalid";
     if (const auto *problem = decodeMeterTariff(bytes, declaration, namedTariff, stopped)) return problem;
+    const auto end = tariffComparisonEnd(declaration, cycles);
+    if (!end) return "saved tariff does not define all requested supply cycles";
     PowerTrace without, with;
-    if (const auto *problem = loadForecastProfile(paths.withoutMining, declaration, stopped, without)) return problem;
-    if (const auto *problem = loadForecastProfile(paths.withMining, declaration, stopped, with)) return problem;
-    const auto result = compareTariffProfiles(declaration, without, with, decision, stopped);
-    if (result.status == ElectricityStatus::NotYetKnown)
-        return "tariff declaration, opening or rate was not known at the decision time";
-    if (result.status != ElectricityStatus::Ok) return electricityStatusName(result.status);
-    report = "Declared whole-meter load comparison (forecast)\nDecision time: " + std::to_string(decision) +
-        " UTC ms\nRemaining supply cycle (UTC ms): [" + std::to_string(declaration.opening.throughUtcMs) +
-        ", " + std::to_string(declaration.opening.cycleEndUtcMs) + ")\n";
+    if (const auto *problem = loadForecastProfile(paths.withoutMining, declaration, *end, stopped, without)) return problem;
+    if (const auto *problem = loadForecastProfile(paths.withMining, declaration, *end, stopped, with)) return problem;
+    const auto result = compareTariffProfiles(declaration, without, with, decision, stopped, cycles);
+    if (result.status != ElectricityStatus::Ok) {
+        std::string reason;
+        if (cycles > 1 && result.failedCycle) reason = "cycle " + std::to_string(result.failedCycle) + ": ";
+        if (result.splitsChargedDay) return reason + "supply reset splits a charged day without a daily-fee allocation rule";
+        if (result.status == ElectricityStatus::NotYetKnown)
+            return reason + "tariff declaration, opening or rate was not known at the decision time";
+        return reason + electricityStatusName(result.status);
+    }
+    report = "Declared whole-meter load comparison (forecast)\nDecision time: " + std::to_string(decision) + " UTC ms\n";
+    if (cycles > 1) report += "Supply cycles: " + std::to_string(cycles) + "\n";
+    report += cycles == 1 ? "Remaining supply cycle (UTC ms): [" : "Forecast horizon (UTC ms): [";
+    report += std::to_string(declaration.opening.throughUtcMs) + ", " + std::to_string(*end) + ")\n";
     if (namedTariff) report += std::string("Reviewed IANA time database ") + tariffTzdbVersion + "\n";
-    if (declaration.plan.restrictedCreditAtClose)
-        report += "Both scenario amounts show the full cash due at cycle close after eligible credits.\n";
-    else if (declaration.plan.exportPayment)
-        report += "Both scenario amounts cover the remaining cycle after export payments.\n";
-    else report += "Both scenario amounts cover the remaining cycle.\n";
-    const auto append = [&](const char *label, const ElectricityAmount &amount) {
+    if (declaration.plan.restrictedCreditAtClose) {
+        report += cycles == 1 ? "Both scenario amounts show the full cash due at cycle close after eligible credits.\n"
+                              : "Both scenario amounts sum the cash due at each closing after eligible credits.\n";
+    } else {
+        report += cycles == 1 ? "Both scenario amounts cover the remaining cycle"
+                              : "Both scenario amounts cover the selected supply cycles";
+        report += declaration.plan.exportPayment ? " after export payments.\n" : ".\n";
+    }
+    const auto appendAmount = [&](const ElectricityAmount &amount) {
         std::string value;
         if (!amount.format(6, &value)) return false;
         value.erase(value.find_last_not_of('0') + 1);
         if (value.back() == '.') value.pop_back();
-        report += std::string(label) + value + " " + declaration.plan.currency + "\n";
+        report += value + " " + declaration.plan.currency;
+        return true;
+    };
+    for (size_t i = 0; i < result.periods.size(); ++i) {
+        const auto &period = result.periods[i];
+        report += "Cycle " + std::to_string(i + 1) + " [" + std::to_string(period.beginUtcMs) + ", " +
+            std::to_string(period.endUtcMs) + "): without mining ";
+        if (!appendAmount(period.withoutMining)) return "forecast amount exceeds the display range";
+        report += ", with mining ";
+        if (!appendAmount(period.withMining)) return "forecast amount exceeds the display range";
+        report += "\n";
+    }
+    const auto append = [&](const char *label, const ElectricityAmount &amount) {
+        report += label;
+        if (!appendAmount(amount)) return false;
+        report += "\n";
         return true;
     };
     if (!append("Without mining: ", result.withoutMining) || !append("With mining: ", result.withMining) ||
         !append("Incremental charge: ", result.difference)) return "forecast amount exceeds the display range";
-    return nullptr;
+    return {};
 }
 
 const char *prepareMeterReview(const ReviewOriginal &original, int64_t now, bool showCutoff,
@@ -1940,7 +1972,7 @@ const char *loadOctopusImportPages(const std::filesystem::path &directory, const
     constexpr size_t maxPages = 192, pageBytes = 64 * 1024;
     using octopus_detail::halfHourMs;
     const auto begin = window.beginUtcMs, end = window.endUtcMs;
-    const auto limit = annual ? maxAnnualMeterIntervals : maxOrdinaryMeterIntervals;
+    const auto limit = annual ? maxExtendedMeterIntervals : maxOrdinaryMeterIntervals;
     if (begin < 0 || end > cutoff || end <= begin || begin % halfHourMs || end % halfHourMs ||
         static_cast<uint64_t>((end - begin) / halfHourMs) > limit)
         return "Octopus import pages require a complete elapsed half-hour billing window";
@@ -2854,7 +2886,7 @@ const char *describeOctopusReadingsPlan(const MeterReview &prior, const Prepared
     const auto begin = draft.bounds.beginUtcMs;
     const auto end = draft.bounds.endUtcMs;
     if (prior.readings.version != 3 ||
-        (end - begin) / octopus_detail::halfHourMs > static_cast<int64_t>(maxAnnualMeterIntervals))
+        (end - begin) / octopus_detail::halfHourMs > static_cast<int64_t>(maxExtendedMeterIntervals))
         return "account capture requires an eligible Octopus half-hour import cycle";
     const auto stem = "cycle-" + std::to_string(end);
     bool ready = available;
@@ -3301,7 +3333,7 @@ int commandMeterBill(const MeterBillOptions &options, int argc, const char *cons
     if (options.help) {
         std::puts("canary-miner meter-bill --tariff FILE --intervals FILE [--octopus-rates FILE] [--as-of-utc-ms MS]\n"
                   "    [--invoice FILE] [--prepaid FILE] [--save-review NAME.cmr]\n"
-                  "canary-miner meter-bill --tariff FILE --without-mining FILE --with-mining FILE --as-of-utc-ms MS\n"
+                  "canary-miner meter-bill --tariff FILE --without-mining FILE --with-mining FILE --as-of-utc-ms MS [--cycles N]\n"
                   "canary-miner meter-bill --open-review FILE [--invoice FILE [--save-review NAME.cmr]] [--previous-cycle ARCHIVE]\n"
                   "canary-miner meter-bill --prepare-next-cycle ARCHIVE (--save-tariff NAME.json | --save-register NAME.json)\n"
                   "canary-miner meter-bill --next-cycle-review ARCHIVE --intervals FILE --save-review NAME.cmr\n"
@@ -3353,7 +3385,7 @@ int commandMeterBill(const MeterBillOptions &options, int argc, const char *cons
                   "Page directories contain observation.json and page-1.json, page-2.json, and so on.\n"
                   "Use --as-of-utc-ms to require readings and published rates available by that UTC instant.\n"
                   "For --without-mining and --with-mining, this instant pins the tariff decision; both modeled power files\n"
-                  "cover the entire remaining cycle from the same saved opening, including future intervals.\n"
+                  "cover the same opening through the selected closing. Use --cycles 1 to 12 for a recurring tariff (default 1).\n"
                   "Use --invoice with JSON or a CSV of independent supply and export statements. Interim annual charges require JSON.\n"
                   "Save optionally writes the private inputs and exact results to a new archive in the current folder.\n"
                   "Open rechecks the saved inputs and results at their original cutoff.\n"
@@ -3406,8 +3438,9 @@ int commandMeterBill(const MeterBillOptions &options, int argc, const char *cons
                                                          "could not resolve input file arguments");
         if (options.withoutMiningArg) {
             std::string report;
-            if (const auto *problem = prepareLoadComparison(*paths, options.reviewCutoffUtcMs, now, stopped, report))
-                return fail(problem);
+            const auto problem = prepareLoadComparison(*paths, options.comparisonCycles, options.reviewCutoffUtcMs,
+                                                       now, stopped, report);
+            if (!problem.empty()) return fail(problem.c_str());
             if (stopped()) return stopResult();
             return std::fwrite(report.data(), 1, report.size(), stdout) == report.size() && std::fflush(stdout) == 0 ? 0 : 1;
         }

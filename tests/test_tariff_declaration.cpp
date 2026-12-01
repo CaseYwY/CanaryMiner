@@ -181,6 +181,66 @@ void tierRegisterSettings(JsonValue source){
     panel.open(incompatible);toggle();CHECK(!panel.dirty());
 }
 
+void variableProfileHorizon(const TariffDeclaration &declaration, int64_t reset, int64_t end) {
+    const auto &opening = declaration.opening;
+    const auto start = opening.throughUtcMs;
+    constexpr int64_t hour = 3600000;
+    const PowerTrace without{opening.evidence, {{start, reset + hour, dec("1000")}, {reset + hour, end, {}}}};
+    const PowerTrace with{opening.evidence, {{start, reset - hour, {}}, {reset - hour, reset + 2 * hour, dec("2000")},
+                                             {reset + 2 * hour, end, {}}}};
+    unsigned polls = 0;
+    const auto result = compareTariffProfiles(declaration, without, with, T, [&]{ ++polls; return false; }, 2);
+    checkComparison(result, "7.700000", "3.520000", "-4.180000");
+    CHECK(result.periods.size() == 2);
+    if (result.periods.size() == 2) {
+        const auto &first = result.periods.front(), &second = result.periods.back();
+        CHECK(first.beginUtcMs == start && first.endUtcMs == reset && second.beginUtcMs == reset && second.endUtcMs == end);
+        std::string amount;
+        CHECK(first.withoutMining.format(6, &amount) && amount == "5.280000");
+        CHECK(first.withMining.format(6, &amount) && amount == "0.440000");
+        CHECK(second.withoutMining.format(6, &amount) && amount == "2.420000");
+        CHECK(second.withMining.format(6, &amount) && amount == "3.080000");
+    }
+    const auto checkFailure = [](const TariffCycleComparison &failure, ElectricityStatus status, unsigned cycle) {
+        CHECK(failure.status == status && failure.failedCycle == cycle);
+        CHECK(failure.periods.empty() && failure.difference.numerator.zero());
+        CHECK(failure.withoutMining.numerator.zero() && failure.withMining.numerator.zero());
+    };
+    const auto rejectWith = [&](std::vector<PowerInterval> rows, ElectricityStatus status, unsigned cycle) {
+        checkFailure(compareTariffProfiles(declaration, without, {opening.evidence, std::move(rows)}, T, {}, 2),
+                     status, cycle);
+    };
+    rejectWith({{start - 1, end, {}}}, ElectricityStatus::Invalid, 1);
+    rejectWith({{start, reset, {}}, {reset + 1, end, {}}}, ElectricityStatus::Unavailable, 2);
+    rejectWith({{start, reset, {}}, {reset - 1, end, {}}}, ElectricityStatus::Invalid, 2);
+    rejectWith({{start, end - 1, {}}}, ElectricityStatus::Unavailable, 2);
+    rejectWith({{start, end + 1, {}}}, ElectricityStatus::Invalid, 2);
+    rejectWith({{start, end, {}}, {end, end, {}}}, ElectricityStatus::Invalid, 2);
+    rejectWith({{start, reset + hour, {}}, {reset + hour, end, dec("-1")}}, ElectricityStatus::Invalid, 2);
+    unsigned count = 0;
+    checkFailure(compareTariffProfiles(declaration, without, with, T, [&]{ return ++count == polls; }, 2),
+                 ElectricityStatus::Unavailable, 2);
+    for (auto invalidCycles : {0u, 13u})
+        checkFailure(compareTariffProfiles(declaration, without, with, T, {}, invalidCycles), ElectricityStatus::Invalid, 0);
+    const PowerTrace oversized{opening.evidence, std::vector<PowerInterval>(maxElectricityTraceIntervals + 1)};
+    checkFailure(compareTariffProfiles(declaration, oversized, with, T, {}, 2), ElectricityStatus::Capacity, 0);
+    checkFailure(compareTariffProfiles(declaration, without, oversized, T, {}, 2), ElectricityStatus::Capacity, 0);
+    auto explicitOnly = declaration;
+    explicitOnly.resetSchedule.reset();
+    checkFailure(compareTariffProfiles(explicitOnly, without, with, T, {}, 2), ElectricityStatus::Invalid, 0);
+    const PowerTrace one{opening.evidence, {{start, reset, {}}}};
+    const auto single = compareTariffProfiles(explicitOnly, one, one, T);
+    CHECK(single.status == ElectricityStatus::Ok && single.periods.empty());
+
+    // Each cycle's increment rounds down at six decimal places, but the exact sum rounds up.
+    const PowerTrace zero{opening.evidence, {{start, end, {}}}};
+    const PowerTrace small{opening.evidence, {{start, reset - hour, {}}, {reset - hour, reset + hour, dec("0.002")},
+                                              {reset + hour, end, {}}}};
+    const auto precise = compareTariffProfiles(declaration, zero, small, T, {}, 2);
+    checkComparison(precise, "2.200000", "2.200001", "0.000001");
+    CHECK(precise.difference.numerator.compare(dec("3168")) == 0);
+}
+
 void comparisonHorizon(JsonValue saved){
     constexpr int64_t march=1711843200000, april=1714435200000, nextFebruary=1740700800000;
     const std::array<ExactDecimal,2> watts{dec("0"),dec("1000")};
@@ -199,6 +259,7 @@ void comparisonHorizon(JsonValue saved){
     set(revision,"end_utc_ms",std::to_string(april));
     CHECK(decodeTariffDeclaration(saved,&declaration));
     checkComparison(compareTariffCycles(declaration,watts,2,T),"2.200000","165.880000","163.680000");
+    variableProfileHorizon(declaration, march, april);
     CHECK(declaration.opening.cycleEndUtcMs==march&&!declaration.opening.importedKwh.numerator.zero());
 
     TariffSettingsPanel panel;
@@ -1124,6 +1185,10 @@ void demandRatchet(JsonValue draft,const std::filesystem::path &target) {
     CHECK(compareTariffCycles(decoded,watts,1,jan-1).status==ElectricityStatus::DemandHistoryNotYetKnown);
     checkComparison(compareTariffCycles(decoded,watts,1,jan),"80.000000","120.000000","40.000000");
     checkComparison(compareTariffCycles(decoded,watts,2,jan),"130.000000","240.000000","110.000000");
+    const PowerTrace base{decoded.opening.evidence, {{jan, feb - 3600000, watts[0]}, {feb - 3600000, mar, {}}}};
+    const PowerTrace high{decoded.opening.evidence, {{jan, feb + 300000, watts[1]}, {feb + 300000, mar, {}}}};
+    // February's measured peaks fall below the independent floors left by January (8 and 19.2 kW).
+    checkComparison(compareTariffProfiles(decoded, base, high, T, {}, 2), "120.000000", "216.000000", "96.000000");
 
     auto &history=member(member(saved,"opening"),"demand_history");
     set(history.items.front(),"peak_kw",R"("21")");

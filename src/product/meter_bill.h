@@ -3,6 +3,7 @@
 
 #include "local_export_name.h"
 #include "public_https.h"
+#include "tariff_declaration.h"
 
 #include <charconv>
 #include <cstddef>
@@ -21,6 +22,8 @@ enum class RecurringMode { None, NextReadings, ScheduledReadings, DeclaredPlan, 
 struct MeterBillOptions {
     int tariffArg = 0, intervalsArg = 0, reviewCutoffArg = 0;
     int withoutMiningArg = 0, withMiningArg = 0;
+    int cyclesArg = 0;
+    unsigned comparisonCycles = 1;
     int archiveArg = 0, extendArg = 0, saveArg = 0, ratesArg = 0, invoiceArg = 0, prepaidArg = 0;
     int nextCycleArg = 0, previousCycleArg = 0, rollForwardArg = 0, watchArg = 0, quietWatchArg = 0;
     int recurringModeArg = 0, historyInvoicesArg = 0, watchInvoicesArg = 0;
@@ -72,7 +75,13 @@ inline bool parseMeterBillCli(int argc, const char *const *argv, int begin, Mete
             else if (name == "--intervals" && !options.intervalsArg) options.intervalsArg = i+1;
             else if (name == "--without-mining" && !options.withoutMiningArg) options.withoutMiningArg = i+1;
             else if (name == "--with-mining" && !options.withMiningArg) options.withMiningArg = i+1;
-            else if (name == "--octopus-rates" && !options.ratesArg) options.ratesArg = i+1;
+            else if (name == "--cycles" && !options.cyclesArg) {
+                const auto *end = value.data() + value.size();
+                const auto parsed = std::from_chars(value.data(), end, options.comparisonCycles);
+                if (value.front() < '1' || value.front() > '9' || parsed.ec != std::errc{} ||
+                    parsed.ptr != end || options.comparisonCycles > maxTariffComparisonCycles) return false;
+                options.cyclesArg = i+1;
+            } else if (name == "--octopus-rates" && !options.ratesArg) options.ratesArg = i+1;
             else if (name == "--declared-rates" && !options.declaredRatesArg) options.declaredRatesArg = i+1;
             else if (name == "--dns-server" && !options.dnsServerArg && validPublicDnsServer(value)) {
                 options.dnsServerArg = i+1;
@@ -121,8 +130,8 @@ inline bool parseMeterBillCli(int argc, const char *const *argv, int begin, Mete
             } else return false;
             i += 2;
         }
-        if (options.withoutMiningArg || options.withMiningArg) {
-            if (operands != 8 || !options.tariffArg || !options.withoutMiningArg ||
+        if (options.withoutMiningArg || options.withMiningArg || options.cyclesArg) {
+            if (operands != (options.cyclesArg ? 10 : 8) || !options.tariffArg || !options.withoutMiningArg ||
                 !options.withMiningArg || !options.reviewCutoffArg) return false;
             *out = std::move(options);
             return true;

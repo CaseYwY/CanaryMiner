@@ -962,7 +962,7 @@ For example, this offline command uses 2024-01-31 22:00 UTC as the decision time
 canary-miner meter-bill --tariff tariff.json --without-mining household.json --with-mining household-plus-miner.json --as-of-utc-ms 1706738400000
 ```
 
-Both files must use the saved opening's meter scope and cover every instant from its
+By default, both files must use the saved opening's meter scope and cover every instant from its
 `through_utc_ms` to `cycle_end_utc_ms`. Each row gives the average modeled power over its interval.
 The two files can have different row boundaries. Use version 1 for import watts, version 4 for
 apparent demand (including the required apparent-power evidence), and version 6 for signed net
@@ -986,6 +986,29 @@ The command subtracts the baseline from the mining scenario before rounding eith
 export payout. Restricted-credit tariffs show the full cash due at closing after eligible credits.
 The command reads local files, prints the estimate and leaves the economic-mode setting at its saved value.
 Economic mode defaults to off.
+
+#### Compare loads across supply cycles
+
+Add `--cycles N` to select 1–12 supply cycles. The first starts at the saved opening's
+`through_utc_ms` and counts as one even when only part of it remains. For two or more cycles,
+the saved tariff must define a recurring reset. Both files must end at the final selected closing.
+One row may span a closing, and the two files may cross it with different power levels or different
+row boundaries. Each multi-cycle file accepts up to 18,432 intervals and 1.75 MiB.
+
+```sh
+canary-miner meter-bill --tariff tariff.json --without-mining household.json --with-mining household-plus-miner.json --as-of-utc-ms 1706738400000 --cycles 2
+```
+
+The report lists both amounts for each cycle and the totals for the selected horizon. Each scenario
+carries forward its own remaining credits and demand history. Tier allowances reset according to the
+tariff. For example, suppose both scenarios start with 10 USD in eligible credit that lasts through
+the next closing. If their first-cycle charges are 5 and 15 USD, the cash due is 0 and 5 USD. If
+both incur 10 USD in the next cycle, they owe 5 and 10 USD after applying their remaining credit.
+The two-cycle totals are 5 and 15 USD, so the incremental charge is 10 USD.
+
+The original decision time applies to every cycle. If a later cycle lacks a required rate or the
+reset splits a charged day without an allocation rule, the command withholds the entire comparison.
+Totals and their difference use exact amounts before display rounding.
 
 ## Review a local meter file
 

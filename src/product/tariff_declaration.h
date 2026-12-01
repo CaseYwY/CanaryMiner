@@ -58,16 +58,21 @@ struct SeasonalCycleTariff {
 ElectricityStatus seasonalTariffForCycle(const TariffDeclaration &d,const BillOpening &opening,int64_t decisionUtcMs,
                                          std::optional<SeasonalCycleTariff> &adjusted);
 constexpr unsigned maxTariffComparisonCycles = 12;
+struct TariffProfilePeriod {
+    int64_t beginUtcMs = 0, endUtcMs = 0;
+    ElectricityAmount withoutMining, withMining;
+};
 struct TariffCycleComparison {
     ElectricityStatus status = ElectricityStatus::Unavailable;
     unsigned failedCycle = 0;
     bool splitsChargedDay = false;
     ElectricityAmount withoutMining, withMining, difference;
+    std::vector<TariffProfilePeriod> periods{};  // Complete, successful multi-cycle profile comparisons only.
 };
-// Both declared whole-meter profiles must cover the saved opening through the end of its supply cycle.
+// Both declared whole-meter profiles must cover the saved opening through the end of the last requested cycle.
 TariffCycleComparison compareTariffProfiles(const TariffDeclaration &d, const PowerTrace &withoutMining,
-    const PowerTrace &withMining, int64_t decisionUtcMs, const std::function<bool()> &stopped = {});
-// The first cycle uses the saved opening. Subsequent complete cycles start at the declared monthly or annual reset.
+    const PowerTrace &withMining, int64_t decisionUtcMs, const std::function<bool()> &stopped = {}, unsigned cycles = 1);
+// The first cycle uses the saved opening. Subsequent complete cycles start at the declared recurring reset.
 std::optional<int64_t> tariffComparisonEnd(const TariffDeclaration &d, unsigned cycles);
 TariffCycleComparison compareTariffCycles(const TariffDeclaration &d, const std::array<ExactDecimal, 2> &watts,
     unsigned cycles, int64_t decisionUtcMs, const std::atomic<bool> *cancel = nullptr,
