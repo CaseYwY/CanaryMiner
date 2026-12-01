@@ -84,8 +84,8 @@ def part(data):
     return str(len(data)).encode("ascii") + b"\n" + data
 
 
-def public_hour_bytes(end, pearl_at, fx_at, *, missing_fx=(), kraken_at=None):
-    """Build a v5 capture with an independently calculated single-hour report."""
+def public_hour_bytes(end, pearl_at, fx_at, *, missing_fx=(), kraken_at=None, historical=False):
+    """Build a captured public hour with an independently calculated report."""
     start, initial = end - 3600, end + 5
     minutes = range(start, end, 60)
     missing = set(missing_fx)
@@ -105,12 +105,13 @@ def public_hour_bytes(end, pearl_at, fx_at, *, missing_fx=(), kraken_at=None):
         return f"{observed}\n{observed}\n".encode("ascii") + part(wire)
 
     lines = [
-        "One public candle sample; candle finality is unverified.",
+        ("Historical public candle sample" if historical else "One public candle sample") +
+        "; candle finality is unverified.",
         f"UTC seconds [{start}, {end}); window ended {cutoff-end} s ago",
         f"MEXC Pearl mainnet PRL/USDT: 60/60 elapsed minute buckets; observed UTC {initial} (receipt age {cutoff-initial} s)",
         f"Coinbase USDT/USD: {len(primary)}/60 elapsed minute buckets; observed UTC {initial+1} (receipt age {cutoff-initial-1} s)",
     ]
-    body = f"CANARY-MARKET-HOUR-REVIEW-5\n{initial}\n{end}\n2\n{3 if fallback else 2}\n{2 if fallback else 1}\n".encode("ascii")
+    body = f"CANARY-MARKET-HOUR-REVIEW-{7 if historical else 5}\n{initial}\n{end}\n2\n{3 if fallback else 2}\n{2 if fallback else 1}\n".encode("ascii")
     body += receipt(mexc, initial) + receipt(coinbase, initial + 1)
     if fallback:
         rows = [[t, p, p, p, p, p, "1", 1] for t, p in (*fallback.items(), (end, "1"))]
@@ -215,13 +216,13 @@ class MarketHourCli(unittest.TestCase):
         self.assert_refusal(reopen(receipt(b"CMJSON1 4 0 0 0 0\n")), "archive unavailable or invalid")
         self.assert_refusal(reopen(receipt(b"CMJSON1 14 0 0 0 0\n")), "archive unavailable or invalid")
 
-    def combine(self, end, minutes, *paths, cutoff=None, output=None):
+    def combine(self, end, minutes, *paths, cutoff=None, output=None, save_sample=False):
         args = ["--combine-public-hours", "--end-utc", str(end), "--minutes", str(minutes),
                 "--as-of-utc", str(end + 60 if cutoff is None else cutoff)]
         for path in paths:
             args.extend(("--archive", str(path)))
         if output:
-            args.extend(("--save-review", output))
+            args.extend(("--save-sample" if save_sample else "--save-review", output))
         return self.run_miner("market-hour", *args)
 
     def test_combine_eight_hours_and_replay_self_contained_archive(self):
@@ -301,6 +302,63 @@ class MarketHourCli(unittest.TestCase):
         self.assert_refusal(self.combine(END, 60, second.name, cutoff=int(time.time()) + 3600),
                             "invalid completed UTC")
         self.assert_refusal(self.combine(END, 60, *([second.name] * 17)), code=2)
+
+    def test_save_and_reopen_combined_samples(self):
+        token = lambda _: "2"
+        fx = lambda _: "1"
+        first, second = (self.stage / name for name in ("private-first.cmh", "private-second.cmh"))
+        originals = (public_hour_bytes(END - 1800, token, fx),
+                     public_hour_bytes(END, lambda t: "3" if t == END - 3600 else "2", fx, historical=True))
+        for path, data in zip((first, second), originals):
+            path.write_bytes(data)
+        archive = self.stage / "audit.cmh"
+
+        saved = self.combine(END, 90, first.name, second.name, output=archive.name, save_sample=True)
+        self.assertEqual((saved.returncode, saved.stderr), (3, ""), saved)
+        self.assertIn("89/90 usable minutes. Conflicting closes in 1 minute", saved.stdout)
+        self.assertIn("Mean USDT per PRL unavailable", saved.stdout)
+        self.assertIn("Mean USD per PRL unavailable", saved.stdout)
+        self.assertIn("Sample result: incomplete", saved.stdout)
+        packed = archive.read_bytes()
+        self.assertTrue(packed.startswith(b"CANARY-MARKET-HOUR-REVIEW-14\n"), packed[:64])
+        for data in originals:
+            self.assertIn(data, packed)
+        self.assert_refusal(self.combine(END, 90, first.name, second.name, output=archive.name, save_sample=True),
+                            "existing archive was preserved")
+        self.assertEqual(packed, archive.read_bytes())
+        self.assert_refusal(self.combine(END, 90, first.name, second.name, cutoff=END + 5,
+                                         output="refused.cmh", save_sample=True), "saved review cutoff")
+        self.assertFalse((self.stage / "refused.cmh").exists())
+        self.assert_refusal(self.run_miner(
+            "market-hour", "--combine-public-hours", "--end-utc", str(END), "--minutes", "90",
+            "--as-of-utc", str(END + 60), "--archive", first.name, "--archive", second.name,
+            "--save-review", "full.cmh", "--save-sample", "partial.cmh"), code=2)
+        self.assertFalse((self.stage / "full.cmh").exists())
+        self.assertFalse((self.stage / "partial.cmh").exists())
+
+        # A complete Pearl and FX window can use the same explicit sample mode.
+        complete = self.combine(END - 1800, 60, first.name, output="complete.cmh", save_sample=True)
+        self.assertEqual((complete.returncode, complete.stderr), (0, ""), complete)
+        self.assertIn("Sample result: complete", complete.stdout)
+        self.assertIn("120 / 60", complete.stdout)
+
+        # Missing FX can retain a valid USDT mean without inventing a USD equivalent.
+        first.write_bytes(public_hour_bytes(END, token, fx, missing_fx=(END - 60,)))
+        gap = self.combine(END, 60, first.name, output="gap.cmh", save_sample=True)
+        self.assertEqual((gap.returncode, gap.stderr), (3, ""), gap)
+        self.assertIn("Mean USDT per PRL (exact sum / minutes): 120 / 60", gap.stdout)
+        self.assertIn("Mean USD per PRL unavailable", gap.stdout)
+        first.unlink()
+        second.unlink()
+        for name, expected in ((archive.name, saved), ("complete.cmh", complete), ("gap.cmh", gap)):
+            replayed = self.run_miner("market-hour", "--open-review", name)
+            self.assertEqual((replayed.returncode, replayed.stderr, replayed.stdout), (0, "", expected.stdout))
+
+        bad = packed[:-65].replace(b"89/90 usable minutes", b"90/90 usable minutes", 1)
+        self.assertNotEqual(bad, packed[:-65])
+        archive.write_bytes(signed_hour(bad))
+        self.assert_refusal(self.run_miner("market-hour", "--open-review", archive.name), "recalculated report")
+        self.assertEqual((self.stage / "config.json").read_text(), "CONFIG_SENTINEL")
 
     def test_combine_at_maximum_minute_bound(self):
         names = []

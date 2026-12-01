@@ -491,7 +491,16 @@ local directory. Version 6 embeds the original archive bytes, fixed window,
 review cutoff and calculated report. If any original is a version 7 or 12 historical
 hour, the combined archive uses version 8. Independently acquired hours can have
 different recorded selections.
-Reopen it with
+
+Use `--save-sample NAME.cmh` to retain a complete or incomplete result as a
+version 14 archive. It includes the same original bytes and records whether the
+result is complete. If valid originals leave a gap or conflicting close, the
+command saves the sample, shows the missing mean and exits with code 3.
+An invalid original or cutoff prevents saving. Use one save option per command.
+Reopening a valid sample normally exits with code 0 even if it records
+incomplete coverage.
+
+Reopen the saved result with
 `market-hour --open-review FILE` to validate all original archives and
 recalculate the result without separate copies. Existing single-hour
 archives remain readable. The command performs no network requests and
