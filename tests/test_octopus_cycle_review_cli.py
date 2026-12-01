@@ -659,7 +659,19 @@ def main(cli, bundle, clock_fixture=None):
                             supply=dict(decimal_places=2, rounding='half_even',
                                         periods=[dict(begin_utc_ms=may, end_utc_ms=june, supply_charge='0')]),
                             export=dict(decimal_places=2, rounding='half_even', periods=[])))
-        run('--open-review', second_archive, '--invoice', invoice, '--save-review', late.name)
+        independent_report = run('--open-review', second_archive, '--invoice', invoice)
+        statement = ('scope,currency,statement,begin_utc_ms,end_utc_ms,decimal_places,rounding,amount\n'
+                     f'{SCOPE},GBP,supply,{may},{june},2,half_even,0\n').encode('ascii')
+        staged_csv = second_stem.with_suffix('.invoice.csv')
+        staged_csv.write_bytes(statement)
+        staged_late.write_bytes(invoice.read_bytes())
+        run(*reconcile, code=3, reason='both JSON and CSV invoices')
+        assert not late.exists() and not temporary.exists()
+        staged_late.unlink()
+        assert '1 saved, 2 already compared, 0 without a staged invoice' in run(*reconcile)
+        assert statement in late.read_bytes()
+        staged_csv.unlink()
+        assert run('--open-review', late, '--previous-cycle', first_archive) == independent_report
         independent_history = run(*with_invoices)
         assert 'Independent supply and export statements' in independent_history
         assert 'Difference for supply charge (calculated minus invoice) 0.00 GBP (match)' in independent_history

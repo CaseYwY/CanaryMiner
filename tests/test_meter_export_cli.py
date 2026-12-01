@@ -11,6 +11,7 @@ from tempfile import TemporaryDirectory
 from test_meter_bill_named_cli import BUNDLE, HOUR, SCOPE, interval, named, plan, utc
 
 UTC = {"kind": "utc", "fixed_offset_seconds": 0}
+STATEMENT_HEADER = "scope,currency,statement,begin_utc_ms,end_utc_ms,decimal_places,rounding,amount"
 
 
 def export_tariff(begin, end, clock=UTC, reset="explicit_cycle_only", rates_end=None):
@@ -441,6 +442,31 @@ def main(cli, bundle=None):
             for path in (invoice, tariff, meter):
                 path.unlink()
             assert run("--open-review", archive.name) == result
+            csv = root / "statement.csv"
+            rows = [f'"{SCOPE}",USD,supply,{begin},{four_hours},2,half_even,3.000',
+                    f"{SCOPE},USD,export,{begin},{end},3,half_away_from_zero,-0.005",
+                    f"{SCOPE},USD,export,{end},{four_hours},3,half_away_from_zero,0.003"]
+            csv_bytes = ("\ufeff" + "\r\n".join([STATEMENT_HEADER, *rows, ""])).encode("utf-8")
+            csv.write_bytes(csv_bytes)
+            assert review(divided, power, four_hours, "--invoice", csv, "--save-review", "statement-csv.cmr") == result
+            assert csv_bytes in (root / "statement-csv.cmr").read_bytes()
+            csv.unlink()
+            assert run("--open-review", "statement-csv.cmr") == result
+            for bad_rows, error in (
+                ([], "requires at least one statement period"),
+                ([rows[0].replace(SCOPE, "other-scope")], "scope or currency differs"),
+                ([rows[0].replace(",USD,", ",CAD,")], "scope or currency differs"),
+                ([rows[0].replace(",supply,", ",credit,")], "invalid invoice statement CSV kind"),
+                ([rows[0].replace(f",{begin},", f",0{begin},")], "period, precision or amount"),
+                ([rows[0] + ",extra"], "invalid invoice statement CSV"),
+                ([rows[0], ""], "invalid invoice statement CSV"),
+                ([rows[2], rows[1]], "periods overlap, are out of order"),
+                ([rows[1], rows[2].replace("half_away_from_zero", "half_even")], "precision changes"),
+                ([rows[0].replace(",3.000", ",3e0")], "period, precision or amount"),
+            ):
+                csv.write_bytes("\n".join([STATEMENT_HEADER, *bad_rows, ""]).encode("utf-8"))
+                review(divided, power, four_hours, "--invoice", csv, "--save-review", "invalid-csv.cmr", error=error)
+                assert not (root / "invalid-csv.cmr").exists()
             changed = original[:-65].replace(b'"export_payment":"0.003"', b'"export_payment":"0.004"')
             assert changed != original[:-65]
             archive.write_bytes(changed + sha256(changed).hexdigest().encode("ascii") + b"\n")
