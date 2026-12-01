@@ -261,6 +261,60 @@ class MarketHourCli(unittest.TestCase):
         self.assert_refusal(self.combine(END, 480, archive.name), "original public hour archives")
         self.assertEqual((self.stage / "config.json").read_text(), "CONFIG_SENTINEL")
 
+    def test_combine_a_historical_batch_with_its_original_minute_bounds(self):
+        hour = public_hour_bytes(END, lambda _: "2", lambda _: "1", historical=True)
+        capture = END + 6
+        report = (
+            "Historical candidate from replayed public hour archives. Candle finality is unverified.\n"
+            f"UTC seconds [{END - 60}, {END}). Historical review cutoff UTC {capture}\n"
+            f"Original public hours 1. Latest capture UTC {capture}\n"
+            "MEXC Pearl mainnet PRL/USDT: 1/1 usable minutes\n"
+            "Coinbase USDT/USD: 1/1 usable minutes\n"
+            "Kraken USDT/USD fallback: 0/1 usable minutes\n"
+            "Mean USDT per PRL (exact sum / minutes): 2 / 1\n"
+            "FX source for USD mean: Coinbase USDT/USD\n"
+            "Mean USD per PRL (exact sum / minutes): 2 / 1\n"
+            "Sample result: complete\n"
+        ).encode("ascii")
+        batch = self.stage / "captured-batch.cmh"
+        prefix = f"CANARY-MARKET-HOUR-REVIEW-10\n{END}\n1\n{capture}\n1\n".encode("ascii") + part(hour)
+        batch_bytes = signed_hour(prefix + part(report))
+        batch.write_bytes(batch_bytes)
+        before = self.run_miner("market-hour", "--open-review", batch.name)
+        self.assertEqual((before.returncode, before.stderr, before.stdout), (0, "", report.decode("ascii")))
+
+        clipped = self.combine(END, 60, batch.name, output="clipped.cmh", save_sample=True)
+        self.assertEqual((clipped.returncode, clipped.stderr), (3, ""), clipped)
+        self.assertIn("Coinbase USDT/USD: 1/60 usable minutes", clipped.stdout)
+        self.assertIn("Sample result: incomplete", clipped.stdout)
+        self.assert_refusal(self.combine(END - 60, 60, batch.name, cutoff=capture),
+                            "historical batch does not overlap")
+        self.assert_refusal(self.combine(END, 60, batch.name, cutoff=capture - 1), "review cutoff")
+
+        earlier = self.stage / "earlier-hour.cmh"
+        earlier_bytes = public_hour_bytes(END - 60, lambda _: "3", lambda _: "1")
+        earlier.write_bytes(earlier_bytes)
+        mixed = self.combine(END, 61, batch.name, earlier.name, output="extended.cmh")
+        self.assertEqual((mixed.returncode, mixed.stderr), (0, ""), mixed)
+        self.assertIn("Mean USD per PRL (exact sum / minutes): 182 / 61", mixed.stdout)
+        self.assertEqual(self.combine(END, 61, earlier.name, batch.name).stdout, mixed.stdout)
+        self.assert_refusal(self.combine(END, 1, batch.name, batch.name), "duplicate original public hour")
+        batch.write_bytes(signed_hour(prefix + part(report.replace(b"2 / 1", b"3 / 1"))))
+        self.assert_refusal(self.combine(END, 61, batch.name, earlier.name, output="invalid.cmh"),
+                            "saved historical batch report differs")
+        self.assertFalse((self.stage / "invalid.cmh").exists())
+
+        output = self.stage / "extended.cmh"
+        saved = output.read_bytes()
+        self.assertTrue(saved.startswith(b"CANARY-MARKET-HOUR-REVIEW-15\n"))
+        self.assertIn(batch_bytes, saved)
+        self.assertIn(earlier_bytes, saved)
+        batch.unlink()
+        earlier.unlink()
+        for name, original in ((output.name, mixed), ("clipped.cmh", clipped)):
+            reopened = self.run_miner("market-hour", "--open-review", name)
+            self.assertEqual((reopened.returncode, reopened.stderr, reopened.stdout), (0, "", original.stdout))
+
     def test_conflicts_gaps_and_separate_fx_sources_in_combined_window(self):
         def token(_):
             return "2"

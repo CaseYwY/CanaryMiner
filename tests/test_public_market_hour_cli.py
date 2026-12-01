@@ -322,8 +322,22 @@ def main(cli_path, fixture, enabled, sample_only=False):
         batch_replay = run("--open-review", batch_archive.name)
         assert batch_replay.returncode == 0 and batch_replay.stdout == batch.stdout and not batch_replay.stderr
         require_matching_batch_dns(batch_archive, run)
+        batch_bytes = batch_archive.read_bytes()
+
+        def combine_batch(minutes, cutoff, *sources):
+            return run("--combine-public-hours", "--end-utc", str(batch_end), "--minutes", str(minutes),
+                       "--as-of-utc", str(cutoff), *sources)
+
+        batch_cutoff = int(batch_bytes.split(b"\n", 4)[3])
+        recombined_archive = operator / "recombined.cmh"
+        recombined = combine_batch(480, batch_cutoff, "--archive", batch_archive.name,
+                                   "--save-review", recombined_archive.name)
+        assert (recombined.returncode, recombined.stderr, recombined.stdout) == (0, "", batch.stdout), recombined
+        assert batch_bytes in recombined_archive.read_bytes()
         assert not requests.exists()
         batch_archive.unlink()
+        assert run("--open-review", recombined_archive.name).stdout == recombined.stdout
+        recombined_archive.unlink()
         print("Historical public batch: 8 hours collected and replayed in one command")
 
         for minutes, chunks, expected_sum in ((1, 1, 6), (61, 2, 216), (719, 12, 2519)):
@@ -343,6 +357,10 @@ def main(cli_path, fixture, enabled, sample_only=False):
             assert batch_archive.read_bytes().startswith(f"CANARY-MARKET-HOUR-REVIEW-{version}\n".encode())
             replayed = run("--open-review", batch_archive.name)
             assert replayed.returncode == 0 and replayed.stdout == result.stdout and not replayed.stderr
+            if minutes == 719:
+                capped = combine_batch(minutes, int(time.time()), "--archive", batch_archive.name,
+                                       "--archive", batch_archive.name)
+                assert capped.returncode == 3 and "exceeds the original public hour limit" in capped.stderr, capped
             assert not requests.exists() and not identity_requests.exists()
             batch_archive.unlink()
         print("Historical public minute windows: 1, 61 and 719 minutes collected and replayed")
@@ -357,6 +375,10 @@ def main(cli_path, fixture, enabled, sample_only=False):
         assert raw.startswith(b"CANARY-MARKET-HOUR-REVIEW-10\n")
         replayed = run("--open-review", batch_archive.name)
         assert replayed.returncode == 0 and replayed.stdout == partial.stdout and not replayed.stderr
+        clipped = combine_batch(61, int(raw.split(b"\n", 4)[3]), "--archive", batch_archive.name)
+        assert (clipped.returncode, clipped.stderr) == (3, ""), clipped
+        assert "MEXC Pearl mainnet PRL/USDT: 1/61 usable minutes" in clipped.stdout
+        assert "Coinbase USDT/USD: 0/61 usable minutes" in clipped.stdout
         batch_archive.write_bytes(signed(raw[:-65].replace(b"CANARY-MARKET-HOUR-REVIEW-10\n",
                                                            b"CANARY-MARKET-HOUR-REVIEW-9\n", 1)))
         refused = run("--open-review", batch_archive.name)
@@ -416,6 +438,10 @@ def main(cli_path, fixture, enabled, sample_only=False):
             assert batch_replay.returncode == 0 and batch_replay.stdout == sampled.stdout and not batch_replay.stderr
             if mode == "limited":
                 header, end, minutes, cutoff, count, size, remainder = raw[:-65].split(b"\n", 6)
+                reused = combine_batch(180, int(cutoff), "--archive", batch_archive.name)
+                assert (reused.returncode, reused.stderr) == (3, ""), reused
+                assert "MEXC Pearl mainnet PRL/USDT: 60/180 usable minutes" in reused.stdout
+                assert "Coinbase USDT/USD: 0/180 usable minutes" in reused.stdout
                 inner_size = int(size)
                 inner, report = remainder[:inner_size], remainder[inner_size:]
                 inn_header, _, inn_end, inn_rest = inner[:-65].split(b"\n", 3)

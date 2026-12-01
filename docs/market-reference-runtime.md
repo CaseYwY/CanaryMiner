@@ -467,9 +467,10 @@ command supplies a historical market reference. Economic mode still defaults off
 
 ### Combine saved public hours
 
-Use up to 16 original public hour archives from versions 5, 7, 11 or 12 to review 1 to 719
-consecutive UTC minutes, including the planned 480-minute lookback. Pass
-each original with its own `--archive FILE`. Set `END` to the exclusive UTC
+Review 1 to 719 consecutive UTC minutes, including the 480-minute lookback.
+Pass a single-hour archive (version 5, 7, 11 or 12) or a historical capture batch
+(version 9, 10 or 13) with each `--archive FILE`. Input archives together may
+contain up to 16 original public hours. Set `END` to the exclusive UTC
 minute boundary and `CUTOFF` to a historical Unix second at or after the
 capture of every supplied archive.
 
@@ -482,6 +483,13 @@ its checksum, metadata record, original coverage and saved report. Each
 archive must overlap the requested window. Identical close values for an
 overlapping minute count once. Conflicting closes remove that minute from the
 affected series. The report shows per-source coverage and conflict counts.
+
+A historical batch must replay its complete original report, including the
+recorded UTC cutoff and any provider stop. Only recorded minutes inside both
+the batch's own requested window and the new window may contribute. For
+example, a saved 61-minute capture contributes at most 61 minutes even when
+its provider responses contained two full hours. Add independent captures to
+fill gaps. Supply each contributing original public hour once.
 
 A complete Pearl series supplies the exact USDT mean. USD also needs one
 complete, aligned FX series. Coinbase is preferred. A Coinbase gap can use
@@ -503,6 +511,11 @@ version 14 archive. It includes the same original bytes and records whether the
 result is complete. If a gap or conflicting close leaves a required mean
 unavailable, the command saves the sample, shows the missing mean and exits
 with code 3.
+
+When the inputs include a historical capture batch, either save option writes
+version 15 and preserves each source archive in full. Keep the original batch
+or single-hour files for future combinations. Version 15 is an offline replay
+format.
 An invalid original or cutoff prevents saving. Use one save option per command.
 Reopening a valid sample normally exits with code 0 even if it records
 incomplete coverage.

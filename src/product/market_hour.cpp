@@ -32,6 +32,7 @@ constexpr size_t maxArchiveBytes = maxInputBytes + maxReportBytes + 256;
 constexpr size_t maxSampleResponseBytes = market_detail::marketHourBodyBytes + 128;
 constexpr size_t maxPublicArchiveBytes = 3 * maxSampleResponseBytes + maxMarketAssetBodyBytes + maxReportBytes + 512;
 constexpr size_t maxCombinedArchiveBytes = maxCombinedPublicHours * (maxPublicArchiveBytes + 16) + maxReportBytes + 512;
+constexpr size_t maxCombinedInputBytes = maxCombinedArchiveBytes - maxReportBytes - 512;
 static_assert(maxCombinedArchiveBytes <= maxBoundedLocalFileBytes);
 constexpr std::string_view archiveHeader = "CANARY-MARKET-HOUR-REVIEW-1\n";
 constexpr std::string_view publicArchiveHeader = "CANARY-MARKET-HOUR-REVIEW-2\n";
@@ -47,6 +48,7 @@ constexpr std::string_view dnsEvidenceArchiveHeader = "CANARY-MARKET-HOUR-REVIEW
 constexpr std::string_view requestedDnsEvidenceArchiveHeader = "CANARY-MARKET-HOUR-REVIEW-12\n";
 constexpr std::string_view completeBatchArchiveHeader = "CANARY-MARKET-HOUR-REVIEW-13\n";
 constexpr std::string_view combinedSampleArchiveHeader = "CANARY-MARKET-HOUR-REVIEW-14\n";
+constexpr std::string_view combinedBatchInputsArchiveHeader = "CANARY-MARKET-HOUR-REVIEW-15\n";
 
 std::string_view publicHourReviewHeader(std::string_view bytes) {
     const auto extended = bytes.substr(0, dnsEvidenceArchiveHeader.size());
@@ -62,8 +64,13 @@ bool requestedHourHeader(std::string_view header) {
 std::string_view combinedReviewHeader(std::string_view bytes) {
     const auto extended = bytes.substr(0, minuteSampleArchiveHeader.size());
     if (extended == minuteSampleArchiveHeader || extended == completeBatchArchiveHeader ||
-        extended == combinedSampleArchiveHeader) return extended;
+        extended == combinedSampleArchiveHeader || extended == combinedBatchInputsArchiveHeader) return extended;
     return bytes.substr(0, combinedArchiveHeader.size());
+}
+
+bool historicalBatchHeader(std::string_view header) {
+    return header == batchSampleArchiveHeader || header == minuteSampleArchiveHeader ||
+        header == completeBatchArchiveHeader;
 }
 constexpr char pearlSeriesId[] = "gate-pearl-mainnet-usdt-v1";
 constexpr char fxSeriesId[] = "kraken-usdt-usd-v1";
@@ -521,9 +528,12 @@ struct CombinedPublicReview {
     bool minuteSample = false;
     bool completeBatch = false;
     bool offlineSample = false;
+    bool includesBatches = false;
     std::vector<std::string> originals;
     std::string report;
 };
+
+bool decodeCombinedReview(const std::string &bytes, CombinedPublicReview &review);
 
 struct CombinedMinutes {
     struct Slot {
@@ -534,9 +544,9 @@ struct CombinedMinutes {
     std::vector<Slot> slots;
     unsigned disputes = 0;
 
-    void add(std::vector<ReviewMinute> &minutes, const MarketWindow &window) {
+    void add(std::vector<ReviewMinute> &minutes, const MarketWindow &window, const MarketWindow &selection) {
         for (auto &minute : minutes) {
-            if (minute.startUtc < window.startUtc || minute.startUtc >= window.endUtc) continue;
+            if (minute.startUtc < selection.startUtc || minute.startUtc >= selection.endUtc) continue;
             auto &slot = slots[(minute.startUtc - window.startUtc) / 60];
             if (slot.disputed) continue;
             if (!slot.close) slot.close = std::move(minute.close);
@@ -582,19 +592,23 @@ const char *combinePublicReviews(const CombinedPublicReview &input, uint64_t clo
     std::optional<bool> batchFallbackAllowed;
     MarketDnsSelection batchDns = MarketDnsSelection::Unrecorded;
     std::array<size_t, marketDnsSelectionCount> dnsCounts{};
-    for (const auto &bytes : input.originals) {
+    size_t checkedHours = 0;
+    bool seenBatch = false;
+    const auto addHour = [&](const std::string &bytes, const MarketWindow &selection, bool fromBatch) -> const char * {
         if (stop && *stop) return "local market review stopped";
+        if (++checkedHours > maxCombinedPublicHours) return "combined review exceeds the original public hour limit";
+        if (bytes.size() > maxPublicArchiveBytes) return "original public hour archive unavailable or invalid";
         const auto header = publicHourReviewHeader(bytes);
         if (header != evidenceArchiveHeader && header != dnsEvidenceArchiveHeader && !requestedHourHeader(header))
             return "combined review requires original public hour archives with pair metadata records";
         VerifiedPublicHour hour;
         std::string originalReport;
         if (const auto *problem = replayPublicHour(bytes, input.cutoffUtc, originalReport, &hour)) return problem;
+        if (hour.endUtc <= selection.startUtc || hour.endUtc - marketHourSeconds >= selection.endUtc)
+            return fromBatch ? nullptr : "an original public hour does not overlap the requested window";
         // The original replay checked the checksum and its canonical position.
         if (!originals.insert(bytes.substr(bytes.size() - 65, 64)).second)
             return "duplicate original public hour archive";
-        if (hour.endUtc <= spec.startUtc || hour.endUtc - marketHourSeconds >= spec.endUtc)
-            return "an original public hour does not overlap the requested window";
         if (oneInvocation) {
             if (input.completeBatch && hour.dnsSelection == MarketDnsSelection::Unrecorded)
                 return "historical batch review lacks a recorded DNS selection";
@@ -613,10 +627,37 @@ const char *combinePublicReviews(const CombinedPublicReview &input, uint64_t clo
         ++dnsCounts[static_cast<size_t>(hour.dnsSelection)];
         lastStopDetails = std::move(hour.batchStopDetails);
         lastCapture = (std::max)(lastCapture, hour.capturedUtc);
-        pearl.add(hour.pearl, spec);
-        coinbase.add(hour.coinbase, spec);
-        kraken.add(hour.kraken, spec);
+        pearl.add(hour.pearl, spec, selection);
+        coinbase.add(hour.coinbase, spec, selection);
+        kraken.add(hour.kraken, spec, selection);
+        return nullptr;
+    };
+    for (const auto &bytes : input.originals) {
+        if (stop && *stop) return "local market review stopped";
+        if (!input.includesBatches || !historicalBatchHeader(combinedReviewHeader(bytes))) {
+            if (const auto *problem = addHour(bytes, spec, false)) return problem;
+            continue;
+        }
+        seenBatch = true;
+        CombinedPublicReview batch;
+        if (!decodeCombinedReview(bytes, batch)) return "historical batch archive unavailable or invalid";
+        if (batch.originals.size() > maxCombinedPublicHours - checkedHours)
+            return "combined review exceeds the original public hour limit";
+        std::string batchReport;
+        bool batchComplete = false;
+        if (const auto *problem = combinePublicReviews(batch, input.cutoffUtc, batchReport, batchComplete, stop))
+            return problem;
+        if ((!batchComplete && !batch.sample) || batch.report != batchReport)
+            return "saved historical batch report differs from the recalculated report";
+        const auto selection = minuteWindowBounds((std::max)(spec.startUtc, batch.endUtc - uint64_t{60} * batch.minutes),
+                                                   (std::min)(spec.endUtc, batch.endUtc));
+        if (!selection.expected) return "a historical batch does not overlap the requested window";
+        const auto before = originals.size();
+        for (const auto &original : batch.originals)
+            if (const auto *problem = addHour(original, selection, true)) return problem;
+        if (originals.size() == before) return "a historical batch has no recorded hours overlapping the requested window";
     }
+    if (input.includesBatches && !seenBatch) return "combined batch review requires a historical batch archive";
     if (oneInvocation && !publicHourEndSelectable(batchCommandUtc, input.endUtc))
         return "historical batch sample end was unavailable at command startup";
     if (oneInvocation && input.cutoffUtc != lastCapture) return "invalid historical batch sample cutoff";
@@ -687,10 +728,12 @@ std::string encodeCombinedReview(const CombinedPublicReview &review) {
     auto header = hasRequestedHour(review) ? combinedRequestedArchiveHeader : combinedArchiveHeader;
     if (review.sample) header = review.minuteSample ? minuteSampleArchiveHeader : batchSampleArchiveHeader;
     else if (review.completeBatch) header = completeBatchArchiveHeader;
+    else if (review.includesBatches) header = combinedBatchInputsArchiveHeader;
     else if (review.offlineSample) header = combinedSampleArchiveHeader;
     std::string body(header);
     body += std::to_string(review.endUtc) + '\n' + std::to_string(review.minutes) + '\n' +
         std::to_string(review.cutoffUtc) + '\n' + std::to_string(review.originals.size()) + '\n';
+    if (review.includesBatches) body += review.offlineSample ? "2\n" : "1\n";
     for (const auto &bytes : review.originals) body += std::to_string(bytes.size()) + '\n' + bytes;
     body += std::to_string(review.report.size()) + '\n' + review.report;
     return body + sha256Hex(body) + '\n';
@@ -704,8 +747,9 @@ bool decodeCombinedReview(const std::string &bytes, CombinedPublicReview &review
     review.sample = review.minuteSample || header == batchSampleArchiveHeader;
     review.completeBatch = header == completeBatchArchiveHeader;
     review.offlineSample = header == combinedSampleArchiveHeader;
+    review.includesBatches = header == combinedBatchInputsArchiveHeader;
     if (header != combinedArchiveHeader && header != combinedRequestedArchiveHeader &&
-        !review.sample && !review.completeBatch && !review.offlineSample) return false;
+        !review.sample && !review.completeBatch && !review.offlineSample && !review.includesBatches) return false;
     size_t offset = header.size();
     int64_t end = 0, minutes = 0, cutoff = 0, count = 0;
     if (!readArchiveNumber(bytes, offset, marketUtcLimit, end) ||
@@ -716,10 +760,20 @@ bool decodeCombinedReview(const std::string &bytes, CombinedPublicReview &review
     review.endUtc = static_cast<uint64_t>(end);
     review.minutes = static_cast<unsigned>(minutes);
     review.cutoffUtc = static_cast<uint64_t>(cutoff);
-    for (int64_t i = 0; i < count; ++i)
-        if (!readArchivePart(bytes, offset, maxPublicArchiveBytes, review.originals.emplace_back())) return false;
+    if (review.includesBatches) {
+        int64_t mode = 0;
+        if (!readArchiveNumber(bytes, offset, 2, mode)) return false;
+        review.offlineSample = mode == 2;
+    }
+    size_t remaining = maxCombinedInputBytes;
+    for (int64_t i = 0; i < count; ++i) {
+        auto &original = review.originals.emplace_back();
+        if (!readArchivePart(bytes, offset, review.includesBatches ? remaining : maxPublicArchiveBytes, original))
+            return false;
+        remaining -= original.size();
+    }
     const bool expectedHours = header == combinedRequestedArchiveHeader || review.sample || review.completeBatch;
-    return (review.offlineSample || hasRequestedHour(review) == expectedHours) &&
+    return (review.offlineSample || review.includesBatches || hasRequestedHour(review) == expectedHours) &&
         readArchivePart(bytes, offset, maxReportBytes, review.report) &&
         bytes.size() - offset == 65 && bytes.back() == '\n' &&
         bytes.compare(offset, 64, sha256Hex(bytes.substr(0, offset))) == 0;
@@ -750,10 +804,19 @@ int reviewCombinedHours(const MarketHourOptions &options, const std::vector<std:
     review.minutes = options.windowMinutes;
     review.cutoffUtc = options.reviewCutoffUtc;
     review.offlineSample = options.saveCombinedSample;
+    size_t remaining = maxCombinedInputBytes;
     for (const auto &path : paths) {
         if (stopped()) return cancelled();
-        if (!readLocalReviewInput(path, maxPublicArchiveBytes, review.originals.emplace_back()))
+        std::string original;
+        if (!readLocalReviewInput(path, remaining, original))
             return refuse("original public hour archive unavailable or invalid");
+        const bool batch = historicalBatchHeader(combinedReviewHeader(original));
+        if (!batch && original.size() > maxPublicArchiveBytes)
+            return refuse("original public hour archive unavailable or invalid");
+        review.includesBatches |= batch;
+        remaining -= original.size();
+        // Keep only the bytes read. The temporary buffer reserves the remaining input budget.
+        review.originals.emplace_back(original.data(), original.size());
     }
     bool complete = false;
     if (const auto *problem = combinePublicReviews(review, clock, review.report, complete, stop))
@@ -791,8 +854,8 @@ int reviewHour(const MarketHourOptions &options, const std::filesystem::path &pa
             return refuse("review archive unavailable or invalid");
         const auto header = combinedReviewHeader(bytes);
         combinedArchive = header == combinedArchiveHeader || header == combinedRequestedArchiveHeader ||
-            header == batchSampleArchiveHeader || header == minuteSampleArchiveHeader ||
-            header == completeBatchArchiveHeader || header == combinedSampleArchiveHeader;
+            historicalBatchHeader(header) || header == combinedSampleArchiveHeader ||
+            header == combinedBatchInputsArchiveHeader;
         const auto publicHeader = publicHourReviewHeader(bytes);
         publicArchive = publicHeader == publicArchiveHeader || publicHeader == fallbackArchiveHeader ||
                         publicHeader == sampleArchiveHeader || publicHeader == evidenceArchiveHeader ||
@@ -1167,7 +1230,8 @@ int commandMarketHour(const MarketHourOptions &options, int argc, const char *co
                         "Request consecutive hours from the installed HTTPS helper for MEXC Pearl/USDT and Coinbase USDT/USD.\n"
                         "With --kraken-fallback, request Kraken USDT/USD if the valid Coinbase hour has missing minutes and MEXC is complete.\n"
                         "Review an hour of user-declared UTC minute prices, offline.\n"
-                        "Combine up to 16 original public hour archives to review 1 to 719 UTC minutes, offline.\n"
+                        "Combine single hours and historical batch archives for 1 to 719 UTC minutes, offline.\n"
+                        "The input archives together can contain up to 16 original public hours.\n"
                         "Use --save-sample to keep valid combined results with gaps or conflicting closes.\n"
                         "Save a new archive in your trusted local folder. Open recalculates the original review.\n"
                         "JSON (up to 64 KiB): schema_version, end_utc, pearl, optional fx.\n"
