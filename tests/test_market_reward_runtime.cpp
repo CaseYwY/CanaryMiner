@@ -118,6 +118,97 @@ void retryDelay() {
     sink->stop();
 }
 
+void accessDenialAndBackoff() {
+    for (const auto code : {401, 403, 451}) {
+        Clock clock;
+        std::atomic<unsigned> calls{0};
+        std::atomic<bool> markedStop{false};
+        auto sink = makeMarketRewardRuntime([&](const auto &, const auto &, PublicHttpsLimits limits) {
+            ++calls;
+            PublicJsonResponse denied;
+            denied.status = PublicHttpsStatus::HttpStatus;
+            denied.httpStatus = code;
+            if (code == 401) denied.retryAfterSeconds = 10;
+            markedStop = limits.isProviderStop && limits.isProviderStop(PublicFeed::PearlMainnetTip, denied);
+            return denied;
+        }, 60, "", [&] { return clock.read(); });
+        CHECK(sink->start(1));
+        CHECK(until([&] { return display(*sink, clock).find("automatic refresh stopped") != std::string::npos; }));
+        CHECK(display(*sink, clock).find("HTTP " + std::to_string(code)) != std::string::npos);
+        clock.ms += 86400000;
+        std::this_thread::sleep_for(300ms);
+        sink->stop();
+        CHECK(calls == 1 && markedStop.load());
+    }
+    Clock clock;
+    std::atomic<unsigned> calls{0};
+    auto sink = makeMarketRewardRuntime([&](const auto &q, const auto &, PublicHttpsLimits) {
+        const auto n = ++calls;
+        if (n == 1 || n == 2 || n == 6) {
+            PublicJsonResponse limited;
+            limited.status = PublicHttpsStatus::HttpStatus;
+            limited.httpStatus = 429;
+            return limited;
+        }
+        return reply(q, clock.current().second);
+    }, 60, "", [&] { return clock.read(); });
+    CHECK(sink->start(1));
+    CHECK(until([&] { return display(*sink, clock).find("next refresh in 120 s") != std::string::npos; }));
+    clock.ms = 120999;
+    auto reads = clock.reads.load();
+    CHECK(until([&] { return clock.reads > reads + 1; }) && calls == 1);
+    clock.ms = 121000;
+    CHECK(until([&] { return display(*sink, clock).find("next refresh in 240 s") != std::string::npos; }));
+    clock.ms = 360999;
+    reads = clock.reads.load();
+    CHECK(until([&] { return clock.reads > reads + 1; }) && calls == 2);
+    clock.ms = 361000;
+    CHECK(until([&] { return display(*sink, clock).find(expected) != std::string::npos; }) && calls == 5);
+    clock.ms = 421000;
+    CHECK(until([&] { return display(*sink, clock).find("next refresh in 120 s") != std::string::npos; }) && calls == 6);
+    sink->stop();
+}
+
+void pauseOnSuccessfulReceipt() {
+    for (unsigned pauseAt : {1u, 2u, 3u}) {
+        Clock clock;
+        std::atomic<unsigned> calls{0};
+        auto sink = makeMarketRewardRuntime([&](const auto &q, const auto &, PublicHttpsLimits) {
+            auto result = reply(q, clock.current().second);
+            if (++calls == pauseAt) result.retryAfterSeconds = 125;
+            return result;
+        }, 60, "", [&] { return clock.read(); });
+        CHECK(sink->start(1));
+        CHECK(until([&] { return display(*sink, clock).find("Retry-After: 125 s") != std::string::npos; }));
+        CHECK(calls == pauseAt);
+        CHECK((display(*sink, clock).find(expected) != std::string::npos) == (pauseAt == 3));
+        clock.ms = 125999;
+        auto reads = clock.reads.load();
+        CHECK(until([&] { return clock.reads > reads + 1; }) && calls == pauseAt);
+        clock.ms = 126000;
+        CHECK(until([&] { return calls == pauseAt + 3; }));
+        sink->stop();
+    }
+}
+
+void cappedDelayOnClosingReceipt() {
+    Clock clock;
+    std::atomic<unsigned> calls{0};
+    auto sink = makeMarketRewardRuntime([&](const auto &q, const auto &, PublicHttpsLimits) {
+        auto result = reply(q, clock.current().second);
+        if (++calls == 3) result.retryAfterSeconds = maxPublicRetryAfterSeconds;
+        return result;
+    }, 60, "", [&] { return clock.read(); });
+    CHECK(sink->start(1));
+    CHECK(until([&] { return display(*sink, clock).find("automatic refresh stopped") != std::string::npos; }));
+    CHECK(display(*sink, clock).find(expected) != std::string::npos && calls == 3);
+    clock.ms += 86400000;
+    std::this_thread::sleep_for(300ms);
+    CHECK(display(*sink, clock).find("stale Blockbook observation") != std::string::npos);
+    sink->stop();
+    CHECK(calls == 3);
+}
+
 void networkRecovery() {
     Clock clock;
     std::atomic<unsigned> calls{0};
@@ -228,6 +319,9 @@ void cancelInFlight() {
 int main() {
     refreshAndMismatch();
     retryDelay();
+    accessDenialAndBackoff();
+    pauseOnSuccessfulReceipt();
+    cappedDelayOnClosingReceipt();
     networkRecovery();
     clockAndDeadline();
     allocationFailureAfterSuccess();

@@ -624,8 +624,11 @@ transaction fees and is independent of the economic-mode setting.
 A rejected sample replaces the amount with its reason. An observation older
 than 120 seconds or an index update older than 30 minutes expires, so the
 default interval can show an unavailable value between successful cycles.
-A provider delay can extend the refresh interval. An ambiguous or capped
-Retry-After stops refresh for the session.
+A provider delay pauses further requests. If the closing response completes a
+valid sample, its subsidy stays visible until expiry. Consecutive HTTP 429
+responses without a Retry-After double the wait, up to one hour or the configured
+interval if longer. HTTP 401, 403 and 451, a capped delay, or a provider stop
+whose details expired with the request end automatic refresh for the session.
 
 Ticker and hourly permissions can be added independently. The same Dashboard
 DNS setting applies to the authorized feeds. Manual mode, an unreadable manual

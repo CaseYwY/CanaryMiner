@@ -83,13 +83,18 @@ const char *collectMarketReward(const MarketRewardRequest &request, const Market
         return nullptr;
     };
 
+    const auto canContinue = [&](PublicFeed feed, const PublicJsonResponse &response) {
+        return response.status == PublicHttpsStatus::Ok &&
+               !(limits.isProviderStop && limits.isProviderStop(feed, response));
+    };
     if (const auto *problem = take({PublicFeed::PearlMainnetTip})) return problem;
     const auto &opening = capture.receipts[0].response;
-    if (opening.status != PublicHttpsStatus::Ok) return nullptr;
+    if (!canContinue(PublicFeed::PearlMainnetTip, opening)) return nullptr;
     const auto tip = parsePearlBlockbookTip(opening.body, opening.observedUtc, PearlRewardCutoff::WholeObservationSecond);
     if (!tip.value) return nullptr;
     if (const auto *problem = take({PublicFeed::PearlIndexedBlockHash, 0, 0, tip.value->tipHeight})) return problem;
-    return capture.receipts[1].response.status == PublicHttpsStatus::Ok ? take({PublicFeed::PearlMainnetTip}) : nullptr;
+    if (!canContinue(PublicFeed::PearlIndexedBlockHash, capture.receipts[1].response)) return nullptr;
+    return take({PublicFeed::PearlMainnetTip});
 }
 
 int commandPublicMarketReward(const MarketRewardOptions &options, const std::filesystem::path &module,

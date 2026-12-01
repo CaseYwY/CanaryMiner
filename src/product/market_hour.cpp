@@ -934,7 +934,7 @@ int reviewHour(const MarketHourOptions &options, const std::filesystem::path &pa
 }  // namespace
 
 market_detail::BatchProviderStop market_detail::publicHourTransportStop(const PublicJsonResponse &reply) {
-    if (reply.httpStatus == 401 || reply.httpStatus == 403 || reply.httpStatus == 451)
+    if (publicHttpAccessDenied(reply.httpStatus))
         return BatchProviderStop::AccessRefused;
     if (reply.httpStatus == 429 || (reply.status != PublicHttpsStatus::Ok && reply.retryAfterSeconds))
         return BatchProviderStop::Backoff;

@@ -21,7 +21,7 @@ struct RewardSnapshot {
 };
 
 bool providerPause(PublicFeed, const PublicJsonResponse &reply) noexcept {
-    return reply.retryAfterSeconds || reply.httpStatus == 429;
+    return publicHttpAccessDenied(reply.httpStatus) || reply.httpStatus == 429 || reply.retryAfterSeconds;
 }
 
 struct RewardClockFault {};
@@ -113,6 +113,7 @@ private:
                 return now;
             };
             uint64_t nextDue = initial.first;
+            unsigned rateLimitDelay = 0;
             while (!cancel_ && lifetime_.permitted()) {
                 const auto now = readClock();
                 if (now.first < nextDue) {
@@ -135,8 +136,7 @@ private:
                     httpStatus = response.httpStatus;
                     return response;
                 };
-                // Stop the sequence at any requested pause, including a Retry-After on a successful response.
-                const auto stopped = [&] { return cancel_ || retryAfter || ambiguousDelay; };
+                const auto stopped = [&] { return cancel_.load(); };
                 MarketRewardCapture capture;
                 const auto *problem = collectMarketReward(request, readClock, lifetime_, stopped, limits, capture);
                 if (cancel_) return;
@@ -147,24 +147,36 @@ private:
                     publish(std::move(next));
                     return;
                 }
-                if (ambiguousDelay || retryAfter) {
-                    next.problem = "Blockbook requested a pause";
-                    next.providerDelay = ambiguousDelay ? "Retry-After unknown or at limit | automatic refresh stopped" :
-                        "Retry-After: " + std::to_string(retryAfter) + " s";
-                } else if (!problem) {
-                    PearlSubsidyObservation sample;
-                    problem = assessMarketReward(capture, next.completed.second, sample);
-                    if (!problem) {
-                        next.sample = std::move(sample);
-                        next.observedUtc = capture.receipts.back().response.observedUtc;
+                const bool denied = publicHttpAccessDenied(httpStatus);
+                const bool limited = httpStatus == 429;
+                if (!problem) {
+                    if (denied) problem = "Blockbook denied access";
+                    else if (limited || ((ambiguousDelay || retryAfter) && capture.count < capture.receipts.size()))
+                        problem = "Blockbook requested a pause";
+                    else {
+                        PearlSubsidyObservation sample;
+                        problem = assessMarketReward(capture, next.completed.second, sample);
+                        if (!problem) {
+                            next.sample = std::move(sample);
+                            next.observedUtc = capture.receipts.back().response.observedUtc;
+                        }
                     }
-                    next.problem = problem ? problem : "";
-                } else next.problem = problem;
+                }
+                next.problem = problem ? problem : "";
+                if (denied) next.providerDelay = "Access refused | automatic refresh stopped";
+                else if (ambiguousDelay) next.providerDelay = "Provider stop or capped delay | automatic refresh stopped";
+                else if (retryAfter) next.providerDelay = "Retry-After: " + std::to_string(retryAfter) + " s";
+
+                if (limited && !ambiguousDelay && !retryAfter) {
+                    const auto cap = (std::max)(refreshSeconds_, maxPublicRetryAfterSeconds);
+                    rateLimitDelay = (std::min)(cap, 2 * (std::max)(refreshSeconds_, rateLimitDelay));
+                    next.providerDelay = "Rate limited | next refresh in " + std::to_string(rateLimitDelay) + " s";
+                } else rateLimitDelay = 0;
                 if (httpStatus && httpStatus != 200) next.problem += " | HTTP " + std::to_string(httpStatus);
                 const auto settled = readClock();
                 publish(std::move(next));
-                if (ambiguousDelay) return;
-                const auto delay = uint64_t{1000} * (std::max)(refreshSeconds_, retryAfter);
+                if (ambiguousDelay || denied) return;
+                const auto delay = uint64_t{1000} * (std::max)({refreshSeconds_, retryAfter, rateLimitDelay});
                 if (UINT64_MAX - settled.first < delay) throw RewardClockFault{};
                 nextDue = settled.first + delay;
             }
