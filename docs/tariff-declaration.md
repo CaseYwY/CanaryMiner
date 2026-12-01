@@ -565,7 +565,8 @@ canary-miner meter-bill --cycle-history SEED.cmr
 Stage each finished cycle as `cycle-END.readings.json` or, for cumulative registers,
 [`cycle-END.readings.csv`](#import-a-cumulative-register-csv). Stage one file per cycle.
 The watcher stops if both files are present. END is the UTC millisecond of the
-cycle close shown by the command. An optional `cycle-END.invoice.json` adds an invoice
+cycle close shown by the command. One optional `cycle-END.invoice.json` or
+[`cycle-END.invoice.csv`](#import-independent-invoice-statements-from-csv) adds an invoice
 comparison when the archive is created. Each successful review saves `cycle-END.cmr`.
 The next run replays the archive chain before processing further readings. Each successor
 must reproduce the verified opening from its predecessor and use the same meter format and
@@ -599,8 +600,8 @@ total across the verified cycles. Separate export payments are reported in each 
 
 #### Compare invoices for saved declared cycles
 
-Stage the reviewed invoice as `cycle-END.invoice.json` in the same workspace and run one of
-these commands. `END` is the original cycle's closing UTC millisecond.
+Stage the reviewed invoice as `cycle-END.invoice.json` or `cycle-END.invoice.csv` in the same
+workspace and run one of these commands. `END` is the original cycle's closing UTC millisecond.
 
 ```text
 canary-miner meter-bill --reconcile-invoices SEED.cmr
@@ -1025,7 +1026,7 @@ changes in London's UTC offset. The review reads these files from the working di
 | --- | --- |
 | cycle-END.readings.json | Complete absolute register readings or supplier import intervals for that cycle |
 | cycle-END.rates.json | Saved public prices for that cycle |
-| cycle-END.invoice.json | Optional local invoice comparison |
+| cycle-END.invoice.json or cycle-END.invoice.csv | Optional local invoice comparison |
 | cycle-END.cmr | The resulting private review, written exclusively by the command |
 
 The command replays existing successor archives and checks every closing record against
@@ -1105,7 +1106,7 @@ review uses staged invoices when it first saves a cycle.
 #### Reconcile late staged invoices
 
 To compare invoices that arrived after their cycles were archived, place each reviewed invoice in
-`cycle-END.invoice.json` and run this one-time command in the seed archive's workspace.
+`cycle-END.invoice.json` or `cycle-END.invoice.csv` and run this one-time command in the seed archive's workspace.
 
 ~~~text
 canary-miner meter-bill --reconcile-invoices march.cmr
@@ -1822,6 +1823,31 @@ comparison retains the original invoice and exact per-period calculation.
 Earlier versions of the miner require an update to reopen a saved schema 4
 invoice. To compare an extended archive, provide the statements you want to
 compare with the extended readings.
+
+### Import independent invoice statements from CSV
+
+Use a local CSV with this exact header to review the same independent supply and
+export statements. Use the tariff's scope and currency on every row.
+
+```csv
+scope,currency,statement,begin_utc_ms,end_utc_ms,decimal_places,rounding,amount
+synthetic-whole-meter-scenario,USD,supply,1704067200000,1706745600000,2,half_even,18.55
+synthetic-whole-meter-scenario,USD,export,1705276800000,1707955200000,3,half_away_from_zero,-1.250
+```
+
+Use `supply` or `export` and order the rows by start time within each kind. Use
+the same precision and rounding within each kind. Each signed decimal amount
+must be exactly representable at the stated precision. Extra trailing zeros are allowed.
+Supply-cycle and export-coverage rules and invoice limits are the same as above.
+The file accepts UTF-8 with an optional BOM, LF or CRLF, and CSV quoting within
+one line. Use JSON schema 2 for annual interim charges and true-up adjustments.
+
+Pass the CSV to `--invoice FILE` or stage it as `cycle-END.invoice.csv` for the
+declared or Octopus roll-forward and late-invoice commands. The existing Octopus
+cycle review supports supply rows. Both staging paths
+refuse a cycle with both invoice files present. New archives preserve the exact
+CSV bytes and replay the comparison after the source CSV is removed. Reopening
+such an archive requires a miner version that supports invoice CSVs.
 
 ### Save and reopen a local meter review
 

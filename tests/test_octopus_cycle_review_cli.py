@@ -659,7 +659,29 @@ def main(cli, bundle, clock_fixture=None):
                             supply=dict(decimal_places=2, rounding='half_even',
                                         periods=[dict(begin_utc_ms=may, end_utc_ms=june, supply_charge='0')]),
                             export=dict(decimal_places=2, rounding='half_even', periods=[])))
-        run('--open-review', second_archive, '--invoice', invoice, '--save-review', late.name)
+        independent_report = run('--open-review', second_archive, '--invoice', invoice)
+        statement = ('scope,currency,statement,begin_utc_ms,end_utc_ms,decimal_places,rounding,amount\n'
+                     f'{SCOPE},GBP,supply,{may},{june},2,half_even,0\n').encode('ascii')
+        staged_csv = second_stem.with_suffix('.invoice.csv')
+        staged_csv.write_bytes(statement)
+        staged_late.write_bytes(invoice.read_bytes())
+        run(*reconcile, code=3, reason='both JSON and CSV invoices')
+        assert not late.exists() and not temporary.exists()
+        staged_late.unlink()
+        if clock_fixture:
+            pending_json = staged_late.with_suffix('.json.held')
+            pending_json.write_bytes(invoice.read_bytes())
+            concurrent = dict(os.environ, LD_PRELOAD=str(clock_fixture),
+                              CANARY_TEST_ARCHIVE_TEMP_ON_FSYNC=str(temporary),
+                              CANARY_TEST_REPLACE_STAGED_ON_FSYNC=str(staged_late))
+            run(*reconcile, env=concurrent, code=3, reason='staged invoice changed before comparison publication')
+            assert not late.exists() and not temporary.exists()
+            assert staged_late.read_bytes() == invoice.read_bytes() and staged_csv.read_bytes() == statement
+            staged_late.unlink()
+        assert '1 saved, 2 already compared, 0 without a staged invoice' in run(*reconcile)
+        assert statement in late.read_bytes()
+        staged_csv.unlink()
+        assert run('--open-review', late, '--previous-cycle', first_archive) == independent_report
         independent_history = run(*with_invoices)
         assert 'Independent supply and export statements' in independent_history
         assert 'Difference for supply charge (calculated minus invoice) 0.00 GBP (match)' in independent_history
@@ -1075,7 +1097,21 @@ def main(cli, bundle, clock_fixture=None):
         run('--tariff', tariff, '--intervals', readings, '--octopus-rates', rates,
             '--as-of-utc-ms', april + HOUR, '--save-review', fractional_seed.name, cwd=fractional)
         tiny_standing_charge(second)
-        advance(fractional_seed, f'cycle-{may}.cmr', may + HOUR, cwd=fractional)
+        fractional_stem = fractional / f'cycle-{may}'
+        shutil.copyfile(readings, fractional_stem.with_suffix('.readings.json'))
+        shutil.copyfile(rates, fractional_stem.with_suffix('.rates.json'))
+        first_csv = ('scope,currency,statement,begin_utc_ms,end_utc_ms,decimal_places,rounding,amount\n'
+                     f'{SCOPE},GBP,supply,{april},{may},2,half_even,0\n').encode('ascii')
+        first_staged = fractional_stem.with_suffix('.invoice.csv')
+        first_staged.write_bytes(first_csv)
+        assert '0 verified, 1 saved' in run('--roll-forward', fractional_seed, '--as-of-utc-ms', may + HOUR,
+                                            cwd=fractional)
+        fractional_output = fractional_stem.with_suffix('.cmr')
+        assert first_csv in fractional_output.read_bytes()
+        first_staged.unlink()
+        fractional_report = run('--open-review', fractional_output, '--previous-cycle', fractional_seed,
+                                cwd=fractional)
+        assert 'Difference for supply charge (calculated minus invoice) 0.00 GBP (match)' in fractional_report
         rounded = run('--cycle-history', fractional_seed, cwd=fractional)
         assert rounded.count('UTC ms: 0.000000 GBP') == 2
         assert 'Estimated total 0.000001 GBP' in rounded

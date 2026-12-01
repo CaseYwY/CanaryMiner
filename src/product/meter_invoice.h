@@ -1,9 +1,11 @@
 #pragma once
 
 #include "meter_bill.h"
+#include "meter_csv.h"
 #include "tariff_declaration.h"
 
 #include <algorithm>
+#include <array>
 #include <variant>
 
 namespace om::meter_bill_detail {
@@ -78,19 +80,33 @@ inline bool decodeInvoicePeriod(const JsonValue &row, InvoicePeriod &period) {
     return true;
 }
 
-inline bool decodeInvoiceCharge(const JsonValue *value, unsigned places, ExactDecimal &amount) {
-    return value && value->isString() && ExactDecimal::parse(value->text, &amount) &&
+inline bool parseInvoiceCharge(const std::string &text, unsigned places, ExactDecimal &amount) {
+    return ExactDecimal::parse(text, &amount) &&
            amount.digits() <= 38 && amount.scale() <= places;
+}
+
+inline bool decodeInvoiceCharge(const JsonValue *value, unsigned places, ExactDecimal &amount) {
+    return value && value->isString() && parseInvoiceCharge(value->text, places, amount);
+}
+
+inline bool parseInvoicePrecision(uint64_t places, std::string_view rounding, InvoicePrecision &precision) {
+    if (places > 6 || (rounding != "half_even" && rounding != "half_away_from_zero")) return false;
+    precision = {static_cast<unsigned>(places), rounding == "half_even" ? DecimalTies::ToEven : DecimalTies::AwayFromZero};
+    return true;
 }
 
 inline bool decodeInvoicePrecision(const JsonValue &row, InvoicePrecision &precision) {
     const auto *places = row.find("decimal_places");
     const auto *rounding = row.find("rounding");
     uint64_t digits = 0;
-    if (!places || !places->asUint64(&digits) || digits > 6 || !rounding || !rounding->isString() ||
-        (rounding->text != "half_even" && rounding->text != "half_away_from_zero")) return false;
-    precision = {static_cast<unsigned>(digits),
-                 rounding->text == "half_even" ? DecimalTies::ToEven : DecimalTies::AwayFromZero};
+    return places && places->asUint64(&digits) && rounding && rounding->isString() &&
+           parseInvoicePrecision(digits, rounding->text, precision);
+}
+
+inline bool appendStatementPeriod(StatementSeries &series, InvoiceAmount amount, size_t limit) {
+    if (series.periods.size() >= limit ||
+        (!series.periods.empty() && amount.period.begin < series.periods.back().period.end)) return false;
+    series.periods.push_back(std::move(amount));
     return true;
 }
 
@@ -99,16 +115,58 @@ inline bool decodeStatementSeries(const JsonValue *group, const char *amountFiel
         return false;
     const auto *periods = group->find("periods");
     if (!periods || !periods->isArray() || periods->items.size() > limit) return false;
-    int64_t previousEnd = 0;
     for (const auto &row : periods->items) {
         InvoiceAmount amount;
         if (!row.isObject() || row.members.size() != 3 || !decodeInvoicePeriod(row, amount.period) ||
-            amount.period.begin < previousEnd ||
-            !decodeInvoiceCharge(row.find(amountField), series.precision.places, amount.amount)) return false;
-        previousEnd = amount.period.end;
-        series.periods.push_back(std::move(amount));
+            !decodeInvoiceCharge(row.find(amountField), series.precision.places, amount.amount) ||
+            !appendStatementPeriod(series, std::move(amount), limit)) return false;
     }
     return true;
+}
+
+inline bool readStatementCsvHeader(std::string_view &input) {
+    if (input.substr(0, 3) == "\xEF\xBB\xBF") input.remove_prefix(3);
+    return takeMeterCsvLine(input) == "scope,currency,statement,begin_utc_ms,end_utc_ms,decimal_places,rounding,amount";
+}
+
+inline const char *decodeStatementCsv(std::string_view input, const TariffDeclaration &declaration,
+                                      IndependentInvoice &invoice) {
+    constexpr auto amountTextLimit = ExactDecimal::maxDigits + ExactDecimal::maxScale + 2;
+    constexpr std::array<size_t, 8> fieldLimits{{128, 3, 6, 20, 20, 1, 19, amountTextLimit}};
+    while (!input.empty()) {
+        auto line = takeMeterCsvLine(input);
+        std::array<std::string, fieldLimits.size()> fields;
+        for (size_t index = 0; index < fields.size(); ++index) {
+            if (!takeMeterCsvField(line, fields[index], fieldLimits[index], index + 1 == fields.size()))
+                return "invalid invoice statement CSV";
+        }
+        if (fields[0] != declaration.opening.evidence.scope || fields[1] != declaration.plan.currency)
+            return "invoice scope or currency differs from the saved tariff";
+        const bool supply = fields[2] == "supply";
+        if (!supply && fields[2] != "export") return "invalid invoice statement CSV kind";
+        if (!supply && !declaration.plan.exportPayment)
+            return "export invoice comparison requires a declared export payment";
+        const auto number = [&](size_t index, uint64_t &value) {
+            return JsonValue{JsonValue::Type::Number, false, std::move(fields[index]), {}, {}}.asUint64(&value);
+        };
+        uint64_t begin = 0, end = 0, places = 0;
+        InvoicePrecision precision;
+        InvoiceAmount amount;
+        if (!number(3, begin) || !number(4, end) || begin >= end || end > meterBillMaxUtcMs ||
+            !number(5, places) || !parseInvoicePrecision(places, fields[6], precision) ||
+            !parseInvoiceCharge(fields[7], precision.places, amount.amount))
+            return "invalid invoice statement CSV period, precision or amount";
+        amount.period = {static_cast<int64_t>(begin), static_cast<int64_t>(end)};
+        auto &series = supply ? invoice.supply : invoice.exported;
+        if (series.periods.empty()) series.precision = precision;
+        else if (precision.places != series.precision.places || precision.ties != series.precision.ties)
+            return "invoice statement CSV precision changes within a statement kind";
+        if (!appendStatementPeriod(series, std::move(amount), supply ? maxTariffComparisonCycles : 128))
+            return "invoice statement CSV periods overlap, are out of order or exceed the limit";
+    }
+    if (invoice.supply.periods.empty() && invoice.exported.periods.empty())
+        return "independent invoice requires at least one statement period";
+    return nullptr;
 }
 
 inline const char *decodeAnnualInvoice(const JsonValue &row, const InvoicePeriod &year, unsigned places,
@@ -137,6 +195,10 @@ inline const char *decodeAnnualInvoice(const JsonValue &row, const InvoicePeriod
 
 inline const char *decodeMeterInvoice(const std::string &bytes, const TariffDeclaration &declaration,
                                      MeterInvoice &invoice) {
+    if (bytes.size() > maxInvoiceBytes) return "invalid invoice comparison document";
+    std::string_view csv(bytes);
+    if (readStatementCsvHeader(csv))
+        return decodeStatementCsv(csv, declaration, invoice.independent.emplace());
     JsonValue root;
     if (!parseJsonStrict(bytes, &root, nullptr, {maxInvoiceBytes, 6}) ||
         !root.isObject())

@@ -154,10 +154,43 @@ def main(cli):
         assert source.read_bytes() == original and successor.read_bytes() == (root / "next.cmr").read_bytes()
         assert json.loads(inputs.read_text()) == staged and invoice.exists()
 
+        statement = ("scope,currency,statement,begin_utc_ms,end_utc_ms,decimal_places,rounding,amount\n"
+                     f"{SCOPE},USD,supply,{end},{following},2,half_even,3.01\n").encode("ascii")
+        json_invoice = invoice.read_bytes()
+        invoice.unlink()
+        compared.unlink()
+        staged_invoice = invoice.with_suffix(".csv")
+        staged_invoice.write_bytes(statement)
+        assert "1 saved" in invoke("--reconcile-invoices", source.name, cwd=workspace)
+        assert statement in compared.read_bytes()
+        staged_invoice.unlink()
+        assert "3.01 USD" in invoke("--open-review", compared, "--previous-cycle", source)
+        assert "Supply invoice totals cover 1 of 2" in invoke("--cycle-history", source.name, "--with-invoices",
+                                                               cwd=workspace)
+
         watched = root / "ordinary watch"
         watched.mkdir()
         watch_seed = watched / source.name
         watch_seed.write_bytes(original)
+        watch_csv = csv_rows((end, "14"), (following, "17")).encode("ascii")
+        watch_readings = watched / (following_stem + ".readings.csv")
+        watch_invoice = watched / (following_stem + ".invoice.csv")
+        competing = watched / invoice.name
+        watch_readings.write_bytes(watch_csv)
+        watch_invoice.write_bytes(statement)
+        competing.write_bytes(json_invoice)
+        options = ("--roll-forward", source.name, "--as-of-utc-ms", following)
+        invoke(*options, cwd=watched, error="both JSON and CSV invoices")
+        competing.unlink()
+        watch_invoice.write_bytes(json_invoice)
+        invoke(*options, cwd=watched, error="invalid staged invoice CSV")
+        watch_invoice.unlink()
+        competing.write_bytes(statement)
+        invoke(*options, cwd=watched, error="stage invoice CSV content as a .invoice.csv file")
+        competing.unlink()
+        watch_readings.unlink()
+        assert not list(watched.glob("cycle-*.cmr*"))
+        watch_invoice.write_bytes(statement)
         log = watched / "watch.log"
         with log.open("wb") as output:
             watcher = subprocess.Popen([cli, "meter-bill", "--roll-forward", source.name,
@@ -176,15 +209,14 @@ def main(cli):
 
                 await_log("waiting for complete meter readings")
                 ready = watched / "ready.csv"
-                watch_csv = csv_rows((end, "14"), (following, "17")).encode("ascii")
                 ready.write_bytes(watch_csv)
-                ready.rename(watched / (following_stem + ".readings.csv"))
+                ready.rename(watch_readings)
                 await_log("1 saved")
                 current = watched / successor.name
                 watched_bytes = current.read_bytes()
-                assert watch_csv in watched_bytes
+                assert watch_csv in watched_bytes and statement in watched_bytes
                 watched_report = invoke("--open-review", current, "--previous-cycle", watch_seed)
-                assert "Cycle estimate at closing 3.000000 USD" in watched_report
+                assert "Cycle estimate at closing 3.000000 USD" in watched_report and "3.01 USD" in watched_report
                 current.rename(watched / "saved-by-test.cmr")
                 assert watcher.wait(8) == 3 and "previously verified recurring archive" in log.read_text(encoding="ascii")
             finally:

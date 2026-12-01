@@ -4,6 +4,7 @@
 #include "local_store_lease.h"
 #include "meter_prepaid.h"
 #include "meter_invoice.h"
+#include "meter_csv.h"
 #include "market_public_sample.h"
 #include "octopus_meter_consumption.h"
 #include "octopus_meter_rates.h"
@@ -222,44 +223,6 @@ const char *decodeRegister(const JsonValue &rows, const BillOpening &opening, in
     return nullptr;
 }
 
-std::string_view takeRegisterCsvLine(std::string_view &input) {
-    const auto newline = input.find('\n');
-    auto line = input.substr(0, newline);
-    input = newline == input.npos ? std::string_view{} : input.substr(newline + 1);
-    if (newline != input.npos && !line.empty() && line.back() == '\r') line.remove_suffix(1);
-    return line;
-}
-
-bool takeRegisterCsvField(std::string_view &line, std::string &value, size_t limit, bool last) {
-    if (line.empty()) return false;
-    if (line.front() != '"') {
-        const auto comma = line.find(',');
-        if ((comma == line.npos) != last) return false;
-        const auto field = line.substr(0, comma);
-        if (field.empty() || field.size() > limit || field.find('"') != field.npos) return false;
-        value.assign(field);
-        line = last ? std::string_view{} : line.substr(comma + 1);
-        return true;
-    }
-
-    line.remove_prefix(1);
-    for (;;) {
-        const auto quote = line.find('"');
-        if (quote == line.npos || quote > limit - value.size()) return false;
-        value.append(line.substr(0, quote));
-        line.remove_prefix(quote + 1);
-        if (line.empty() || line.front() != '"') break;
-        if (value.size() == limit) return false;
-        value.push_back('"');
-        line.remove_prefix(1);
-    }
-    if (value.empty()) return false;
-    if (last) return line.empty();
-    if (line.empty() || line.front() != ',') return false;
-    line.remove_prefix(1);
-    return true;
-}
-
 struct RegisterCsvSchema {
     std::string_view header;
     const char *version;
@@ -273,7 +236,7 @@ const RegisterCsvSchema *readRegisterCsvHeader(std::string_view &input) {
         {"scope,utc_ms,imported_kwh,exported_kwh", "7", "exported_kwh"},
     };
     if (input.substr(0, 3) == "\xEF\xBB\xBF") input.remove_prefix(3);
-    const auto header = takeRegisterCsvLine(input);
+    const auto header = takeMeterCsvLine(input);
     for (const auto &schema : schemas)
         if (schema.header == header) return &schema;
     return nullptr;
@@ -286,12 +249,12 @@ const char *decodeRegisterCsv(std::string_view input, const RegisterCsvSchema &s
     while (!input.empty()) {
         if (stopped && stopped()) return "review cancelled";
         if (rows.items.size() == rowLimit) return "invalid meter register CSV";
-        auto line = takeRegisterCsvLine(input);
+        auto line = takeMeterCsvLine(input);
         std::string rowScope, at, kwh, secondary;
-        if (!takeRegisterCsvField(line, rowScope, 128, false) ||
-            !takeRegisterCsvField(line, at, 20, false) ||
-            !takeRegisterCsvField(line, kwh, 64, !schema.secondary) ||
-            (schema.secondary && !takeRegisterCsvField(line, secondary, 64, true)))
+        if (!takeMeterCsvField(line, rowScope, 128, false) ||
+            !takeMeterCsvField(line, at, 20, false) ||
+            !takeMeterCsvField(line, kwh, 64, !schema.secondary) ||
+            (schema.secondary && !takeMeterCsvField(line, secondary, 64, true)))
             return "invalid meter register CSV";
         if (rowScope != scope) return "meter scope differs from the saved opening";
         JsonValue row;
@@ -1817,6 +1780,60 @@ bool stagedFileRevision(const std::string &name, std::optional<StagedFileRevisio
     return true;
 }
 
+enum class StagedInvoiceSlot { Missing, Json, Csv };
+struct StagedInvoice {
+    StagedInvoiceSlot slot = StagedInvoiceSlot::Missing;
+    std::string digest;
+};
+
+std::array<std::string, 2> stagedInvoiceNames(const std::string &stem) {
+    return {stem + ".invoice.json", stem + ".invoice.csv"};
+}
+
+const char *readStagedInvoice(const std::string &stem, std::string &bytes, StagedInvoice &observed) {
+    const auto names = stagedInvoiceNames(stem);
+    const auto json = readCycleSlot(names[0], maxInvoiceBytes, bytes);
+    std::string csvBytes;
+    const auto csv = readCycleSlot(names[1], maxInvoiceBytes, csvBytes);
+    if (json != LocalFileRead::Missing && csv != LocalFileRead::Missing)
+        return "both JSON and CSV invoices are staged for this cycle";
+    observed = {};
+    if (csv != LocalFileRead::Missing) {
+        std::string_view input(csvBytes);
+        if (csv != LocalFileRead::Ok || !readStatementCsvHeader(input)) return "invalid staged invoice CSV";
+        observed.slot = StagedInvoiceSlot::Csv;
+        bytes = std::move(csvBytes);
+    } else if (json == LocalFileRead::Ok) {
+        std::string_view input(bytes);
+        if (readStatementCsvHeader(input)) return "stage invoice CSV content as a .invoice.csv file";
+        observed.slot = StagedInvoiceSlot::Json;
+    } else if (json != LocalFileRead::Missing) {
+        return "staged invoice is unavailable, empty, oversized or not a regular file";
+    } else {
+        bytes.clear();
+    }
+    if (observed.slot != StagedInvoiceSlot::Missing) observed.digest = sha256Hex(bytes);
+    return nullptr;
+}
+
+bool stagedInvoiceUnchanged(const std::string &stem, const StagedInvoice &expected) try {
+    const auto names = stagedInvoiceNames(stem);
+    std::array<std::optional<StagedFileRevision>, 2> revisions;
+    for (size_t i = 0; i < names.size(); ++i)
+        if (!stagedFileRevision(names[i], revisions[i])) return false;
+    StagedInvoice current;
+    std::string bytes;
+    if (readStagedInvoice(stem, bytes, current) || current.slot != expected.slot || current.digest != expected.digest)
+        return false;
+    for (size_t i = 0; i < names.size(); ++i) {
+        std::optional<StagedFileRevision> revision;
+        if (!stagedFileRevision(names[i], revision) || revision != revisions[i]) return false;
+    }
+    return true;
+} catch (...) {
+    return false;
+}
+
 bool appendConsumptionUtc(int64_t utcMs, std::string &bundle) {
     constexpr int64_t secondsPerDay = 86400;
     const auto seconds = utcMs / 1000;
@@ -2084,7 +2101,7 @@ const char *readLateCycleInvoice(const ReviewOriginal &original, int64_t closing
 const char *prepareStagedCycleInvoice(const ReviewOriginal &original, int64_t closing, int64_t now,
                                       const char *lateReadingError, const std::function<bool()> &stopped,
                                       bool &retained, std::string &output, std::string *archiveDigest,
-                                      std::string *stagedDigest = nullptr) {
+                                      StagedInvoice &stagedInvoice) {
     std::string retainedInvoice;
     if (const auto *problem = readLateCycleInvoice(original, closing, now, lateReadingError, stopped,
                                                    nullptr, &retainedInvoice, archiveDigest)) return problem;
@@ -2092,10 +2109,8 @@ const char *prepareStagedCycleInvoice(const ReviewOriginal &original, int64_t cl
     retained = !savedInvoice.empty();
 
     std::string staged;
-    const auto state = readCycleSlot("cycle-" + std::to_string(closing) + ".invoice.json", maxInvoiceBytes, staged);
-    if (state == LocalFileRead::Missing) return nullptr;
-    if (state != LocalFileRead::Ok) return "staged invoice is unavailable, empty, oversized or not a regular file";
-    if (stagedDigest) *stagedDigest = sha256Hex(staged);
+    if (const auto *problem = readStagedInvoice("cycle-" + std::to_string(closing), staged, stagedInvoice)) return problem;
+    if (stagedInvoice.slot == StagedInvoiceSlot::Missing) return nullptr;
     if (retained) return staged == savedInvoice ? nullptr : "staged invoice differs from the saved comparison";
 
     auto comparison = original;
@@ -2378,6 +2393,7 @@ const char *rollDeclaredCycles(const std::filesystem::path &seed, const std::fil
         MeterReview nextReview;
         const auto ratesName = stem + ".declared-rates.json";
         std::string stagedRates;
+        StagedInvoice stagedInvoice;
         DeclaredRateUpdate rateUpdate;
         DeclaredReadingsSlot selectedReadings = DeclaredReadingsSlot::Missing;
         if (state == LocalFileRead::Missing) {
@@ -2398,9 +2414,7 @@ const char *rollDeclaredCycles(const std::filesystem::path &seed, const std::fil
                 waiting = "waiting for complete meter readings";
                 break;
             }
-            const auto invoice = readCycleSlot(stem + ".invoice.json", maxInvoiceBytes, next.invoice);
-            if (invoice != LocalFileRead::Ok && invoice != LocalFileRead::Missing)
-                return "recurring review invoice is unavailable or invalid";
+            if (const auto *problem = readStagedInvoice(stem, next.invoice, stagedInvoice)) return problem;
             const auto rates = readCycleSlot(ratesName, tariffDeclarationMaxBytes, stagedRates);
             if (rates != LocalFileRead::Missing &&
                 (rates != LocalFileRead::Ok || !decodeDeclaredRateUpdate(stagedRates, previousDigest, rateUpdate)))
@@ -2466,22 +2480,22 @@ const char *rollDeclaredCycles(const std::filesystem::path &seed, const std::fil
                 std::string staged;
                 const bool selectedCsv = selectedReadings == DeclaredReadingsSlot::Csv;
                 const auto selected = stem + (selectedCsv ? ".readings.csv" : ".readings.json");
-                const auto invoiceName = stem + ".invoice.json";
-                const std::array<const std::string *, 3> inputs{{&selected, &invoiceName, &ratesName}};
-                const std::array<const char *, 3> changed{{
+                const auto invoiceNames = stagedInvoiceNames(stem);
+                const std::array<const std::string *, 4> inputs{{&selected, &invoiceNames[0], &invoiceNames[1], &ratesName}};
+                const std::array<const char *, 4> changed{{
                     "staged meter readings changed before archive publication",
+                    "staged invoice changed before archive publication",
                     "staged invoice changed before archive publication",
                     "staged declared rates changed before archive publication",
                 }};
-                std::array<std::optional<StagedFileRevision>, 3> revisions;
+                std::array<std::optional<StagedFileRevision>, 4> revisions;
                 for (size_t i = 0; i < inputs.size(); ++i)
                     if (!stagedFileRevision(*inputs[i], revisions[i])) return changed[i];
                 if (readCycleSlot(selected, maxMeterFileBytes, staged) != LocalFileRead::Ok || staged != next.intervals)
                     return changed[0];
-                const auto invoice = readCycleSlot(invoiceName, maxInvoiceBytes, staged);
-                if (next.invoice.empty() ? invoice != LocalFileRead::Missing :
-                                           invoice != LocalFileRead::Ok || staged != next.invoice)
-                    return "staged invoice changed before archive publication";
+                StagedInvoice currentInvoice;
+                if (readStagedInvoice(stem, staged, currentInvoice) || currentInvoice.slot != stagedInvoice.slot ||
+                    staged != next.invoice) return changed[1];
                 const auto rates = readCycleSlot(ratesName, tariffDeclarationMaxBytes, staged);
                 if (stagedRates.empty() ? rates != LocalFileRead::Missing :
                                           rates != LocalFileRead::Ok || staged != stagedRates)
@@ -2531,15 +2545,11 @@ const char *rollDeclaredCycles(const std::filesystem::path &seed, const std::fil
     const auto nextClosing = progress.closing;
     size_t retainedInvoices = 0, missingInvoices = 0;
     if (compareInvoices) {
-        std::map<int64_t, std::string> observedStagedInvoices;
+        std::map<int64_t, StagedInvoice> observedStagedInvoices;
         const auto stagedInvoicesUnchanged = [&] {
-            std::string current;
-            for (const auto &[closing, digest] : observedStagedInvoices) {
+            for (const auto &[closing, staged] : observedStagedInvoices) {
                 if (stopped()) return false;
-                const auto state = readCycleSlot("cycle-" + std::to_string(closing) + ".invoice.json",
-                                                 maxInvoiceBytes, current);
-                if (digest.empty() ? state != LocalFileRead::Missing :
-                                     state != LocalFileRead::Ok || sha256Hex(current) != digest) return false;
+                if (!stagedInvoiceUnchanged("cycle-" + std::to_string(closing), staged)) return false;
             }
             return true;
         };
@@ -2554,11 +2564,12 @@ const char *rollDeclaredCycles(const std::filesystem::path &seed, const std::fil
                 !decodeReviewOriginal(bytes, original))
                 return "a verified recurring archive changed or disappeared during review";
             bool retained = false;
-            std::string output, comparisonDigest, stagedDigest;
+            std::string output, comparisonDigest;
+            StagedInvoice staged;
             if (const auto *problem = prepareStagedCycleInvoice(original, closing, now, lateReadingError, stopped,
-                                                               retained, output, &comparisonDigest, &stagedDigest))
+                                                               retained, output, &comparisonDigest, staged))
                 return problem;
-            observedStagedInvoices.emplace(closing, std::move(stagedDigest));
+            observedStagedInvoices.emplace(closing, std::move(staged));
             if (const auto prior = observedComparisons.find(closing); prior != observedComparisons.end() &&
                 prior->second != comparisonDigest) return watchedComparisonChanged;
             observedComparisons[closing] = std::move(comparisonDigest);
@@ -2772,9 +2783,10 @@ const char *rollMeterCycles(const std::filesystem::path &seed, const std::filesy
         progress.closing = closing;
         bool retained = false;
         std::string comparison, digest;
+        StagedInvoice staged;
         if (const auto *problem = prepareStagedCycleInvoice(previous, closing, now, lateReadingError,
                                                            stopped, retained, comparison,
-                                                           watchInvoices ? &digest : nullptr)) return problem;
+                                                           watchInvoices ? &digest : nullptr, staged)) return problem;
         if (!comparisonMatchesWatch(closing, digest)) return watchedComparisonChanged;
         if (!comparison.empty()) {
             if (std::filesystem::current_path() != workspace)
@@ -2794,9 +2806,12 @@ const char *rollMeterCycles(const std::filesystem::path &seed, const std::filesy
             }
             if (!refreshClock()) return "local clock changed during the billing review";
             const auto target = cycleComparisonName(closing);
+            const auto stem = "cycle-" + std::to_string(closing);
+            const auto beforePublish = [&] { return stagedInvoiceUnchanged(stem, staged) && !stopped(); };
             const auto saved = local_review_archive::saveWhileActive(target, ".cmr", comparison,
-                                                                     maxArchiveBytes, stopped);
-            if (saved == local_review_archive::ReviewSave::Stopped) return "review cancelled";
+                                                                     maxArchiveBytes, stopped, beforePublish);
+            if (saved == local_review_archive::ReviewSave::Stopped)
+                return stopped() ? "review cancelled" : "staged invoice changed before comparison publication";
             if (saved == local_review_archive::ReviewSave::Uncertain)
                 return "invoice comparison publication or cleanup is uncertain";
             if (saved != local_review_archive::ReviewSave::Written)
@@ -2969,9 +2984,8 @@ const char *rollMeterCycles(const std::filesystem::path &seed, const std::filesy
             }
             if (rates != LocalFileRead::Ok && rates != LocalFileRead::Missing)
                 return "recurring review rate capture is unavailable or invalid";
-            const auto invoice = readCycleSlot(stem + ".invoice.json", maxInvoiceBytes, next.invoice);
-            if (invoice != LocalFileRead::Missing && invoice != LocalFileRead::Ok)
-                return "recurring review invoice is unavailable or invalid";
+            StagedInvoice stagedInvoice;
+            if (const auto *problem = readStagedInvoice(stem, next.invoice, stagedInvoice)) return problem;
             if (watch) {
                 if (!refreshClock()) return "local clock changed during the billing review";
                 next.cutoff = now;
@@ -3012,8 +3026,11 @@ const char *rollMeterCycles(const std::filesystem::path &seed, const std::filesy
             if (watch && std::filesystem::current_path() != workspace)
                 return "recurring review workspace moved while watching";
             bytes = encodeReviewOriginal(next);
-            const auto state = local_review_archive::saveWhileActive(target, ".cmr", bytes, maxArchiveBytes, stopped);
-            if (state == local_review_archive::ReviewSave::Stopped) return "review cancelled";
+            const auto beforePublish = [&] { return stagedInvoiceUnchanged(stem, stagedInvoice) && !stopped(); };
+            const auto state = local_review_archive::saveWhileActive(target, ".cmr", bytes, maxArchiveBytes,
+                                                                    stopped, beforePublish);
+            if (state == local_review_archive::ReviewSave::Stopped)
+                return stopped() ? "review cancelled" : "staged invoice changed before archive publication";
             if (state == local_review_archive::ReviewSave::Uncertain)
                 return "recurring review publication or cleanup is uncertain";
             if (state != local_review_archive::ReviewSave::Written)
@@ -3118,7 +3135,7 @@ int commandMeterBill(const MeterBillOptions &options, int argc, const char *cons
                   "Supports Octopus reviews and declared monthly, two-month and annual tariffs.\n"
                   "Use --next-cycle-review for a complete adjacent supply cycle. Add --declared-rates FILE to extend an expiring import or export schedule.\n"
                   "Octopus next-cycle review requires a new rate capture. Live capture requires --allow-public-rates.\n"
-                  "Roll forward uses cycle-END.readings.json and optional cycle-END.invoice.json.\n"
+                  "Roll forward uses cycle-END.readings.json and optional cycle-END.invoice.json or cycle-END.invoice.csv.\n"
                   "For a declared cycle, cycle-END.readings.csv can supply cumulative registers instead.\n"
                   "Declared recurring tariffs also accept cycle-END.declared-rates.json. Octopus uses cycle-END.rates.json.\n"
                   "END is the cycle closing UTC millisecond. Each verified cycle commits to cycle-END.cmr.\n"
@@ -3129,7 +3146,7 @@ int commandMeterBill(const MeterBillOptions &options, int argc, const char *cons
                   "With electricity import confirmed, use cycle-END.pages if the readings file is absent.\n"
                   "Page directories contain observation.json and page-1.json, page-2.json, and so on.\n"
                   "Use --as-of-utc-ms to require readings and published rates available by that UTC instant.\n"
-                  "Use --invoice to compare supply charges, reconcile independent export statements, or review interim annual charges.\n"
+                  "Use --invoice with JSON or a CSV of independent supply and export statements. Interim annual charges require JSON.\n"
                   "Save optionally writes the private inputs and exact results to a new archive in the current folder.\n"
                   "Open rechecks the saved inputs and results at their original cutoff.\n"
                   "To retain a late invoice comparison, use --invoice with --save-review and a new archive name.\n"
