@@ -139,6 +139,10 @@ The [TLS candidate packer](../pool-tls-candidate.md#build-inputs-and-archive-cre
 
 The [installed preflight command](../pool-tls-runtime.md#read-a-preflight-result-in-release-checks) reports a machine-readable TLS outcome and reason with `--json`. The strict alias and saved-configuration paths share the existing trust and cleanup rules. The receipt describes a single verified handshake. Pool authentication, accepted shares, GPU and donation TLS qualification remain open.
 
+## P-12ad Verify the current Windows and Linux candidates
+
+The [version 6 candidate receipts](../pool-tls-candidate.md#version-6-clean-installation-at-7064645) record the archive SHA-256 digests, 41-file installs and native dependency checks for the merged source at `7064645`. Both disconnected clean guests ran the installed settings, paired-meter billing and public-market replay. Economic mode was off in fresh and legacy preferences. Physical GPU, live pool and donation TLS acceptance remain open.
+
 ## RTX 5070 Ti device admission
 
 The exact desktop CUDA model `NVIDIA GeForce RTX 5070 Ti` is eligible with compute capability 12.0 and the existing SM120 build. This applies to `list-devices`, `selftest` and ordinary device selection. The model, capability and compiled-architecture checks retain their exact matching rules.
