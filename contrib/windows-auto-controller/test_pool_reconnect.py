@@ -134,6 +134,30 @@ class ReconnectTests(unittest.TestCase):
         self.assertEqual(history[447]["state"], "Cooldown")
         self.assertEqual(len(workers), 2)
 
+    def test_temporary_transport_and_no_work_errors_count_as_retry_progress(self):
+        for reason in ("DNS lookup failed for pool.invalid:1234", "TCP connection to pool.invalid:1234 failed",
+                       "pool sent no correlated mining.authorize reply within 25 seconds",
+                       "pool connected but sent no mining job within 8 seconds"):
+            with self.subTest(reason=reason):
+                warning = {"event": "warn", "msg": f"Pearl pool {reason} - retrying in 5s"}
+                history, workers = self.replay([(330, stats(360)), (394, warning), (400, stats(361))])
+                self.assertEqual(history[394]["state"], "Pool reconnecting")
+                self.assertEqual(history[400]["state"], "Mining")
+                self.assertEqual(len(workers), 1)
+
+    def test_permanent_pool_errors_do_not_extend_reconnect_progress(self):
+        for reason in ("pool refused the login: invalid account",
+                       "pool exceeded the 64 KiB inbound message limit during mining.authorize"):
+            with self.subTest(reason=reason):
+                warning = {"event": "warn", "msg": f"Pearl pool {reason} - retrying in 5s"}
+                history, workers = self.replay([(330, stats(360)), (387, RETRY), (394, warning), (400, warning),
+                                                (484, None), (790, warning), (880, None), (1186, warning)])
+                self.assertEqual(history[387]["state"], "Pool reconnecting")
+                self.assertEqual(history[394]["state"], "Cooldown")
+                self.assertEqual(history[790]["state"], "Cooldown")
+                self.assertEqual(history[1186]["state"], "Fault")
+                self.assertEqual(len(workers), 3)
+
     def test_gpu_telemetry_fault_takes_precedence_over_reconnect(self):
         history, workers = self.replay([(330, stats(360)), (400, RETRY)], telemetry_fault=400)
         self.assertEqual(history[400]["state"], "Fault")

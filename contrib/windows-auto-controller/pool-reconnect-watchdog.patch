@@ -1,6 +1,30 @@
 --- a/safe_mining.py
 +++ b/safe_mining.py
-@@ -181,6 +181,7 @@
+@@ -24,6 +24,23 @@
+ START_BELOW_C = 55.0
+ STOP_AT_C = 75.0
+ UUID_PATTERN = re.compile(r"GPU-[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\Z")
++PEARL_RETRY_PREFIX = "Pearl pool "
++PEARL_RETRY_SUFFIX = " - retrying in 5s"
++# Messages from PearlPoolSource for transport failures or a job still pending.
++PEARL_TRANSIENT_RETRY_REASONS = frozenset({
++    "could not create a TCP socket",
++    "TCP connection closed while sending mining.authorize",
++    "pool sent no correlated mining.authorize reply within 25 seconds",
++    "pool closed the TCP connection during mining.authorize",
++    "pool connected but sent no mining job within 8 seconds",
++    "pool socket failed while waiting for work",
++    "pool timed out in a partial work message",
++    "pool closed the TCP connection while waiting for work",
++    "pool socket failed while reading queued work",
++    "pool timed out in a queued partial message",
++    "pool closed the TCP connection while reading queued work",
++    "pool changed target; waiting for the next mining.notify",
++})
+ 
+ 
+ def stamp():
+@@ -181,6 +198,7 @@
          self.console_path = console_path
          self.latest_stats = None
          self.latest_stats_time = None
@@ -8,7 +32,7 @@
          self.recent_lines = deque(maxlen=80)
          self.gpu_name = "NVIDIA GPU"
          self.error = None
-@@ -204,14 +205,21 @@
+@@ -204,14 +222,25 @@
                              self.gpu_name = match.group(1).strip()
                      try:
                          value = json.loads(line)
@@ -30,14 +54,18 @@
 +                            self.last_pool_retry_time = None
 +                        elif value.get("event") == "warn":
 +                            message = value.get("msg")
-+                            # runMiner emits this warning when fetch failed and it will retry.
-+                            if (isinstance(message, str) and message.startswith("Pearl pool ")
-+                                    and message.endswith(" - retrying in 5s")):
-+                                self.last_pool_retry_time = time.monotonic()
++                            if (isinstance(message, str) and message.startswith(PEARL_RETRY_PREFIX)
++                                    and message.endswith(PEARL_RETRY_SUFFIX)):
++                                reason = message.removeprefix(PEARL_RETRY_PREFIX).removesuffix(PEARL_RETRY_SUFFIX)
++                                transient = (reason in PEARL_TRANSIENT_RETRY_REASONS
++                                             or reason.startswith("DNS lookup failed for ")
++                                             or (reason.startswith("TCP connection to ") and reason.endswith(" failed")))
++                                # Authentication and protocol failures also use the native retry envelope.
++                                self.last_pool_retry_time = time.monotonic() if transient else None
          except Exception as exc:
              with self.lock:
                  self.error = str(exc)
-@@ -226,6 +234,13 @@
+@@ -226,6 +255,13 @@
      def snapshot(self):
          with self.lock:
              return self.latest_stats, self.error
