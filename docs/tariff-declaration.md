@@ -933,7 +933,7 @@ original tariff and rate window. A changed tariff or earlier reading needs a sep
 
 ### Review the next Octopus billing cycle
 
-Use a complete saved Octopus Agile or Go cycle with a declared recurring reset rule.
+Use a complete saved Octopus Agile, Go or Flexible cycle with a declared recurring reset rule.
 For London monthly billing, replace the example declaration's `reset_policy` value with this object
 before saving the first cycle.
 
@@ -1270,7 +1270,7 @@ millisecond instant.
 ~~~
 
 For the first archive, build a normal whole-meter import bundle from a compatible saved
-Octopus Agile or Go declaration. The command derives the meter alias and complete period
+Octopus Agile, Go or Flexible declaration. The command derives the meter alias and complete period
 from the declaration.
 
 ~~~text
@@ -1572,6 +1572,27 @@ clock changes. Every reviewed half hour needs one applicable unit price. A stand
 London midnight within an active unit-price interval. The review applies the new daily fee from that midnight.
 [Octopus API guidance for Go prices](https://developer.oegb-kraken.energy/guides/rest/api-endpoints/#go-prices)
 
+### Review publicly listed Flexible Octopus prices
+
+For the single-rate Flexible Octopus product `VAR-22-11-01`, use the same London clock, GBP currency,
+half-hour rounding and empty dynamic revision as in the Agile example. Set `plan.product` to
+`VAR-22-11-01` and `plan.territory` to the region letter on the applicable `E-1R` tariff.
+Save the declaration as `flexible-tariff.json`. Choose the payment method for that period.
+
+```text
+canary-miner meter-rates --allow-public-rates --tariff flexible-tariff.json --payment-method DIRECT_DEBIT --save-rates flexible-rates.json
+canary-miner meter-bill --tariff flexible-tariff.json --intervals register-march.json --octopus-rates flexible-rates.json --save-review flexible.cmr
+canary-miner meter-bill --open-review flexible.cmr
+```
+
+A unit price can span several months. Use complete London days in the elapsed review window. The review applies
+the published rates including VAT and checks that the chosen payment method has complete, non-overlapping
+coverage. A unit price with no published end date is used through the close of the reviewed period, within
+the observation cutoff. The capture treats a standing charge the same way and applies a new daily fee from
+its London midnight, even when the unit price stays the same. When using `tools/capture_octopus_rates.py` for Flexible, the script checks that the selected unit prices
+and standing charges cover the window before saving. Use the installed review to check London day boundaries,
+rate values and billing inputs. Dual-rate and other Flexible products need separate rate support. [Octopus public product metadata](https://api.octopus.energy/v1/products/VAR-22-11-01/)
+
 ### Review saved Octopus electricity import pages
 
 Use all JSON pages from one whole-meter **electricity import** export, in pagination order. Use the UTC bounds
@@ -1594,7 +1615,7 @@ Use a review cutoff at or after that observation. The tool makes no network requ
 `meter-bill` requires a declared Octopus Energy tariff in GBP with half-hour rounding. It accepts UTC and signed
 offset timestamps, verifies that the declared window contains each elapsed half hour once, and uses the API
 quantities as reported at 0.001 kWh resolution. The existing billing rule rounds each half hour to the nearest
-even hundredth at a tie. A gap, duplicate or grouped record withholds the review. With Agile or Go, supply
+even hundredth at a tie. A gap, duplicate or grouped record withholds the review. With Agile, Go or Flexible, supply
 the corresponding public price bundle described above. A private archive keeps the prepared consumption bundle
 and the calculated amounts for offline replay. Source account identity, observations before assembly, and
 agreement with a supplier invoice require separate evidence.

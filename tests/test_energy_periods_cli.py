@@ -8,7 +8,7 @@ import sys
 from tempfile import TemporaryDirectory
 
 from test_meter_bill_named_cli import BUNDLE, HOUR, named, plan, utc
-from test_octopus_meter_rates_cli import GO_PRODUCT, HALF_HOUR, PAYMENT, PRODUCT, pages, row
+from test_octopus_meter_rates_cli import FLEX_PRODUCT, GO_PRODUCT, HALF_HOUR, PAYMENT, PRODUCT, pages, row
 
 
 def main(host, ordinary, auth, collector, fixture, tzdb=None):
@@ -313,6 +313,15 @@ def main(host, ordinary, auth, collector, fixture, tzdb=None):
             result = report(go, at=observed, extra=octopus)
             assert 'Captured Octopus Go' in result and 'Priced coverage 60000/' in result, result
             assert 'exact 750000/3600000000 GBP' in result and 'estimate 0.000208333 GBP' in result, result
+
+            tariff(begin, boundary, FLEX_PRODUCT)
+            capture(FLEX_PRODUCT, observed,
+                    [row(begin - HALF_HOUR, None, 20, PAYMENT),
+                     row(begin, None, 99, 'NON_DIRECT_DEBIT')],
+                    [row(begin, fee_change, 10), row(fee_change, None, 50)])
+            result = report(go, at=observed, extra=octopus)
+            assert 'Captured Octopus Flexible' in result and 'Priced coverage 60000/' in result, result
+            assert 'exact 1200000/3600000000 GBP' in result and 'estimate 0.000333333 GBP' in result, result
 
             # Near the maximum supported capture size. This crosses the old request and response byte limits.
             long_begin, long_end = utc('2024-01-01T00:00:00'), utc('2024-06-18T23:00:00')

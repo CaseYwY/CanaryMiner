@@ -1,4 +1,4 @@
-"""Review complete London civil months of Agile and Go prices through the native CLI."""
+"""Review complete London civil months of public Octopus prices through the native CLI."""
 import copy
 import datetime as dt
 from decimal import Decimal, ROUND_HALF_EVEN
@@ -15,6 +15,7 @@ from test_meter_bill_named_cli import BUNDLE, HOUR, SCOPE, named, plan, register
 
 PRODUCT = 'AGILE-FLEX-22-11-25'
 GO_PRODUCT = 'GO-VAR-22-10-14'
+FLEX_PRODUCT = 'VAR-22-11-01'
 PAYMENT = 'DIRECT_DEBIT'
 HALF_HOUR = HOUR // 2
 BEGIN = utc('2023-03-01T00:00:00')
@@ -77,6 +78,18 @@ def inputs():
         points.append((BEGIN + (i + 1) * HALF_HOUR, decimal_text(20 + physical)))
     standing = (26 * Decimal('31.51') + 5 * Decimal('43.125')) / 100
     return document, rates, register(points), physical, billed, usage_charge + standing
+
+
+def flexible_inputs(snapshot):
+    change = BEGIN + 14 * 24 * HOUR
+    older = row(BEGIN - HOUR, change, 20.125, PAYMENT)
+    older['value_exc_vat'] = 19.1667
+    units = [row(change, None, 31.75, PAYMENT),
+             row(BEGIN - HOUR, None, 47, 'NON_DIRECT_DEBIT'),
+             older]
+    capture = {**snapshot, 'product_code': FLEX_PRODUCT, 'tariff_code': f'E-1R-{FLEX_PRODUCT}-C',
+               'unit_rate_pages': pages(units, 2)}
+    return change, units, capture
 
 
 def main(cli, bundle):
@@ -246,6 +259,54 @@ def main(cli, bundle):
         assert restored.returncode == 0 and not restored.stderr and restored.stdout == saved.stdout, restored
         restored = run('--open-review', 'go-with-invoice.cmr')
         assert restored.returncode == 0 and not restored.stderr and restored.stdout == reconciled.stdout, restored
+        change, flex_units, flex_snapshot = flexible_inputs(snapshot)
+        flexible = copy.deepcopy(declaration)
+        flexible['plan']['product'] = FLEX_PRODUCT
+        write(tariff, flexible)
+        write(meter, readings)
+        for method, daily_fee in ((PAYMENT, 26 * Decimal('31.51') + 5 * Decimal('43.125')),
+                                  ('NON_DIRECT_DEBIT', 31 * Decimal('50'))):
+            write(rate_file, {**flex_snapshot, 'payment_method': method})
+            energy_pence = Decimal(0)
+            for left, right in zip(points, points[1:]):
+                delta = Decimal(right['imported_kwh']) - Decimal(left['imported_kwh'])
+                rounded = delta.quantize(Decimal('0.01'), rounding=ROUND_HALF_EVEN)
+                rate = ('20.125' if left['utc_ms'] < change else '31.75') if method == PAYMENT else '47'
+                energy_pence += rounded * Decimal(rate)
+            flex_archive = method + '.cmr'
+            expected_total = (energy_pence + daily_fee) / 100
+            saved = review('--save-review', flex_archive)
+            assert saved.returncode == 0 and not saved.stderr, saved
+            assert f'Octopus Flexible public rate snapshot ({method})' in saved.stdout, saved
+            count = 2 if method == PAYMENT else 1
+            assert f'{count} published price intervals including VAT' in saved.stdout, saved
+            assert f'Cycle estimate at closing {expected_total:.6f} GBP' in saved.stdout, saved
+            opened = run('--open-review', flex_archive)
+            assert opened.returncode == 0 and opened.stdout == saved.stdout and not opened.stderr, opened
+
+        write(rate_file, flex_snapshot)
+        reject(review(cutoff=OBSERVED - 1), 'Octopus Flexible rates observed after the review cutoff')
+        write(rate_file, {**flex_snapshot, 'observed_utc_ms': END - 1})
+        reject(review('--save-review', 'refused.cmr'), 'wholly observed rate window')
+        assert not (root / 'refused.cmr').exists()
+        for start in (change - HALF_HOUR, change + HALF_HOUR, change + HALF_HOUR // 2):
+            bad = copy.deepcopy(flex_units)
+            bad[0]['valid_from'] = timestamp(start)
+            write(rate_file, {**flex_snapshot, 'unit_rate_pages': pages(bad, 2)})
+            reject(review(), 'without gaps or overlaps')
+        open_overlap = copy.deepcopy(flex_units)
+        open_overlap[2]['valid_to'] = None
+        write(rate_file, {**flex_snapshot, 'unit_rate_pages': pages(open_overlap, 2)})
+        reject(review(), 'without gaps or overlaps')
+        write(rate_file, {**flex_snapshot, 'unit_rate_pages': pages([flex_units[1]])})
+        reject(review(), 'invalid or incomplete Octopus Flexible rate pages')
+        write(rate_file, {**flex_snapshot, 'tariff_code': f'E-2R-{FLEX_PRODUCT}-C'})
+        reject(review(), 'invalid Octopus Flexible rate identity')
+        write(rate_file, flex_snapshot)
+        flexible['plan']['product'] = 'VAR-22-11-02'
+        write(tariff, flexible)
+        reject(review(), 'tariff declaration is unsuitable')
+    print('Octopus Flexible CLI: dated prices, both payment methods, observed bounds and archive replay')
     print(f'Octopus Agile CLI: {SLOTS} half hours, 31 London days, exact signed prices, standing changes, and archive replay')
     print('Octopus Go CLI: multi-hour price intervals, clipped bounds, standing change, exact bill and archive replay')
 

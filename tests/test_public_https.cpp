@@ -38,6 +38,13 @@ int main() {
     CHECK(publicFeedUrl({PublicFeed::OctopusStandingCharges, 1679788800, 1679871600, {},
                          OctopusRatePage{"GO-VAR-22-10-14", 'A', 3}}, &url));
     CHECK(url.find("/E-1R-GO-VAR-22-10-14-A/standing-charges/") != std::string::npos);
+    const OctopusRatePage flexible{"VAR-22-11-01", 'A', 1};
+    CHECK(publicFeedUrl({PublicFeed::OctopusUnitRates, 1679788800, 1679871600, {}, flexible}, &url));
+    CHECK(url == "https://api.oegb-kraken.energy/v1/products/VAR-22-11-01/electricity-tariffs/"
+                 "E-1R-VAR-22-11-01-A/standard-unit-rates/?period_from=2023-03-26T00%3A00%3A00Z"
+                 "&period_to=2023-03-26T22%3A59%3A59Z&page_size=100&page=1");
+    CHECK(octopusRateProduct(flexible.product) == OctopusRateProduct::Flexible);
+    CHECK(!validOctopusRateProduct("VAR-22-11-02"));
     CHECK(validOctopusRateProduct("AGILE-24-02-29"));
     CHECK(!validOctopusRateProduct("AGILE-23-02-29"));
     for (auto r : {PublicJsonRequest{static_cast<PublicFeed>(99)},

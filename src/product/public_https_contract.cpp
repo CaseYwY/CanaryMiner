@@ -38,7 +38,8 @@ const char *publicHttpsStatusName(PublicHttpsStatus status) {
     return "unsupported public response";
 }
 
-bool validOctopusRateProduct(std::string_view product) {
+OctopusRateProduct octopusRateProduct(std::string_view product) {
+    if (product == "VAR-22-11-01") return OctopusRateProduct::Flexible;
     for (const std::string_view kind : {"AGILE-FLEX-", "AGILE-", "GO-VAR-"}) {
         if (product.substr(0, kind.size()) != kind) continue;
         auto date = product.substr(kind.size());
@@ -49,9 +50,21 @@ bool validOctopusRateProduct(std::string_view product) {
         const auto pair = [&](size_t at) { return (date[at] - '0') * 10 + date[at + 1] - '0'; };
         const auto year = pair(0), month = pair(3), day = pair(6);
         const int days[] = {31, year % 4 == 0 ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
-        return month >= 1 && month <= 12 && day >= 1 && day <= days[month - 1];
+        if (month >= 1 && month <= 12 && day >= 1 && day <= days[month - 1])
+            return kind == "GO-VAR-" ? OctopusRateProduct::Go : OctopusRateProduct::Agile;
+        break;
     }
-    return false;
+    return OctopusRateProduct::Unsupported;
+}
+
+const char *octopusRateProductName(OctopusRateProduct product) {
+    switch (product) {
+        case OctopusRateProduct::Agile: return "Agile";
+        case OctopusRateProduct::Go: return "Go";
+        case OctopusRateProduct::Flexible: return "Flexible";
+        case OctopusRateProduct::Unsupported: return "";
+    }
+    return "";
 }
 
 static std::string octopusPriceUtc(int64_t seconds) {

@@ -31,7 +31,7 @@ struct ReportRate {
 struct ReportPricing {
     std::string currency;
     std::vector<ReportRate> rates;
-    const char *label = "Declared flat";
+    std::string label = "Declared flat";
     int64_t capturedUtcMs = 0;
 };
 
@@ -132,7 +132,8 @@ const char *loadOctopusPricing(const EnergyReportPaths &paths, int64_t through, 
         return problem;
     pricing.currency = declaration.plan.currency;
     pricing.capturedUtcMs = imported.observedUtcMs;
-    pricing.label = imported.go ? "Captured Octopus Go" : "Captured Octopus Agile";
+    pricing.label = "Captured Octopus ";
+    pricing.label += octopusRateProductName(imported.product);
     pricing.rates.reserve(imported.intervals);
     for (auto &revision : declaration.plan.revisions) {
         for (auto &rate : revision.dynamic) {
@@ -207,7 +208,7 @@ std::optional<std::string> renderReport(const std::vector<ReportPeriod> &periods
               (reply.checkpoint.sequence ? std::to_string(reply.checkpoint.observedAtMs) : std::string("unavailable")) +
               ", selected boards " + std::to_string(channels) + '\n';
     if (!pricing.currency.empty())
-        output += std::string(pricing.label) + " GPU-board energy-only estimates (" + pricing.currency + ")\n";
+        output += pricing.label + " GPU-board energy-only estimates (" + pricing.currency + ")\n";
     if (pricing.capturedUtcMs)
         output += "Price capture observed UTC ms " + std::to_string(pricing.capturedUtcMs) + '\n';
     auto totals = reply.totals.begin();

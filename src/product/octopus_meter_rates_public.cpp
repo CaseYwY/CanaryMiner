@@ -182,7 +182,7 @@ int commandPublicOctopusRates(const OctopusRateOptions &options, const std::file
 
         const auto &summary = captured.summary;
         return std::printf("Saved %zu Octopus %s rate intervals at UTC ms %lld\n", summary.intervals,
-                           summary.go ? "Go" : "Agile", static_cast<long long>(summary.observedUtcMs)) < 0 ||
+                           octopusRateProductName(summary.product), static_cast<long long>(summary.observedUtcMs)) < 0 ||
                std::fflush(stdout) != 0 ? 1 : 0;
     } catch (...) {
         return fail("could not complete the public rate capture");
