@@ -2040,7 +2040,15 @@ The command-line form can expose the filename through shell history or the proce
 
 Press Enter to verify the file. Settings checks the archive checksum and replays the saved tariff and meter readings at the original cutoff. Press **I** to show or hide the verified report. It gives the reviewed range, imported usage and closing or provisional estimate for each cycle. An ordinary supply invoice shows its stated charge, the calculated amount at invoice precision and their signed difference. For annual, export or independent statements, the available comparisons depend on the declared amounts and matching periods. Use the arrows or Page Up/Down to scroll. **O** opens another file and **Esc** returns to Electricity. Each new report starts hidden. Rejected files produce a generic message.
 
-Opening an archive is read-only. Its checksum does not authenticate the source. The selected archive supplies all personal billing inputs. Named time zones use the bundled time-zone database. For a linked closing, verify the predecessor as well with `meter-bill --open-review NEXT.cmr --previous-cycle OLD.cmr`. Bill review does not activate economic mode.
+For a bill created with `--next-cycle-review`, press **P** to enter the path to its previous cycle. Press Enter to read both files again and verify the link. Esc discards the previous path and returns to the selected current bill. You can also preselect both paths at launch, including Unicode filenames:
+
+```text
+canary-miner settings --meter-review "April.cmr" --previous-cycle "March.cmr"
+```
+
+Press Enter to verify, then **I** to see the previous cycle's closing time (UTC milliseconds) and closing supply estimate. If the tariff applies restricted credit, the report also shows the previous cash due after credit. If it pays for exported electricity, the report shows the previous net cost after that payment. Settings checks the previous file against the hash recorded in the current file, replays both bills and compares the recorded closing with the reconstructed one. A wrong or damaged predecessor yields no report. Opening the current bill alone still shows its own calculation and identifies an unchecked link. This check covers one billing-cycle transition. A same-period extension uses a different link.
+
+Bill review reads only the archives you select. Named time zones use the bundled time-zone database. An archive checksum verifies file integrity, without authenticating the supplier or meter. Opening a bill leaves the economic-mode setting untouched.
 
 The Settings acceptance test uses a published residential bill as an external check. For 19 January through 18 April 2023, Momentum Energy shows 100 kWh at AUD 0.292380/kWh and 90 days at AUD 1.10/day, both including GST. The charges sum to AUD 128.238 before rounding. The sample prints AUD 128.24 due. The fixture supplies its own interval boundaries because the sample gives meter-read dates without times. This example checks the final bill to the cent. [Momentum Energy sample bill, page 2](https://www.momentumenergy.com.au/docs/default-source/default-document-library/bill-explainer-nsw-sa-qld.pdf#page=2)
 

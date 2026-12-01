@@ -612,6 +612,10 @@ struct InvoiceReviewDetails {
     std::optional<ExportStatementComparison> exported;
 };
 
+struct ClosingAmounts {
+    std::optional<ElectricityAmount> supply, cashDue, netAfterExport;
+};
+
 template<class Interval>
 const char *reviewReadings(const std::vector<Interval> &readings, const TariffDeclaration &declaration, int64_t cutoff,
                            const std::function<bool()> &stopped, std::string &report, std::string &exactResults,
@@ -619,7 +623,8 @@ const char *reviewReadings(const std::vector<Interval> &readings, const TariffDe
                            std::string *meterOnlyExact = nullptr,
                            std::vector<CompletedSupplyCycle> *completedSupply = nullptr,
                            InvoiceReviewDetails *invoiceDetails = nullptr,
-                           std::optional<BillOpening> *ending = nullptr, std::string *cycleSummary = nullptr) {
+                           std::optional<BillOpening> *ending = nullptr, std::string *cycleSummary = nullptr,
+                           ClosingAmounts *closing = nullptr) {
     constexpr bool isRegister = std::is_same_v<Interval, MeterImportInterval>;
     using Trace = std::conditional_t<isRegister, MeterImportTrace, PowerTrace>;
     auto opening = declaration.opening;
@@ -676,7 +681,14 @@ const char *reviewReadings(const std::vector<Interval> &readings, const TariffDe
             if (advanceTariffOpening(declaration, opening, cutoff, chargedDaySplit) != ElectricityStatus::Ok)
                 return chargedDaySplit ? "a reset splits a tariff day with a daily fee" :
                                          "next cycle unavailable under the saved reset rule";
-        } else if (ending) *ending = std::move(accrual.ending);
+        } else {
+            if (ending) *ending = std::move(accrual.ending);
+            if (closing && accrual.settledTotal) {
+                closing->supply = std::move(accrual.settledTotal);
+                if (accrual.restrictedCredit) closing->cashDue = std::move(accrual.restrictedCredit->cashDue);
+                if (accrual.exportAccrual) closing->netAfterExport = std::move(accrual.exportAccrual->netTotal);
+            }
+        }
     }
     if (invoice && cycle - 1 != invoice->cycles.size())
         return "invoice must list one charge for each reviewed cycle";
@@ -762,6 +774,7 @@ struct MeterReview {
     std::optional<PrepaidReviewInput> prepaid;
     std::optional<OctopusRateImport> supplier;
     std::optional<BillOpening> ending;
+    std::optional<ClosingAmounts> closing;
     std::string report, exact;
     std::optional<std::string> cycleSummary;
 };
@@ -1048,7 +1061,8 @@ const char *calculateMeterReview(const ReviewOriginal &original, bool includeInv
         const auto *problem=reviewReadings(series, review.declaration, original.cutoff, stopped, review.report, review.exact,
                                            invoice && !independent ? &*invoice : nullptr, exactInvoice, meterOnlyExact,
                                            completed, invoiceDetails, &review.ending,
-                                           review.cycleSummary ? &*review.cycleSummary : nullptr);
+                                           review.cycleSummary ? &*review.cycleSummary : nullptr,
+                                           review.closing ? &*review.closing : nullptr);
         if (problem) return problem;
         if (independent) {
             const auto start = review.report.size();
@@ -1754,7 +1768,7 @@ const char *deriveSavedDeclaredCycle(const ReviewOriginal &predecessor, const Me
 
 const char *verifyPreviousCycleArchive(const std::filesystem::path &path, const ReviewOriginal &original,
                                        int64_t now, const char *lateReadingError,
-                                       const std::function<bool()> &stopped) {
+                                       const std::function<bool()> &stopped, std::string *closingReport = nullptr) {
     if (!original.previousCycle && !original.previousDeclaredCycle) return "saved review has no previous cycle link";
     const auto &expectedHash = original.previousDeclaredCycle ? original.previousDeclaredCycle->archiveSha256 :
                                                                original.previousCycle->archiveSha256;
@@ -1765,6 +1779,7 @@ const char *verifyPreviousCycleArchive(const std::filesystem::path &path, const 
     const auto hash = sha256Hex(bytes);
     if (hash != expectedHash) return "previous cycle archive checksum differs from the saved link";
     MeterReview earlier;
+    if (closingReport) earlier.closing.emplace();
     if (const auto *problem = replaySavedReview(predecessor, now, lateReadingError, stopped, earlier)) return problem;
     if (original.previousDeclaredCycle) {
         const auto &link = *original.previousDeclaredCycle;
@@ -1774,11 +1789,26 @@ const char *verifyPreviousCycleArchive(const std::filesystem::path &path, const 
         const auto derived = bindPreviousDeclaredCycle(predecessor, earlier, hash);
         if (!sameClosingRecord(derived, link) || draft.bytes != original.tariff)
             return "previous cycle archive does not match the saved cycle opening and closing readings";
-        return nullptr;
+    } else {
+        const auto derived = bindPreviousCycle(predecessor, earlier, hash);
+        if (!derived || !sameClosingRecord(*derived, *original.previousCycle))
+            return "previous cycle archive does not match the saved closing record";
     }
-    const auto derived = bindPreviousCycle(predecessor, earlier, hash);
-    if (!derived || !sameClosingRecord(*derived, *original.previousCycle))
-        return "previous cycle archive does not match the saved closing record";
+    if (closingReport) {
+        if (!earlier.ending || !earlier.closing->supply) return "previous cycle closing estimate unavailable";
+        *closingReport = "Previous cycle verified: closed at " + std::to_string(earlier.ending->throughUtcMs) + " UTC ms\n";
+        const auto appendAmount = [&](const char *label, const std::optional<ElectricityAmount> &value) {
+            if (!value) return true;
+            std::string amount;
+            if (!value->format(6, &amount)) return false;
+            *closingReport += label + amount + " " + earlier.declaration.plan.currency + "\n";
+            return true;
+        };
+        if (!appendAmount("Previous closing supply estimate ", earlier.closing->supply) ||
+            !appendAmount("Previous cash due after restricted credit ", earlier.closing->cashDue) ||
+            !appendAmount("Previous net electricity cost after export payment ", earlier.closing->netAfterExport))
+            return "previous cycle closing estimate unavailable";
+    }
     return nullptr;
 }
 
@@ -3410,7 +3440,8 @@ int refuse(const char *reason) {
 
 }  // namespace
 
-bool readSelectedMeterArchive(const std::filesystem::path &path, std::string &report) {
+bool readSelectedMeterArchive(const std::filesystem::path &path, const std::filesystem::path &previous,
+                              std::string &report) {
     std::string bytes;
     meter_bill_detail::ReviewOriginal original;
     if (!readLocalReviewInput(path, meter_bill_detail::maxArchiveBytes, bytes) ||
@@ -3421,7 +3452,12 @@ bool readSelectedMeterArchive(const std::filesystem::path &path, std::string &re
     review.cycleSummary.emplace();
     const auto now = static_cast<int64_t>(market_detail::marketUtcClockMs());
     // The parent's LocalTaskProcess owns cancellation and termination of this one-shot child.
-    if (replaySavedReview(original, now, "interval ends after the review cutoff", [] { return false; }, review))
+    const auto stopped = [] { return false; };
+    constexpr auto lateReadingError = "interval ends after the review cutoff";
+    if (replaySavedReview(original, now, lateReadingError, stopped, review))
+        return false;
+    std::string closingReport;
+    if (!previous.empty() && verifyPreviousCycleArchive(previous, original, now, lateReadingError, stopped, &closingReport))
         return false;
 
     std::string summary = "Whole-meter electricity estimate summary\nReview cutoff " +
@@ -3430,7 +3466,8 @@ bool readSelectedMeterArchive(const std::filesystem::path &path, std::string &re
     summary += original.invoice.empty() ? "This archive has no invoice comparison.\n" :
                                          "The archived invoice comparison was replayed.\n";
     if (review.prepaid) summary += "The separate prepaid purchase calculation was replayed.\n";
-    if (original.previous || original.previousCycle || original.previousDeclaredCycle)
+    if (!previous.empty()) summary += closingReport;
+    else if (original.previous || original.previousCycle || original.previousDeclaredCycle)
         summary += "The selected record contains a link to an earlier archive. The earlier file was not opened or verified.\n";
     report = std::move(summary);
     return true;

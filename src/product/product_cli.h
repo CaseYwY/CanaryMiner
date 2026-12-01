@@ -119,7 +119,8 @@ struct CliParse {
     bool poolTlsCheckJson = false;
     bool poolTlsCheckDonation = false;
     int configArg = 0; // original argv index of the explicit config path
-    int meterReviewArg = 0; // preserve the native filename until the user confirms in Settings
+    int meterReviewArg = 0; // original argv slots preserve native filenames until confirmation
+    int previousCycleArg = 0;
     std::vector<std::string> rest;  // untouched legacy arguments (argv[0] excluded)
     std::vector<int> restArgIndices; // corresponding original argv slots, including translated aliases
     std::vector<int> gpuIdArgIndices; // only consumed --gpu-id option/value pairs, for worker argument forwarding
@@ -315,13 +316,17 @@ inline bool parseProductCli(int argc, const char *const *argv, CliParse *out, st
             r.ov.noMarket = true;
         } else if (a == "--no-history") {
             r.ov.noHistory = true;
-        } else if (a == "--meter-review" || a.rfind("--meter-review=", 0) == 0) {
-            if (a != "--meter-review" || r.command != Command::Settings || r.meterReviewArg ||
-                !need(i, "--meter-review", &v) || v.empty() || v.front() == '-') {
-                if (error) *error = "settings accepts one --meter-review FILE";
+        } else if (a == "--meter-review" || a.rfind("--meter-review=", 0) == 0 ||
+                   a == "--previous-cycle" || a.rfind("--previous-cycle=", 0) == 0) {
+            const bool current = a == "--meter-review" || a.rfind("--meter-review=", 0) == 0;
+            const char *option = current ? "--meter-review" : "--previous-cycle";
+            int &slot = current ? r.meterReviewArg : r.previousCycleArg;
+            if (a != option || r.command != Command::Settings || slot ||
+                !need(i, option, &v) || v.empty() || v.front() == '-') {
+                if (error) *error = std::string("settings accepts one ") + option + " FILE";
                 return false;
             }
-            r.meterReviewArg = i;
+            slot = i;
         } else if (a == "--config") {
             if (!need(i, "--config", &v)) return false;
             if (r.configArg) {
@@ -477,6 +482,10 @@ inline bool parseProductCli(int argc, const char *const *argv, CliParse *out, st
             keep(a, i);  // --help too: the legacy loop in miner.cu calls productHelpText()
         }
     }
+    if (r.previousCycleArg && !r.meterReviewArg) {
+        if (error) *error = "settings --previous-cycle requires --meter-review FILE";
+        return false;
+    }
     if (r.meterReviewArg && std::any_of(r.rest.begin(), r.rest.end(), [](const std::string &arg) {
             return arg != "--help" && arg != "-h";
         })) {
@@ -607,7 +616,7 @@ inline std::string productHelpText() {
         "       canary-miner selftest           offline kernel + proof self-test per device\n"
         "       canary-miner status [--json]    read the stats endpoint of a running miner\n"
         "       canary-miner version\n"
-        "       canary-miner settings          edit display/runtime defaults without mining\n"
+        "       canary-miner settings          edit display/runtime defaults or review saved bills (see settings --help)\n"
         "       canary-miner diagnostics       build-only JSON preview; --help for explicit new-file export\n"
         "       canary-miner meter-bill        review a tariff and imported meter intervals; see meter-bill --help\n"
         "       canary-miner meter-rates       capture public Octopus prices; see meter-rates --help\n"
