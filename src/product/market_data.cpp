@@ -180,13 +180,18 @@ MarketDataStatus market_detail::krakenEnvelopeStatus(const JsonValue &payload) {
     return status;
 }
 
+bool market_detail::krakenHasForeignSeries(const JsonValue &result) {
+    for (const auto &member : result.members) {
+        if (member.first != "USDTZUSD" && member.first != "last") return true;
+    }
+    return false;
+}
+
 MarketDataStatus market_detail::krakenCandleRows(const JsonValue &payload, const JsonValue *&rows, uint64_t &cursor) {
     MarketDataStatus status;
     const auto *result = krakenResult(payload, &status);
     if (!result) return status;
-    for (const auto &member : result->members) {
-        if (member.first != "USDTZUSD" && member.first != "last") return MarketDataStatus::Identity;
-    }
+    if (krakenHasForeignSeries(*result)) return MarketDataStatus::Identity;
     const auto *last = result->find("last");
     if (!last || !last->asUint64(&cursor)) return MarketDataStatus::Schema;
     rows = result->find("USDTZUSD");

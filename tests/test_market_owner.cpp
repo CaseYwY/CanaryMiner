@@ -50,7 +50,7 @@ void attemptLimits() {
         CHECK(!plan.takeEconomicRequest(now, E + now / 1000));
     }
 }
-void krakenLatestPairChange(bool trades) {
+void krakenLatestPairChange(bool trades, const char *lastReply = nullptr, bool keepFx = false) {
     MarketPollingPolicy policy;
     policy.scheduleEconomicRequests = false;
     policy.publicTrades = trades;
@@ -80,6 +80,7 @@ void krakenLatestPairChange(bool trades) {
         response.body = std::string(R"({"error":[],"result":{")") + pair +
             (trades ? R"(":[["0.98","1",1800000000,"b","m","",4]],"last":"123"}})"
                     : R"(":{"c":["0.98","1"]}}})");
+        if (fxRequests > 2 && lastReply) response.body = lastReply;
         return response;
     };
     MarketDataOwner owner(fetch, policy, MarketOrigin::ProviderResponse, false, clock);
@@ -113,11 +114,16 @@ void krakenLatestPairChange(bool trades) {
     elapsed = policy.quoteRefreshMs + policy.retryBaseMs;
     CHECK(waitUntil([&] { return owner.snapshot()->health[fxLane].latched; }));
     const auto refused = owner.snapshot();
-    CHECK(refused->running && refused->health[fxLane].data == MarketDataStatus::Identity);
-    CHECK(!refused->fxQuote && !refused->fxTrade);
+    CHECK(refused->running && refused->health[fxLane].data == (keepFx ? MarketDataStatus::Schema : MarketDataStatus::Identity));
     const auto frame = display(*refused);
-    CHECK(frame.find(usd + "N/A") != std::string::npos);
-    CHECK(frame.find(trades ? "Kraken USDT/USD trade: N/A" : "Latest USDT/USD [Kraken USDTZUSD]: N/A") != std::string::npos);
+    if (keepFx) {
+        CHECK(originalFx(*refused));
+        CHECK(frame.find(usd + "2.45") != std::string::npos);
+    } else {
+        CHECK(!refused->fxQuote && !refused->fxTrade);
+        CHECK(frame.find(usd + "N/A") != std::string::npos);
+        CHECK(frame.find(trades ? "Kraken USDT/USD trade: N/A" : "Latest USDT/USD [Kraken USDTZUSD]: N/A") != std::string::npos);
+    }
     CHECK(frame.find(trades ? "Gate PEARL_USDT trade: 2.5" :
         "Latest PRL/USDT [Gate international PEARL_USDT; Pearl mainnet]: 2.5") != std::string::npos);
     CHECK(originalFx(*first) && originalFx(*afterNetwork));
@@ -197,6 +203,8 @@ int main() {
     krakenHourPairChange();
     krakenLatestPairChange(false);
     krakenLatestPairChange(true);
+    krakenLatestPairChange(true, R"({"error":[],"result":{"USDTZUSD":[],"XXBTZUSD":[]}})");
+    krakenLatestPairChange(true, R"({"error":[],"result":{"USDTZUSD":[]}})", true);
     MarketPollingPolicy policy;
     CHECK(validMarketPollingPolicy(policy));
     auto invalid = policy; invalid.economicsMinutes = 720; CHECK(!validMarketPollingPolicy(invalid));
