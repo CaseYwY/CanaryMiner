@@ -21,7 +21,7 @@ def main():
     cli, held_read, held_write, lost_ack, ordinary = [Path(p).resolve() for p in sys.argv[1:6]]
     cases = (('read-q', held_read), ('read-signal', held_read), ('write-q', held_write),
              ('lost-ack', lost_ack), ('missing-helper', None), ('malformed-ui', ordinary),
-             ('market-refresh', ordinary), ('economic-timing', ordinary))
+             ('market-refresh', ordinary), ('economic-timing', ordinary), ('market-dns', ordinary))
     for name, helper in cases:
         with tempfile.TemporaryDirectory(prefix='canary-preferences-idle-') as directory:
             root = Path(directory)
@@ -117,6 +117,35 @@ def main():
                     os.write(master, b'q')
                     child.wait(timeout=4)
                     assert child.returncode == 0 and not target.exists()
+                elif name == 'market-dns':
+                    runtime = state / 'runtime-preferences.json'
+                    wait(lambda: b'CanaryMiner / Settings' in transcript)
+                    transcript = b''
+                    os.write(master, b'\x1b[C' * 3 + b'\t' + b'\x1b[B' * 5 + b'\r')
+                    wait(lambda: b'CanaryMiner / Market DNS' in transcript and b'> System DNS' in transcript)
+                    transcript = b''
+                    os.write(master, b' v')
+                    wait(lambda: b'System DNS -> Cloudflare DoH' in transcript)
+                    assert not runtime.exists()
+                    os.write(master, b'\r')
+                    wait(lambda: b'Market DNS saved.' in transcript)
+                    assert json.loads(runtime.read_text()) == dict(schema_version=1, work_wait_ms=0, history_enabled=True,
+                                                                   public_market_cloudflare_doh=True)
+                    transcript = b''
+                    os.write(master, b'\x1b')
+                    wait(lambda: b'CanaryMiner / Settings' in transcript)
+                    transcript = b''
+                    os.write(master, b'\r')
+                    wait(lambda: b'> Cloudflare DoH' in transcript)
+                    transcript = b''
+                    os.write(master, b' v')
+                    wait(lambda: b'Cloudflare DoH -> System DNS' in transcript)
+                    os.write(master, b'\r')
+                    wait(lambda: b'Market DNS saved.' in transcript)
+                    assert json.loads(runtime.read_text()) == dict(schema_version=1, work_wait_ms=0, history_enabled=True)
+                    os.write(master, b'q')
+                    child.wait(timeout=4)
+                    assert child.returncode == 0 and not target.exists()
                 elif name in ('missing-helper', 'malformed-ui'):
                     wait(lambda: child.poll() is not None)
                     assert child.returncode == 3
@@ -156,7 +185,7 @@ def main():
                 for other in ('runtime-preferences.json', 'game-preferences.json', 'pool-security-preferences.json',
                               'language-preferences.json', 'manual-market-preferences.json',
                               'electricity-preferences.json', 'tariff-declaration.json'):
-                    if name in ('market-refresh', 'economic-timing') and other == 'runtime-preferences.json':
+                    if name in ('market-refresh', 'economic-timing', 'market-dns') and other == 'runtime-preferences.json':
                         continue
                     assert not (state / other).exists(), name + ': unrelated preference was written'
             finally:
@@ -168,7 +197,7 @@ def main():
                         child.kill()
                         child.wait(timeout=3)
                 os.close(master)
-    print('preferences_idle_terminal: six idle ownership cases plus public and economic timing saves and reloads')
+    print('preferences_idle_terminal: six idle ownership cases plus market intervals, DNS and economic timing')
 
 
 if __name__ == '__main__':

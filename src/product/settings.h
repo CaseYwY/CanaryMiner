@@ -89,10 +89,11 @@ class SettingsPanel {
             return result;}();
         return names;
     }
-    int fields() const { return group == 8 ? 6 : group == 2 || group == 3 ? 5 : group == 0 ? 4 :
+    int fields() const { return group == 3 || group == 8 ? 6 : group == 2 ? 5 : group == 0 ? 4 :
         (group == 1 || group == 5 || group == 6 || group == 7) ? 1 : group == 9 ? 5 : group == 10 ? 7 : 0; }
     RuntimeSettingsSection runtimeSection() const {
         if (group == 3) {
+            if (field == 5) return RuntimeSettingsSection::MarketDns;
             if (field == 4) return RuntimeSettingsSection::EconomicMarketTiming;
             return field == 3 ? RuntimeSettingsSection::MarketRefresh : RuntimeSettingsSection::PublicTickers;
         }
@@ -339,6 +340,7 @@ class SettingsPanel {
             row(3, i18n::marketTickerSettingsEnglish(i18n::MarketTickerSettingsKey::RefreshEntry));
             using TickerKey=i18n::MarketTickerSettingsKey;
             row(4, i18n::marketTickerSettingsEnglish(width<34?TickerKey::EconomicTimingCompact:TickerKey::EconomicTimingEntry));
+            row(5, i18n::marketTickerSettingsEnglish(width<34?TickerKey::DnsTitleCompact:TickerKey::DnsEntry));
             result.push_back({i18n::settingsActionEnglish(ActionKey::DeclaredMarket), Tone::Plain});
             result.push_back({i18n::settingsActionEnglish(ActionKey::NoMarket), Tone::Plain});
         } else if (group == 5) {

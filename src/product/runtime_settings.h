@@ -15,7 +15,7 @@ namespace om {
 
 enum class RuntimeSettingsResult { None, Close, Quit };
 enum class RuntimeSettingsPage { Browse, EditWait, Review, Leave, EditRefresh };
-enum class RuntimeSettingsSection { Controls, History, PublicTickers, MarketRefresh, EconomicMarketTiming };
+enum class RuntimeSettingsSection { Controls, History, PublicTickers, MarketRefresh, EconomicMarketTiming, MarketDns };
 
 class RuntimeSettingsPanel {
    public:
@@ -40,7 +40,8 @@ class RuntimeSettingsPanel {
         active = draft = value;
         page = RuntimeSettingsPage::Browse;
         using TickerKey=i18n::MarketTickerSettingsKey;
-        message = isEconomicTiming() ? i18n::marketTickerSettingsEnglish(TickerKey::EconomicTimingSaved) :
+        message = section_ == RuntimeSettingsSection::MarketDns ? i18n::marketTickerSettingsEnglish(TickerKey::DnsSaved) :
+            isEconomicTiming() ? i18n::marketTickerSettingsEnglish(TickerKey::EconomicTimingSaved) :
             section_ == RuntimeSettingsSection::MarketRefresh ? i18n::marketTickerSettingsEnglish(TickerKey::RefreshSaved) :
             section_ == RuntimeSettingsSection::PublicTickers ? i18n::marketTickerSettingsEnglish(TickerKey::SaveNotice) :
             economyChanged ? i18n::marketReadinessEnglish(i18n::MarketReadinessMessageKey::EconomySaved) :
@@ -94,9 +95,11 @@ class RuntimeSettingsPanel {
             if (dirty()) page = RuntimeSettingsPage::Leave;
             else { visible = false; return RuntimeSettingsResult::Close; }
         } else if (key == 'v' || key == 'V' || key == kKeyF2) { page = RuntimeSettingsPage::Review; reviewOffset = 0; }
-        else if (section_ == RuntimeSettingsSection::PublicTickers) {
+        else if (section_ == RuntimeSettingsSection::PublicTickers || section_ == RuntimeSettingsSection::MarketDns) {
             if (key == ' ' || key == '\r' || key == '\n') {
-                draft.publicTickersRequested = !draft.publicTickersRequested;
+                auto &setting = section_ == RuntimeSettingsSection::MarketDns ?
+                    draft.publicMarketCloudflareDoh : draft.publicTickersRequested;
+                setting = !setting;
                 message.clear();
             }
         } else if (section_ == RuntimeSettingsSection::MarketRefresh || isEconomicTiming()) {
@@ -132,12 +135,14 @@ class RuntimeSettingsPanel {
         const bool publicTickers=section_==RuntimeSettingsSection::PublicTickers;
         const bool refresh=section_==RuntimeSettingsSection::MarketRefresh;
         const bool economicTiming=isEconomicTiming();
+        const bool marketDns=section_==RuntimeSettingsSection::MarketDns;
         const bool narrowTickers=publicTickers&&width<50;
         const bool narrowRefresh=(refresh||economicTiming)&&width<50;
         const auto tickerTitle=narrowTickers?(page==RuntimeSettingsPage::Review?TickerKey::CompactReview:TickerKey::CompactTitle):TickerKey::Title;
         const auto refreshTitle=narrowRefresh?(page==RuntimeSettingsPage::Review?TickerKey::RefreshCompactReview:TickerKey::RefreshCompactTitle):TickerKey::RefreshTitle;
         const auto economicTitle=narrowRefresh?(page==RuntimeSettingsPage::Review?TickerKey::EconomicTimingReview:TickerKey::EconomicTimingCompact):TickerKey::EconomicTimingTitle;
-        const auto title=economicTiming?marketTickerSettingsEnglish(economicTitle):refresh?marketTickerSettingsEnglish(refreshTitle):publicTickers?marketTickerSettingsEnglish(tickerTitle):
+        const auto title=marketDns?marketTickerSettingsEnglish(width<50?TickerKey::DnsTitleCompact:TickerKey::DnsTitle):
+            economicTiming?marketTickerSettingsEnglish(economicTitle):refresh?marketTickerSettingsEnglish(refreshTitle):publicTickers?marketTickerSettingsEnglish(tickerTitle):
             i18n::runtimePanelEnglish(compact?PanelKey::TitleCompact:PanelKey::TitleFull);
         std::vector<std::string> body = {title + (dirty()?i18n::runtimePanelEnglish(PanelKey::UnsavedSuffix):std::string{})};
         auto line = [&](const std::string &text) { body.push_back(text); };
@@ -154,6 +159,21 @@ class RuntimeSettingsPanel {
             line(i18n::runtimePanelEnglish(PanelKey::EditKeys));
         } else if (page == RuntimeSettingsPage::Leave) {
             line(i18n::runtimePanelEnglish(PanelKey::LeaveTitle)); line(i18n::runtimePanelEnglish(PanelKey::LeaveKeys));
+        } else if (marketDns) {
+            const auto resolver = [](bool cloudflare) {
+                return marketTickerSettingsEnglish(cloudflare ? TickerKey::DnsCloudflare : TickerKey::DnsSystem);
+            };
+            if (page == RuntimeSettingsPage::Review) {
+                if (dirty()) line(marketTickerSettingsEnglish(TickerKey::DnsChange,
+                    {{"before", resolver(active.publicMarketCloudflareDoh)}, {"after", resolver(draft.publicMarketCloudflareDoh)}}));
+                else line(i18n::runtimePanelEnglish(PanelKey::NoChanges));
+            } else {
+                line("> " + resolver(draft.publicMarketCloudflareDoh));
+            }
+            if (context.cliNoMarket) line(marketTickerSettingsEnglish(width<50?TickerKey::CompactCliBlocked:TickerKey::CliBlocked));
+            if (context.publicTickerRuntimeAvailable)
+                line(marketTickerSettingsEnglish(width<50?TickerKey::CompactNextStart:TickerKey::DnsNext));
+            else line(marketTickerSettingsEnglish(width<50?TickerKey::CompactUnavailable:TickerKey::Unavailable));
         } else if (economicTiming) {
             const auto &configured=draft.economicMarketTiming;
             const auto &saved=active.economicMarketTiming;
@@ -262,10 +282,10 @@ class RuntimeSettingsPanel {
         std::string footer=i18n::runtimePanelEnglish(editing?PanelKey::FooterEdit:page==RuntimeSettingsPage::Review?PanelKey::FooterReview:PanelKey::FooterBrowse);
         if((refresh||economicTiming)&&page==RuntimeSettingsPage::Browse)
             footer=marketTickerSettingsEnglish(narrowRefresh?TickerKey::RefreshCompactFooter:TickerKey::RefreshFooter);
-        if(publicTickers&&page==RuntimeSettingsPage::Browse)
-            footer=marketTickerSettingsEnglish(narrowTickers?TickerKey::CompactFooter:TickerKey::Footer);
-        if((publicTickers||refresh||economicTiming)&&page==RuntimeSettingsPage::Review)
-            footer=marketTickerSettingsEnglish(narrowTickers||narrowRefresh?TickerKey::CompactReviewFooter:TickerKey::ReviewFooter);
+        if((publicTickers||marketDns)&&page==RuntimeSettingsPage::Browse)
+            footer=marketTickerSettingsEnglish(width<50?TickerKey::CompactFooter:TickerKey::Footer);
+        if((publicTickers||refresh||economicTiming||marketDns)&&page==RuntimeSettingsPage::Review)
+            footer=marketTickerSettingsEnglish(width<50?TickerKey::CompactReviewFooter:TickerKey::ReviewFooter);
         const auto footerRows = wrapText(footer, width);
         const size_t budget = rows > 0 ? static_cast<size_t>(std::max(1, rows - static_cast<int>(footerRows.size()) - 2)) : 1000;
         std::vector<std::string> wrapped;

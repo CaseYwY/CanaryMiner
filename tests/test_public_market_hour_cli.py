@@ -161,6 +161,10 @@ def main(cli_path, fixture, enabled, sample_only=False):
         assert run_help.returncode == 0 and trades in run_help.stdout and hour_only in run_help.stdout
         assert any(allow in line and "with either quote flag" in line for line in run_help.stdout.splitlines())
         dashboard_dns = "--market-dns-server"
+        dns_help = f"{dashboard_dns} IP|system|cloudflare-doh"
+        assert dns_help in run_help.stdout
+        full_help = call("run", "--help-all")
+        assert full_help.returncode == 0 and dns_help in full_help.stdout
         dns_required = "--market-dns-server requires --allow-public-tickers at the Dashboard parent"
         dns_usage = "--market-dns-server requires one unicast IPv4 or unscoped IPv6 address for run"
         hour_only_parent = "--allow-public-hour-only requires the Dashboard parent"
@@ -180,6 +184,7 @@ def main(cli_path, fixture, enabled, sample_only=False):
             ([ticker, allow, fallback, "--worker-child"], "--kraken-fallback requires --allow-public-candles at the Dashboard parent"),
             (["--pass", ticker, allow], "Dashboard candles require --allow-public-tickers as well"),
             ([dashboard_dns, resolver], dns_required),
+            ([dashboard_dns, "system"], dns_required),
             (["--pass", ticker, dashboard_dns, resolver], dns_required),
             ([ticker, dashboard_dns], dns_usage),
             ([ticker, dashboard_dns, "private-sentinel"], dns_usage),
@@ -206,11 +211,12 @@ def main(cli_path, fixture, enabled, sample_only=False):
             assert not requests.exists() and not (installed / "ticker-requests").exists()
         if not sample_only:
             positive = call("run", ticker, allow, dashboard_dns, resolver, "--help")
-            assert positive.returncode == 0 and dashboard_dns in positive.stdout
+            assert positive.returncode == 0 and dns_help in positive.stdout
             assert resolver not in positive.stdout + positive.stderr
             for flags in ([ticker, allow, fallback, dashboard_dns, resolver],
                           [trades, allow, fallback, dashboard_dns, resolver],
                           [hour_only], [fallback, hour_only, dashboard_dns, resolver],
+                          [hour_only, dashboard_dns, "system"],
                           ["--no-market", hour_only]):
                 admitted = subprocess.run([cli, "run", "--algo", "pearl-pow", "--pool", "kryptex",
                                            "--wallet", "prl1" + "q" * 59, "--no-donation",

@@ -12,7 +12,8 @@ enum class MarketTickerSettingsKey {
     RefreshCompactSession, RefreshCompactFooter, EconomicTimingEntry, EconomicTimingTitle, EconomicTimingCompact,
     EconomicTimingReview, EconomicTimingSaved, EconomicRefresh, EconomicLookback,
     EconomicRefreshChange, EconomicLookbackChange, EconomicRefreshShortChange, EconomicLookbackShortChange,
-    EconomicRefreshRange, EconomicLookbackRange, EconomicTimingNext, EconomicTimingNextCompact, Count
+    EconomicRefreshRange, EconomicLookbackRange, EconomicTimingNext, EconomicTimingNextCompact,
+    DnsEntry, DnsTitle, DnsTitleCompact, DnsSystem, DnsCloudflare, DnsChange, DnsSaved, DnsNext, Count
 };
 
 inline LocalizedMessage marketTickerSettingsMessage(std::string_view locale, MarketTickerSettingsKey key) {
@@ -43,7 +44,9 @@ inline LocalizedMessage marketTickerSettingsMessage(std::string_view locale, Mar
         "Economic refresh {before} -> {after} s", "Economic lookback {before} -> {after} min",
         "Refresh {before}>{after}s", "Lookback {before}>{after}m",
         "Enter 60 to 86400 s.", "Enter 1 to 719 min.",
-        "Requires a configured economic session.", "Setup required"
+        "Requires a configured economic session.", "Setup required",
+        "Market DNS [Enter]", "CanaryMiner / Market DNS", "Market DNS", "System DNS", "Cloudflare DoH",
+        "{before} -> {after}", "Market DNS saved.", "Applies to the next authorized Dashboard market launch."
     }};
     const auto index=static_cast<size_t>(key);
     if(index>=messages.size())return {};

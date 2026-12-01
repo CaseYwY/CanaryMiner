@@ -134,11 +134,17 @@ missing launch permission and stop follow the same admission rules as tickers.
 The launch can also include `--allow-public-candles` for the same separate
 one-hour view. This trade reference is for display. Economic mode defaults off.
 
-### Choose a resolver for one Dashboard launch
+<a id="choose-a-resolver-for-one-dashboard-launch"></a>
 
-Add `--market-dns-server IP` alongside `--allow-public-tickers`, `--allow-public-trades` or `--allow-public-hour-only` on an ordinary parent launch. Choose the IPv4 or unscoped IPv6 address of a DNS server on port 53, or `cloudflare-doh` for the [fixed encrypted resolver](#choose-a-resolver-for-one-public-sample). The selected resolver is fixed for that Dashboard session, including refreshes and retries. If the launch separately allows public candles, those requests use the same resolver.
+### Choose the Dashboard market resolver
 
-Latest-price launches still require a saved public ticker request. All launches must pass the usual Dashboard admission checks. The option lives in the parent process and goes only to the public data helper. It is consumed before mining workers are launched. It is absent from Settings, provider reports and public stats. The resolver address remains visible to users who can inspect the parent's command line. The helper continues to require a public destination and normal HTTPS certificate and hostname verification.
+Open **Settings > Market and timing > Market DNS**, choose **System DNS** or **Cloudflare DoH**, then press **V** to review and **Enter** to save. New preferences and old preference files without the setting use System DNS. Saving takes effect on the next authorized Dashboard market launch.
+
+For one launch, use `--market-dns-server system`, `--market-dns-server cloudflare-doh` or `--market-dns-server IP` alongside `--allow-public-tickers`, `--allow-public-trades` or `--allow-public-hour-only`. A custom resolver must be a unicast IPv4 or unscoped IPv6 address on port 53. The override takes precedence over the saved choice for that session, including refreshes, retries and any separately authorized candles. See the [fixed encrypted resolver](#choose-a-resolver-for-one-public-sample) for endpoint details.
+
+Latest-price launches still require a saved public ticker request. The parent passes the resolver only to the public data helper and consumes the command-line option before launching mining workers. A custom address remains visible to people who can inspect the parent's command line. The helper still checks the provider's public address, HTTPS certificate and hostname.
+
+Older versions with a strict preference decoder require the saved setting to be reset to **System DNS** before opening the preferences file. That removes `public_market_cloudflare_doh` from `runtime-preferences.json`.
 
 ### Show a public hour in the Dashboard
 
@@ -523,7 +529,7 @@ canary-miner market-hour --allow-public-candles --dns-server cloudflare-doh --sa
 
 The flag applies only to the one-shot public invocation and requires the public consent flag. If
 omitted, the helper uses its usual resolver configuration. Settings and the Dashboard launch
-keep their own resolver policy. The Dashboard has its own [per-launch flag](#choose-a-resolver-for-one-dashboard-launch). A DNS answer must still resolve to an allowed
+keep their own resolver policy. See the [Dashboard resolver settings](#choose-the-dashboard-market-resolver). A DNS answer must still resolve to an allowed
 public destination, and HTTPS still verifies the provider name and certificate. The selected
 resolver selector is visible to users with access to the command line. The encrypted preset
 requires a public HTTPS worker with libcurl 8.16 or later. Candidate packages use the pinned

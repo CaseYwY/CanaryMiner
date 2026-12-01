@@ -16,6 +16,7 @@ class MarketReferenceArtifacts(unittest.TestCase):
         self.assertIn('publicTradePermissionArg && (publicTickerPermissionArg || workerChild)', native)
         self.assertIn('publicLatestArg=publicTradePermissionArg ? publicTradePermissionArg : publicTickerPermissionArg', native)
         self.assertIn('market_detail::validDashboardMarketArguments(argc, argv, publicLatestArg,', native)
+        self.assertIn('market_detail::dashboardMarketDnsServer(publicDnsServer, so.runtimeContext.effective.publicMarketCloudflareDoh)', native)
         self.assertIn('so.userArgs = supervisorUserArguments(argc, argv, cli,', native)
         self.assertIn('{publicLatestArg, publicHourPermissionArg, publicHourOnlyArg, publicKrakenFallbackArg, publicDnsArg,', native)
         self.assertEqual(native.count('installedPublicTickerFactory('), 1)

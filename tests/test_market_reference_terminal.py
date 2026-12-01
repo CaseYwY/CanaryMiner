@@ -25,7 +25,7 @@ def main():
     checks = 0
 
     def session(root, work, disabled=False, hour=False, resolver=None, trades=False, fallback_mode=None,
-                hour_only=False, hour_unavailable=False):
+                hour_only=False, hour_unavailable=False, saved_doh=False):
         nonlocal checks
         executable = fixture
         if hour or hour_only:
@@ -40,6 +40,11 @@ def main():
             (installed / 'trade-response-8.json').write_bytes(kraken_body(('0.98', f'{now - 4}.25', 4)))
         if fallback_mode:
             (installed / 'candle-scenario').write_text(fallback_mode, encoding='ascii')
+        runtime_preferences = root / 'runtime-preferences.json'
+        saved = None
+        if saved_doh:
+            saved = b'{"schema_version":1,"public_market_cloudflare_doh":true}\n'
+            runtime_preferences.write_bytes(saved)
         mode = ('--kraken-hour-fixture' if fallback_mode else '--trade-hour-fixture' if trades else
                 '--hour-only-fixture' if hour_only else '--hour-only-unavailable' if hour_unavailable else
                 '--hour-fixture' if hour else '--no-market' if disabled else None)
@@ -97,7 +102,8 @@ def main():
             counts = json.loads((root / 'result.json').read_text())
             assert not counts['late']
             assert (root / 'worker-starts').read_text().splitlines() == ['start']
-            assert not (root / 'ui-preferences.json').exists() and not (root / 'runtime-preferences.json').exists()
+            assert not (root / 'ui-preferences.json').exists()
+            assert (runtime_preferences.read_bytes() if runtime_preferences.exists() else None) == saved
             checks += 4
             return counts
         finally:
@@ -171,6 +177,22 @@ def main():
             assert not (state / 'runtime-preferences.json').exists()
             assert counts['factories'] == counts['starts'] == counts['joins'] == 1 and counts['views'] > 0
             checks += 5
+
+            for name, saved_doh, override, expected in (
+                ('default-system-dns', False, None, []),
+                ('saved-doh', True, None, ['cloudflare-doh'] * 2),
+                ('saved-doh-override', True, resolver, [resolver] * 2),
+                ('saved-doh-with-system', True, 'system', []),
+            ):
+                state = root / name
+                counts = session(state, lambda send, until: public_hour(send, until, False),
+                                 hour_only=True, resolver=override, saved_doh=saved_doh)
+                installed = state / 'installed'
+                attempts = installed / 'resolver-requests'
+                assert (attempts.read_text().splitlines() if attempts.exists() else []) == expected
+                assert not (installed / 'ticker-requests').exists() and not (installed / 'trade-requests').exists()
+                assert counts['factories'] == counts['starts'] == counts['joins'] == 1
+                checks += 3
 
             def public_fallback(send, until):
                 nonlocal checks
@@ -250,7 +272,8 @@ def main():
                 checks += 2
                 send(b'q')
 
-            counts = session(state, withheld, disabled, hour_unavailable=name == 'hour-unavailable-conflict')
+            counts = session(state, withheld, disabled, hour_unavailable=name == 'hour-unavailable-conflict',
+                             saved_doh=disabled)
             assert counts['factories'] == counts['starts'] == counts['joins'] == counts['fetches'] == counts['views'] == 0
             assert file.read_bytes() == original
             checks += 2
