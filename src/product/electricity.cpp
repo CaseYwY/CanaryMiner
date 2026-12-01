@@ -21,7 +21,7 @@ bool sameTariffBandThresholds(const std::vector<TariffBand> &left, const std::ve
 
 namespace {
 constexpr int64_t lastUtcMs = 253402300799999LL, minuteMs = 60000, dayMs = 1440 * minuteMs;
-constexpr size_t maxTrace = 100000, maxCuts = 200000;
+constexpr size_t maxCuts = 200000;
 bool instant(int64_t t) { return t >= 0 && t <= lastUtcMs; }
 ExactDecimal number(int64_t n) { ExactDecimal value; ExactDecimal::parse(std::to_string(n),&value); return value; }
 bool accumulate(ExactDecimal &a, const ExactDecimal &b) { return a.add(b,&a); }
@@ -41,7 +41,7 @@ ElectricityStatus validateTrace(const Trace &trace, int64_t begin, int64_t end) 
     if constexpr (std::is_same_v<Trace, MeterImportTrace>) {
         if (trace.evidence.basis != PowerBasis::WholeMeterImport) return ElectricityStatus::Invalid;
     }
-    if (trace.intervals.size() > maxTrace) return ElectricityStatus::Capacity;
+    if (trace.intervals.size() > maxElectricityTraceIntervals) return ElectricityStatus::Capacity;
     int64_t cursor = begin;
     for (const auto &i : trace.intervals) {
         if (!instant(i.beginUtcMs) || !instant(i.endUtcMs) || i.beginUtcMs < cursor || i.endUtcMs <= i.beginUtcMs || i.endUtcMs > end || intervalQuantity(i).negative()) return ElectricityStatus::Invalid;
@@ -1204,7 +1204,7 @@ bool progressiveTierChange(const std::vector<TariffBand> &bands,const ExactDecim
 EnergyEstimate sampleHoldEnergy(const PowerEvidence &e, const std::vector<PowerObservation> &samples, int64_t begin, int64_t end, int64_t maxGap) {
     EnergyEstimate result; result.beginUtcMs = begin; result.endUtcMs = end; result.coveredTrace.evidence = e;
     if (!evidenceValid(e) || !instant(begin) || !instant(end) || end <= begin || maxGap <= 0 || maxGap > dayMs) { result.status = ElectricityStatus::Invalid; return result; }
-    if (samples.size() > maxTrace) { result.status = ElectricityStatus::Capacity; return result; }
+    if (samples.size() > maxElectricityTraceIntervals) { result.status = ElectricityStatus::Capacity; return result; }
     for (size_t i = 0; i < samples.size(); ++i) {
         const auto &a = samples[i];
         if (!instant(a.utcMs) || a.monotonicMs < 0 || (a.watts && a.watts->negative())) { result.status = ElectricityStatus::Invalid; return result; }

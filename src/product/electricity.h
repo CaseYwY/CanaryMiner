@@ -31,6 +31,7 @@ struct PowerInterval {
     std::optional<ExactDecimal> apparentVa{};  // independent whole-meter average
     std::optional<ExactDecimal> exportWatts{};  // positive in the direction from meter to grid
 };
+inline constexpr size_t maxElectricityTraceIntervals = 100000;
 struct PowerTrace { PowerEvidence evidence; std::vector<PowerInterval> intervals; };
 // A measured quantity over the full interval carries no implied power profile within it.
 struct MeterImportInterval {
