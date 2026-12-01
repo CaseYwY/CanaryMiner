@@ -320,6 +320,44 @@ class ElectricityPreferencesSchemaTests(unittest.TestCase):
 
 
 class TariffDeclarationSchemaTests(unittest.TestCase):
+    def test_separate_tou_tier_registers(self):
+        schema = load('config/tariff-declaration.schema.json')
+        value = load('config/tariff-declaration.example.json')
+        value["schema_version"] = 21
+        plan = value["plan"]
+        rate = plan["revisions"][0]
+        period = rate["calendar"][0]
+        plan["tier_registers"] = ["peak", "off_peak"]
+        rate["base_tier_register"] = "off_peak"
+        period["tier_register"] = "peak"
+        value["opening"]["tier_register_kwh"] = {"off_peak": "0", "peak": "0"}
+        self.assertEqual(validate(value, schema, schema), [])
+        for obj, key in ((plan, "tier_registers"), (rate, "base_tier_register"),
+                         (period, "tier_register"), (value["opening"], "tier_register_kwh")):
+            with self.subTest(missing=key):
+                old = obj.pop(key)
+                self.assertTrue(validate(value, schema, schema))
+                obj[key] = old
+        for obj, key, invalid in ((value, "schema_version", 1), (plan, "tiers", "all_units"),
+                                  (rate, "time_mode", "constant"), (period, "tier_register", "peak.day"),
+                                  (plan, "tier_registers", ["only_one"]),
+                                  (value["opening"], "tier_register_kwh", {"peak": "-1", "off_peak": "0"})):
+            with self.subTest(key=key):
+                old, obj[key] = obj[key], invalid
+                self.assertTrue(validate(value, schema, schema))
+                obj[key] = old
+        legacy = load('config/tariff-declaration.example.json')
+        old_plan = legacy["plan"]
+        old_rate = old_plan["revisions"][0]
+        for obj, key, extra in ((old_plan, "tier_registers", plan["tier_registers"]),
+                                (old_rate, "base_tier_register", rate["base_tier_register"]),
+                                (old_rate["calendar"][0], "tier_register", period["tier_register"]),
+                                (legacy["opening"], "tier_register_kwh", value["opening"]["tier_register_kwh"])):
+            with self.subTest(legacy_field=key):
+                obj[key] = extra
+                self.assertTrue(validate(legacy, schema, schema))
+                del obj[key]
+
     def test_independent_demand_reset_requires_v20_and_opening(self):
         schema = load('config/tariff-declaration.schema.json')
         value = load('config/tariff-declaration.example.json')
@@ -738,12 +776,12 @@ class TariffDeclarationSchemaTests(unittest.TestCase):
                 self.assertFalse(definition['additionalProperties'])
                 optional = {
                     'annualReset': {'daily_fee_allocation'},
-                    'revision': {'component_multiplier'},
-                    'calendar': {'multiplier'},
+                    'revision': {'component_multiplier', 'base_tier_register'},
+                    'calendar': {'multiplier', 'tier_register'},
                     'dynamic': {'multiplier'},
-                    'plan': {'export_payment', 'tax_periods', 'tax_allocation'},
+                    'plan': {'export_payment', 'tax_periods', 'tax_allocation', 'tier_registers'},
                     'opening': {'peak_demand_kw', 'peak_demand_kva', 'demand_history', 'demand_peaks', 'exported_kwh',
-                                'accrued_export_payment', 'tax_bases', 'tax_segments', 'demand_billing'},
+                                'accrued_export_payment', 'tax_bases', 'tax_segments', 'demand_billing', 'tier_register_kwh'},
                     'demandCharge': {'ratchet', 'rate_per_kw', 'rate_per_kva', 'power_factor_va_places',
                                      'eligible_periods', 'contracted_capacity'},
                     'demandHistoryRow': {'peak_kw', 'peak_kva'},

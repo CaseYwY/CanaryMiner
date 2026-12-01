@@ -5,7 +5,7 @@
   "type": "object", "additionalProperties": false,
   "required": ["schema_version", "country", "source_reference", "acknowledged", "confirmed_utc", "reset_policy", "plan", "opening"],
   "properties": {
-    "schema_version": {"enum": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20], "type": "integer"},
+    "schema_version": {"enum": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21], "type": "integer"},
     "country": {"$ref": "#/$defs/label"},
     "source_reference": {"$ref": "#/$defs/label"},
     "acknowledged": {"type": "boolean", "const": true},
@@ -62,6 +62,36 @@
     }
   },
   "allOf": [
+    {
+      "if": {"properties": {"schema_version": {"const": 21}}},
+      "then": {
+        "not": {"anyOf": [{"required": ["seasonal_allowance"]}, {"required": ["demand_charge"]}]},
+        "properties": {
+          "plan": {
+            "required": ["tier_registers"],
+            "not": {"anyOf": [{"required": ["export_payment"]}, {"required": ["tax_periods"]}]},
+            "properties": {
+              "tiers": {"const": "progressive"}, "rounding": {"const": "final_display_only"},
+              "revisions": {"items": {
+                "required": ["base_tier_register"], "properties": {
+                  "time_mode": {"const": "calendar"}, "dynamic": {"maxItems": 0},
+                  "calendar": {"items": {"required": ["tier_register"]}}, "bands": {"minItems": 1}
+                }
+              }}
+            }
+          },
+          "opening": {"required": ["tier_register_kwh"]}
+        }
+      },
+      "else": {"properties": {
+        "plan": {"not": {"required": ["tier_registers"]}, "properties": {
+          "revisions": {"items": {"not": {"required": ["base_tier_register"]}, "properties": {
+            "calendar": {"items": {"not": {"required": ["tier_register"]}}}
+          }}}
+        }},
+        "opening": {"not": {"required": ["tier_register_kwh"]}}
+      }}
+    },
     {
       "if": {"anyOf": [
         {"properties": {"schema_version": {"const": 15}}},
@@ -515,6 +545,8 @@
         "key": {"$ref": "#/$defs/label"}, "territory": {"$ref": "#/$defs/label"}, "supplier": {"$ref": "#/$defs/label"}, "product": {"$ref": "#/$defs/label"},
         "currency": {"type": "string", "pattern": "^[A-Z]{3}$"}, "clock": {"$ref": "#/$defs/clockChoice"},
         "tiers": {"enum": ["none", "progressive", "all_units"]}, "rounding": {"enum": ["final_display_only", "meter_import_half_hour_kwh_half_even_2"]},
+        "tier_registers": {"type": "array", "minItems": 2, "maxItems": 16, "uniqueItems": true,
+          "items": {"$ref": "#/$defs/tierRegisterKey"}},
         "cycle_charge": {"$ref": "#/$defs/decimal"}, "minimum_cycle_subtotal": {"$ref": "#/$defs/optionalDecimal"}, "subtotal_multiplier": {"$ref": "#/$defs/decimal"},
         "revisions": {"type": "array", "minItems": 1, "maxItems": 16, "items": {"$ref": "#/$defs/revision"}},
         "export_payment": {"oneOf": [{"$ref": "#/$defs/exportPayment"}, {"$ref": "#/$defs/scheduledExportPayment"}]},
@@ -523,6 +555,7 @@
       }
     },
     "taxKey": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,32}$"},
+    "tierRegisterKey": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$"},
     "nonnegativeDecimal": {"allOf": [{"$ref": "#/$defs/decimal"}, {"pattern": "^[0-9]"}]},
     "taxComponents": {"type": "array", "uniqueItems": true, "maxItems": 5, "items": {
       "enum": ["energy", "daily_fee", "cycle_fee", "demand", "minimum_adjustment"]
@@ -597,6 +630,7 @@
       "properties": {
         "key": {"$ref": "#/$defs/label"}, "begin_utc_ms": {"$ref": "#/$defs/instant"}, "end_utc_ms": {"$ref": "#/$defs/instant"}, "published_utc_ms": {"$ref": "#/$defs/instant"},
         "time_mode": {"enum": ["constant", "calendar", "dynamic"]}, "base_rate_per_kwh": {"$ref": "#/$defs/decimal"}, "charge_per_civil_day": {"$ref": "#/$defs/decimal"},
+        "base_tier_register": {"$ref": "#/$defs/tierRegisterKey"},
         "calendar": {"type": "array", "maxItems": 32, "items": {"$ref": "#/$defs/calendar"}},
         "dynamic": {"type": "array", "maxItems": 256, "items": {"$ref": "#/$defs/dynamic"}},
         "bands": {"type": "array", "maxItems": 32, "items": {"$ref": "#/$defs/band"}},
@@ -630,6 +664,7 @@
       "properties": {
         "key": {"$ref": "#/$defs/label"}, "begin_minute": {"type": "integer", "minimum": 0, "maximum": 1439}, "end_minute": {"type": "integer", "minimum": 1, "maximum": 1440},
         "weekday_mask": {"type": "integer", "minimum": 1, "maximum": 127}, "month_mask": {"type": "integer", "minimum": 1, "maximum": 4095}, "priority": {"type": "integer", "minimum": 0, "maximum": 1000},
+        "tier_register": {"$ref": "#/$defs/tierRegisterKey"},
         "date": {"oneOf": [{"type": "null"}, {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}]},
         "published_utc_ms": {"$ref": "#/$defs/instant"}, "rate_per_kwh": {"$ref": "#/$defs/decimal"},
         "multiplier": {"$ref": "#/$defs/rateMultiplier"}
@@ -660,6 +695,8 @@
         "key": {"$ref": "#/$defs/label"}, "scope": {"$ref": "#/$defs/label"}, "adapter": {"$ref": "#/$defs/label"}, "basis": {"const": "whole_meter_import"}, "origin": {"const": "declared_forecast"},
         "cycle_begin_utc_ms": {"$ref": "#/$defs/instant"}, "cycle_end_utc_ms": {"$ref": "#/$defs/instant"}, "through_utc_ms": {"$ref": "#/$defs/instant"},
         "imported_kwh": {"$ref": "#/$defs/decimal"}, "accrued_subtotal": {"$ref": "#/$defs/decimal"}, "time_database_version": {"enum": ["explicit-fixed-clock", "2026e"]},
+        "tier_register_kwh": {"type": "object", "minProperties": 2, "maxProperties": 16,
+          "propertyNames": {"$ref": "#/$defs/tierRegisterKey"}, "additionalProperties": {"$ref": "#/$defs/nonnegativeDecimal"}},
         "exported_kwh": {"allOf": [{"$ref": "#/$defs/decimal"}, {"pattern": "^[0-9]"}]},
         "accrued_export_payment": {"$ref": "#/$defs/decimal"},
         "tax_bases": {"$ref": "#/$defs/taxBases"},

@@ -10,7 +10,7 @@
 
 namespace om {
 constexpr uint32_t wattMsPerKwh = 3600000000U;
-enum class ElectricityStatus { Ok, Partial, Unavailable, Invalid, Unsupported, MissingPrice, Conflict, NotYetKnown, ClockFault, Capacity, MeterBoundary, MeterRoundingBoundary, SeasonalDayBoundary, DemandWindowBoundary, DemandHistoryNotYetKnown, DemandApparentEvidence, ExportEvidenceMissing, ExportRateBoundary, TaxPeriodBoundary, TaxScheduleBoundary, TaxMeterBoundary };
+enum class ElectricityStatus { Ok, Partial, Unavailable, Invalid, Unsupported, MissingPrice, Conflict, NotYetKnown, ClockFault, Capacity, MeterBoundary, MeterRoundingBoundary, SeasonalDayBoundary, DemandWindowBoundary, DemandHistoryNotYetKnown, DemandApparentEvidence, ExportEvidenceMissing, ExportRateBoundary, TaxPeriodBoundary, TaxScheduleBoundary, TaxMeterBoundary, TierRegisterBoundary };
 const char *electricityStatusName(ElectricityStatus status);
 // Exact amount = numerator / 3,600,000,000. Used for quantities and currency without intermediate rounding.
 struct ElectricityAmount {
@@ -61,6 +61,8 @@ struct TariffBand {
     ExactDecimal ratePerKwh;                // signed retail currency/kWh, not asset price
 };
 bool sameTariffBandThresholds(const std::vector<TariffBand> &left, const std::vector<TariffBand> &right);
+inline constexpr size_t maxTierRegisters = 16;
+bool validTierRegisterKey(const std::string &key);
 // The caller supplies a validated progressive band schedule and scaled quantities.
 bool progressiveTierChange(const std::vector<TariffBand> &bands,const ExactDecimal &before,
                            const ExactDecimal &after,ExactDecimal &change);
@@ -70,6 +72,7 @@ struct CalendarRate {
     std::optional<CivilDate> date;
     int64_t publishedUtcMs = 0;
     ExactDecimal ratePerKwh;
+    std::string tierRegister{};
 };
 struct DynamicRate {
     int64_t beginUtcMs = 0, endUtcMs = 0, publishedUtcMs = 0;
@@ -83,8 +86,9 @@ struct TariffRevision {
     ExactDecimal baseRatePerKwh;              // explicit calendar fallback; dynamic must leave this zero
     std::vector<CalendarRate> calendar;
     std::vector<DynamicRate> dynamic;
-    std::vector<TariffBand> bands;             // additive shared whole-import register, not per-TOU tier resets
+    std::vector<TariffBand> bands;             // the same thresholds and rates apply to each declared register
     ExactDecimal chargePerCivilDay;
+    std::string baseTierRegister{};            // calendar fallback when no rate row wins
 };
 enum class TariffOrigin { Unknown, SyntheticFixture, UserDeclaredOffline };
 enum class TariffRounding { Unsupported, FinalDisplayOnly, MeterHalfHourKwhHalfEven2 };
@@ -184,6 +188,7 @@ struct TariffPlan {
     bool taxByServiceTime = false;
     std::vector<NamedDemandCharge> demandCharges{};
     std::optional<DemandResetSchedule> demandReset{};
+    std::vector<std::string> tierRegisters{};  // empty uses one shared import register
     bool hasDemand() const { return demandCharge || !demandCharges.empty(); }
     const DemandChargeRule *apparentDemandRule() const;
     bool hasDemandHistory() const;
@@ -239,6 +244,7 @@ struct BillOpening {
     std::optional<std::vector<BillTaxSegment>> taxSegments{};
     std::vector<NamedDemandOpening> demandOpenings{};
     std::optional<MonthlyDemandOpening> monthlyDemand{};
+    std::vector<ElectricityAmount> tierRegisterKwh{};  // follows plan.tierRegisters; sums to importedKwh
 };
 void resetDemandPeak(const DemandChargeRule &rule, ElectricityAmount &peak, std::vector<ElectricityAmount> &history);
 // Apply the declared half-even input conversion to apparent VA. Active energy keeps its original watts.

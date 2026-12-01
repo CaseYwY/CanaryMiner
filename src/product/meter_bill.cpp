@@ -536,6 +536,18 @@ bool appendPeriod(std::string &report, unsigned period, const TariffDeclaration 
               "," + (accrual.settledTotal ? jsonQuote(accrual.settledTotal->numerator.text()) : "null") +
               (accrual.settlementDependent ? ",true" : ",false");
     if (accrual.billedKwh) exact += "," + jsonQuote(accrual.billedKwh->numerator.text());
+    if (!declaration.plan.tierRegisters.empty()) {
+        exact += ",\"tier_registers\",[";
+        for (size_t i = 0; i < declaration.plan.tierRegisters.size(); ++i) {
+            std::string balance;
+            const auto &amount = ending.tierRegisterKwh[i];
+            if (!amount.format(6, &balance)) return false;
+            report += "  Tier register " + std::to_string(i + 1) + " (declaration order): " + balance + " kWh\n";
+            if (i) exact += ',';
+            exact += "[" + jsonQuote(declaration.plan.tierRegisters[i]) + "," + jsonQuote(amount.numerator.text()) + "]";
+        }
+        exact += "]";
+    }
     if (seasonal) exact += "," + jsonQuote(seasonal->allowanceKwh.text());
     if (ending.peakDemand)
         exact += "," + jsonQuote(ending.peakDemand->numerator.text()) + "," + jsonQuote(singleDemandSubtotal.numerator.text());
@@ -1321,6 +1333,15 @@ const char *checkDeclaredRenewalRoom(JsonValue root, const TariffPlan &prior, co
         }
         nextTariffField(row, "base_rate_per_kwh").text = "0";
         nextTariffField(row, "charge_per_civil_day").text = "0";
+        if (!prior.tierRegisters.empty()) {
+            nextTariffField(row, "time_mode").text = "calendar";
+            const auto key = std::min_element(prior.tierRegisters.begin(), prior.tierRegisters.end(),
+                [](const auto &a, const auto &b) { return a.size() < b.size(); });
+            JsonValue binding;
+            binding.type = JsonValue::Type::String;
+            binding.text = *key;
+            row.members.emplace_back("base_tier_register", std::move(binding));
+        }
         auto &plan = nextTariffField(root, "plan");
         auto &bands = nextTariffField(row, "bands");
         bands = nextTariffField(nextTariffField(plan, "revisions").items.front(), "bands");
@@ -1422,6 +1443,10 @@ const char *prepareNextDeclaredCycle(const ReviewOriginal &original, const Meter
     nextTariffField(opening, "through_utc_ms").text = begin;
     nextTariffField(opening, "imported_kwh").text = "0";
     nextTariffField(opening, "accrued_subtotal").text = "0";
+    if (!next.tierRegisterKwh.empty()) {
+        auto &balances = nextTariffField(opening, "tier_register_kwh");
+        for (auto &entry : balances.members) entry.second.text = "0";
+    }
     const auto &independent = declaration.plan.demandReset;
     const auto &clock = independent ? independent->clock : declaration.resetSchedule->clock;
     const auto day = independent ? independent->day : declaration.resetSchedule->day;
