@@ -38,7 +38,10 @@ inline bool nativePublicTickerInvocation(const MarketTickerOptions &options, int
 }
 
 inline bool validDashboardMarketArguments(int argc, const char *const *argv, int latestIndex, bool trades, int hourIndex,
-                                          int fallbackIndex, int dnsIndex, std::string_view dnsServer, int hourOnlyIndex = 0) {
+                                          int fallbackIndex, int dnsIndex, std::string_view dnsServer, int hourOnlyIndex = 0,
+                                          int rewardIndex = 0) {
+    if (!latestIndex && (trades || (!hourOnlyIndex && !rewardIndex))) return false;
+    if (rewardIndex && !nativeMarketArguments(argc, argv, {{rewardIndex, "--allow-public-reward"}})) return false;
     const char *permission=trades ? "--allow-public-trades" : "--allow-public-tickers";
     if (hourOnlyIndex) {
         if (latestIndex || trades || hourIndex ||
@@ -46,7 +49,7 @@ inline bool validDashboardMarketArguments(int argc, const char *const *argv, int
     } else if (hourIndex) {
         if (!nativeMarketArgumentPair(argc, argv, latestIndex, permission, hourIndex, "--allow-public-candles"))
             return false;
-    } else if (!nativeMarketArguments(argc, argv, {{latestIndex, permission}})) {
+    } else if (latestIndex && !nativeMarketArguments(argc, argv, {{latestIndex, permission}})) {
         return false;
     }
     if (fallbackIndex && ((!hourIndex && !hourOnlyIndex) ||

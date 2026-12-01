@@ -19,6 +19,10 @@ inline constexpr uint32_t maxPearlRewardTipHeight = INT32_MAX - 1;
 inline constexpr size_t maxPublicTradeRows=20;
 inline constexpr size_t maxPublicTradeBodyBytes=64*1024;
 inline constexpr unsigned maxPublicRetryAfterSeconds = 3600;
+
+constexpr bool publicHttpAccessDenied(long code) noexcept {
+    return code == 401 || code == 403 || code == 451;
+}
 inline constexpr std::string_view octopusRateRegions = "ABCDEFGHJKLMNP";
 inline constexpr unsigned octopusRatePageSize = 100, octopusMaxUnitRows = 8192, octopusMaxStandingRows = 256;
 inline constexpr unsigned octopusMaxPages(unsigned rows) { return (rows + octopusRatePageSize - 1) / octopusRatePageSize; }

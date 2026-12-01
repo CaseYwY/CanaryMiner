@@ -49,11 +49,14 @@ struct RuntimePreferences {
     MarketRefresh marketRefresh{};
     EconomicMarketTiming economicMarketTiming{};
     bool publicMarketCloudflareDoh = false;
+    bool publicRewardRequested = false;
+    unsigned rewardRefreshSeconds = defaultRewardRefreshSeconds;
     bool operator==(const RuntimePreferences &other) const {
         return workWaitMs == other.workWaitMs && historyEnabled == other.historyEnabled &&
                economicModeRequested == other.economicModeRequested && publicTickersRequested == other.publicTickersRequested &&
                marketRefresh == other.marketRefresh && economicMarketTiming == other.economicMarketTiming &&
-               publicMarketCloudflareDoh == other.publicMarketCloudflareDoh;
+               publicMarketCloudflareDoh == other.publicMarketCloudflareDoh &&
+               publicRewardRequested == other.publicRewardRequested && rewardRefreshSeconds == other.rewardRefreshSeconds;
     }
     bool operator!=(const RuntimePreferences &other) const { return !(*this == other); }
 };
@@ -79,6 +82,9 @@ inline std::string runtimePreferencesJson(const RuntimePreferences &value) {
         (value.economicModeRequested ? ",\n  \"economic_mode_requested\": true" : "") +
         (value.publicTickersRequested ? ",\n  \"public_tickers_requested\": true" : "") +
         (value.publicMarketCloudflareDoh ? ",\n  \"public_market_cloudflare_doh\": true" : "") +
+        (value.publicRewardRequested ? ",\n  \"public_reward_requested\": true" : "") +
+        (value.rewardRefreshSeconds == defaultRewardRefreshSeconds ? "" :
+            ",\n  \"public_reward_refresh_seconds\": " + std::to_string(value.rewardRefreshSeconds)) +
         (value.marketRefresh.latestSeconds == defaultMarketRefreshSeconds ? "" :
             ",\n  \"public_quote_refresh_seconds\": " + std::to_string(value.marketRefresh.latestSeconds)) +
         (value.marketRefresh.hourSeconds == defaultMarketRefreshSeconds ? "" :
@@ -101,7 +107,8 @@ inline bool parseRuntimePreferences(const std::string &text, RuntimePreferences 
     for (const auto &item : root.members)
         if (item.first != "schema_version" && item.first != "work_wait_ms" && item.first != "history_enabled" &&
             item.first != "economic_mode_requested" && item.first != "public_tickers_requested" &&
-            item.first != "public_market_cloudflare_doh" &&
+            item.first != "public_market_cloudflare_doh" && item.first != "public_reward_requested" &&
+            item.first != "public_reward_refresh_seconds" &&
             item.first != "public_quote_refresh_seconds" && item.first != "public_hour_refresh_seconds" &&
             item.first != "public_market_max_attempts" &&
             item.first != "economic_market_refresh_seconds" && item.first != "economic_market_lookback_minutes")
@@ -128,6 +135,10 @@ inline bool parseRuntimePreferences(const std::string &text, RuntimePreferences 
         if (!cloudflare->isBool()) return fail("public_market_cloudflare_doh must be true or false");
         value.publicMarketCloudflareDoh = cloudflare->boolean;
     }
+    if (const auto *reward = root.find("public_reward_requested")) {
+        if (!reward->isBool()) return fail("public_reward_requested must be true or false");
+        value.publicRewardRequested = reward->boolean;
+    }
     const auto bounded = [&](const char *key, unsigned minimum, unsigned maximum, unsigned &target) {
         const auto *item = root.find(key);
         if (!item) return true;
@@ -141,6 +152,8 @@ inline bool parseRuntimePreferences(const std::string &text, RuntimePreferences 
         return fail("public market refresh must be an integer from 1 to 86400 seconds");
     if (!bounded("public_market_max_attempts", minMarketAttempts, maxMarketAttempts, value.marketRefresh.maxAttempts))
         return fail("public market max attempts must be an integer from 1 to 5");
+    if (!bounded("public_reward_refresh_seconds", minRewardRefreshSeconds, maxMarketRefreshSeconds, value.rewardRefreshSeconds))
+        return fail("public reward refresh must be an integer from 60 to 86400 seconds");
     if (!bounded("economic_market_refresh_seconds", minEconomicMarketRefreshSeconds, maxMarketRefreshSeconds,
                  value.economicMarketTiming.refreshSeconds))
         return fail("economic market refresh must be an integer from 60 to 86400 seconds");
@@ -202,7 +215,8 @@ class RuntimePreferencesStore {
         return true;
     }
     bool save(const RuntimePreferences &value, std::string *error) {
-        if (!loaded_ || value.workWaitMs > kMaxWorkWaitMs || !value.marketRefresh.valid() || !value.economicMarketTiming.valid())
+        if (!loaded_ || value.workWaitMs > kMaxWorkWaitMs || !value.marketRefresh.valid() ||
+            !value.economicMarketTiming.valid() || !validRewardRefreshSeconds(value.rewardRefreshSeconds))
             return fail(error, "runtime preferences not loaded or invalid; not saved");
         std::error_code ec;
         if (path_.has_parent_path()) std::filesystem::create_directories(path_.parent_path(), ec);

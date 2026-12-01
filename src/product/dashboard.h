@@ -89,6 +89,7 @@ struct DashModel {
     std::vector<DashLogEntry> logEntries;  // structured provenance when available; raw output is unclassified
     FinancialView finances;
     PublicMarketView publicMarket;
+    PublicMarketView publicReward;
     EnergyView energy;
     AcceptedHistoryView history;
     bool forceResumeActive = false;      // memory-only user override is currently overriding a known pause
@@ -358,9 +359,10 @@ inline std::vector<Line> mainPage(const DashModel &m, size_t w, bool showEvents 
         out.push_back(one(""));
     }
 
-    if (m.publicMarket.enabled) {
-        section(out, m.publicMarket.heading, w);
-        for (const auto &line : m.publicMarket.lines)
+    for (const auto *source : {&m.publicMarket, &m.publicReward}) {
+        if (!source->enabled) continue;
+        section(out, source->heading, w);
+        for (const auto &line : source->lines)
             for (const auto &part : wrapText(line, w)) out.push_back(one(part));
         out.push_back(one(""));
     }

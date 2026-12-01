@@ -1,4 +1,5 @@
 #include "market_reward.h"
+#include "market_reward_sample.h"
 
 #include "civil_time.h"
 #include "exact_decimal.h"
@@ -19,7 +20,6 @@ namespace om {
 namespace {
 
 constexpr uint64_t grainsPerPrl = 100'000'000;
-constexpr uint64_t maxIndexAgeSeconds = 30 * 60;
 constexpr uint64_t emissionBlocks = (4 * 365 * 24 * 60 * 60) / 194;
 constexpr std::string_view legacyRewardArchiveHeader = "CMR1 PearlMainnetTip\n";
 constexpr std::string_view rewardArchiveHeader = "CMR2 PearlMainnetTip\n";
@@ -106,14 +106,12 @@ int reviewError(const char *message, int code = 3) {
 
 std::string renderSubsidy(const PearlSubsidyObservation &sample, uint64_t cutoffUtc,
                           const char *title, const char *cutoffLabel) {
-    std::string fraction = std::to_string(sample.nextBlockGrains % grainsPerPrl);
-    fraction.insert(0, 8 - fraction.size(), '0');
     return std::string(title) + "\nIndexed height: " + std::to_string(sample.tipHeight) +
         "\nBackend tip hash: " + sample.backendTipHash +
         "\nIndexer update UTC: " + std::to_string(sample.indexUpdateUtc) +
         "\n" + cutoffLabel + std::to_string(cutoffUtc) +
         "\nNext block height: " + std::to_string(sample.tipHeight + 1) +
-        "\nNext block subsidy: " + std::to_string(sample.nextBlockGrains / grainsPerPrl) + "." + fraction +
+        "\nNext block subsidy: " + formatPearlSubsidy(sample.nextBlockGrains) +
         " PRL (scheduled consensus subsidy, excluding fees)\n";
 }
 
@@ -181,14 +179,13 @@ std::string renderReconciledSubsidy(const PearlSubsidyObservation &sample, const
 
 // Replay follows the actual request sequence: only an admitted opening tip can
 // select an indexed-height request, and only a successful index reply permits closing.
-bool renderRewardSample(const MarketRewardCapture &capture, uint64_t now, bool saved,
-                        std::string &report, const char *&problem) {
+bool validateRewardSample(const MarketRewardCapture &capture, uint64_t now, MarketRewardReplies &replies,
+                          PearlSubsidyObservation &sample, const char *&problem) {
     using namespace market_detail;
     if (!capture.count || capture.count > capture.receipts.size() || !capture.startedUtc ||
         capture.dnsSelection == MarketDnsSelection::Unrecorded) return false;
     const MarketSampleClock initial{0, capture.startedUtc};
     auto previous = initial;
-    MarketRewardReplies replies;
     for (size_t i = 0; i < capture.count; ++i) {
         const auto &receipt = capture.receipts[i];
         const auto &response = receipt.response;
@@ -219,11 +216,19 @@ bool renderRewardSample(const MarketRewardCapture &capture, uint64_t now, bool s
     }
     if (!problem) {
         if (capture.count != capture.receipts.size()) return false;
-        PearlSubsidyObservation sample;
         problem = reconcileRewardReplies(replies, now, sample);
-        if (!problem) report = renderReconciledSubsidy(sample, replies, saved);
     }
-    if (problem) {
+    return true;
+}
+
+bool renderRewardSample(const MarketRewardCapture &capture, uint64_t now, bool saved,
+                        std::string &report, const char *&problem) {
+    MarketRewardReplies replies;
+    PearlSubsidyObservation sample;
+    if (!validateRewardSample(capture, now, replies, sample, problem)) return false;
+    if (!problem) {
+        report = renderReconciledSubsidy(sample, replies, saved);
+    } else {
         constexpr const char *labels[] = {"Opening status", "Indexed hash", "Closing status"};
         report = std::string("Historical Pearl mainnet sample [subsidy unavailable]\nReason: ") + problem + '\n';
         for (size_t i = 0; i < capture.count; ++i) {
@@ -237,7 +242,7 @@ bool renderRewardSample(const MarketRewardCapture &capture, uint64_t now, bool s
             report += '\n';
         }
     }
-    if (saved) appendMarketDnsEvidence(report, capture.dnsSelection);
+    if (saved) market_detail::appendMarketDnsEvidence(report, capture.dnsSelection);
     return true;
 }
 
@@ -338,6 +343,19 @@ const char *replayCapturedSubsidy(const std::string &bytes, uint64_t now, std::s
 
 }  // namespace
 
+const char *assessMarketReward(const MarketRewardCapture &capture, uint64_t now, PearlSubsidyObservation &sample) {
+    MarketRewardReplies replies;
+    const char *problem = nullptr;
+    return validateRewardSample(capture, now, replies, sample, problem) ? problem :
+        "reward sample clocks or request sequence are invalid";
+}
+
+std::string formatPearlSubsidy(uint64_t grains) {
+    auto fraction = std::to_string(grains % grainsPerPrl);
+    fraction.insert(0, 8 - fraction.size(), '0');
+    return std::to_string(grains / grainsPerPrl) + "." + fraction;
+}
+
 bool nativeMarketRewardInvocation(const MarketRewardOptions &options, int argc, const char *const *argv) {
     using market_detail::nativeMarketArgumentPair;
     if (options.action == MarketRewardAction::Help)
@@ -395,7 +413,7 @@ PearlRewardResult parsePearlBlockbookTip(const std::string &body, uint64_t cutof
     const auto indexUpdateUtc = utcTimestamp(timestamp->text);
     if (!indexUpdateUtc || indexUpdateUtc->second > cutoffUtc ||
         (precision == PearlRewardCutoff::ExactSecond && indexUpdateUtc->second == cutoffUtc && indexUpdateUtc->hasSubsecond) ||
-        cutoffUtc - indexUpdateUtc->second > maxIndexAgeSeconds)
+        cutoffUtc - indexUpdateUtc->second > maxRewardIndexAgeSeconds)
         return {PearlRewardStatus::Stale, {}};
     const auto subsidy = pearlMainnetSubsidyGrains(static_cast<uint32_t>(bestHeight + 1));
     if (!subsidy) return {};

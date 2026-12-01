@@ -15,7 +15,9 @@ enum class MarketTickerSettingsKey {
     EconomicRefreshRange, EconomicLookbackRange, EconomicTimingNext, EconomicTimingNextCompact,
     DnsEntry, DnsTitle, DnsTitleCompact, DnsSystem, DnsCloudflare, DnsChange, DnsSaved, DnsNext,
     RefreshAttempts, RefreshCompactAttempts, RefreshAttemptsChange, RefreshCompactAttemptsChange,
-    RefreshSessionAttempts, RefreshCompactSessionAttempts, RefreshAttemptsPrompt, RefreshAttemptsRange, Count
+    RefreshSessionAttempts, RefreshCompactSessionAttempts, RefreshAttemptsPrompt, RefreshAttemptsRange,
+    RewardEntry, RewardTitle, RewardCompactTitle, RewardRequest, RewardChange, RewardSaved,
+    RewardPermission, RewardBlocked, RewardRefreshChange, Count
 };
 
 inline LocalizedMessage marketTickerSettingsMessage(std::string_view locale, MarketTickerSettingsKey key) {
@@ -52,7 +54,11 @@ inline LocalizedMessage marketTickerSettingsMessage(std::string_view locale, Mar
         "Attempts per cycle {attempts}", "Attempts/cycle {attempts}",
         "Attempts per cycle {before} -> {after}", "Attempts {before}>{after}",
         "Session attempts per cycle {attempts}", "Run attempts {attempts}",
-        "1 to 5 per feed, including the first attempt. Default 3.", "Enter 1 to 5."
+        "1 to 5 per feed, including the first attempt. Default 3.", "Enter 1 to 5.",
+        "Pearl block subsidy [Enter]", "CanaryMiner / Pearl block subsidy", "Pearl subsidy",
+        "Request [{request}]", "Request {before} -> {after}", "Subsidy saved.",
+        "Next run requires --allow-public-reward.", "--no-market blocks subsidy polling.",
+        "Refresh {before} -> {after} s"
     }};
     const auto index=static_cast<size_t>(key);
     if(index>=messages.size())return {};

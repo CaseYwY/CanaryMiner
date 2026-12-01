@@ -168,6 +168,7 @@ def main(cli_path, fixture, enabled, sample_only):
 
         ticker = "--allow-public-tickers"
         trades = "--allow-public-trades"
+        reward = "--allow-public-reward"
         hour_only = "--allow-public-hour-only"
         dashboard_dns = "--market-dns-server"
         dns_help = f"{dashboard_dns} IP|system|cloudflare-doh"
@@ -176,6 +177,10 @@ def main(cli_path, fixture, enabled, sample_only):
         hour_only_parent = "--allow-public-hour-only requires the Dashboard parent"
         hour_only_once = "--allow-public-hour-only is accepted once without a value"
         dashboard_refusals = (
+            ([reward, reward], "--allow-public-reward is accepted once without a value"),
+            ([reward + "=true"], "--allow-public-reward is accepted once without a value"),
+            ([reward, "--worker-child"], "--allow-public-reward requires the Dashboard parent"),
+            (["--pass", reward, dashboard_dns, resolver], dns_required),
             ([trades, trades], "--allow-public-trades is accepted once, for run only"),
             ([trades + "=true"], "--allow-public-trades takes no value"),
             ([ticker, trades], "cannot be combined with --allow-public-tickers"),
@@ -219,7 +224,7 @@ def main(cli_path, fixture, enabled, sample_only):
             run_help = call("run", "--help")
             assert run_help.returncode == 0 and trades in run_help.stdout and hour_only in run_help.stdout
             assert any(allow in line and "with either quote flag" in line for line in run_help.stdout.splitlines())
-            assert dns_help in run_help.stdout
+            assert dns_help in run_help.stdout and reward in run_help.stdout
             full_help = call("run", "--help-all")
             assert full_help.returncode == 0 and dns_help in full_help.stdout
             positive = call("run", ticker, allow, dashboard_dns, resolver, "--help")
@@ -228,6 +233,7 @@ def main(cli_path, fixture, enabled, sample_only):
             for flags in ([ticker, allow, fallback, dashboard_dns, resolver],
                           [trades, allow, fallback, dashboard_dns, resolver],
                           [hour_only], [fallback, hour_only, dashboard_dns, resolver],
+                          [reward], [reward, dashboard_dns, resolver], [reward, hour_only], [reward, ticker],
                           [hour_only, dashboard_dns, "system"],
                           ["--no-market", hour_only]):
                 admitted = subprocess.run([cli, "run", "--algo", "pearl-pow", "--pool", "kryptex",
@@ -240,7 +246,8 @@ def main(cli_path, fixture, enabled, sample_only):
                 else:
                     assert admitted.returncode == 97 and "FORBIDDEN_DEVICE_SETUP" in admitted.stderr, admitted
                 assert resolver not in admitted.stdout + admitted.stderr
-            for args in (("--allow-public-ticker\uff53", dashboard_dns, resolver),
+            for args in (("--allow-public-rewar\uff44", dashboard_dns, resolver),
+                         ("--allow-public-ticker\uff53", dashboard_dns, resolver),
                          ("--allow-public-trade\uff53", dashboard_dns, resolver),
                          ("--allow-public-hour-onl\uff59", dashboard_dns, resolver),
                          (ticker, "\u00ad-market-dns-server", resolver),
@@ -251,6 +258,8 @@ def main(cli_path, fixture, enabled, sample_only):
             for command in ("status", "version", "settings", "list-devices", "selftest"):
                 rejected = call(command, dashboard_dns, resolver)
                 assert rejected.returncode == 2 and "--market-dns-server is for run only" in rejected.stderr
+                rejected = call(command, reward)
+                assert rejected.returncode == 2 and f"{reward} is for run only" in rejected.stderr
                 rejected = call(command, hour_only)
                 assert rejected.returncode == 2 and f"{hour_only} is for run only" in rejected.stderr
             for alias in ("--version", "--list-devices"):

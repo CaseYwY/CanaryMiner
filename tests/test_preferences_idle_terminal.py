@@ -21,7 +21,8 @@ def main():
     cli, held_read, held_write, lost_ack, ordinary = [Path(p).resolve() for p in sys.argv[1:6]]
     cases = (('read-q', held_read), ('read-signal', held_read), ('write-q', held_write),
              ('lost-ack', lost_ack), ('missing-helper', None), ('malformed-ui', ordinary),
-             ('market-refresh', ordinary), ('economic-timing', ordinary), ('market-dns', ordinary))
+             ('market-refresh', ordinary), ('economic-timing', ordinary), ('market-dns', ordinary),
+             ('public-reward', ordinary))
     for name, helper in cases:
         with tempfile.TemporaryDirectory(prefix='canary-preferences-idle-') as directory:
             root = Path(directory)
@@ -38,6 +39,11 @@ def main():
             invalid = '{"schema_version":99,"private":"fixture.private-original-must-stay-private"}'
             if name == 'malformed-ui':
                 target.write_text(invalid)
+            if name == 'public-reward':
+                runtime = state / 'runtime-preferences.json'
+                original_runtime = dict(schema_version=1, work_wait_ms=7, history_enabled=False,
+                                        public_market_max_attempts=4, public_quote_refresh_seconds=71)
+                runtime.write_text(json.dumps(original_runtime))
             master, slave = pty.openpty()
             fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 30, 100, 0, 0))
             child = subprocess.Popen([str(binary), 'settings', '--config', str(config)], stdin=slave,
@@ -146,6 +152,35 @@ def main():
                     os.write(master, b'q')
                     child.wait(timeout=4)
                     assert child.returncode == 0 and not target.exists()
+                elif name == 'public-reward':
+                    wait(lambda: b'CanaryMiner / Settings' in transcript)
+                    transcript = b''
+                    os.write(master, b'\x1b[C' * 3 + b'\t' + b'\x1b[B' * 6 + b'\r')
+                    wait(lambda: b'CanaryMiner / Pearl block subsidy' in transcript and b'Request [off]' in transcript)
+                    assert b'Refresh 300 s' in transcript and b'--allow-public-reward' in transcript and b'--no-market' in transcript
+                    transcript = b''
+                    os.write(master, b' \t\r59\r')
+                    wait(lambda: b'Enter 60 to 86400 s.' in transcript)
+                    transcript = b''
+                    os.write(master, b'\x1b')
+                    wait(lambda: b'> Refresh 300 s' in transcript)
+                    transcript = b''
+                    os.write(master, b'\r61\rv')
+                    wait(lambda: b'Request off -> on' in transcript and b'Refresh 300 -> 61 s' in transcript)
+                    assert runtime.read_text() == json.dumps(original_runtime)
+                    os.write(master, b'\r')
+                    wait(lambda: b'Subsidy saved.' in transcript)
+                    assert json.loads(runtime.read_text()) == dict(original_runtime, public_reward_requested=True,
+                                                                   public_reward_refresh_seconds=61)
+                    transcript = b''
+                    os.write(master, b'\x1b')
+                    wait(lambda: b'CanaryMiner / Settings' in transcript)
+                    transcript = b''
+                    os.write(master, b'\r')
+                    wait(lambda: b'> Request [on]' in transcript and b'Refresh 61 s' in transcript)
+                    os.write(master, b'q')
+                    child.wait(timeout=4)
+                    assert child.returncode == 0 and not target.exists()
                 elif name in ('missing-helper', 'malformed-ui'):
                     wait(lambda: child.poll() is not None)
                     assert child.returncode == 3
@@ -185,7 +220,7 @@ def main():
                 for other in ('runtime-preferences.json', 'game-preferences.json', 'pool-security-preferences.json',
                               'language-preferences.json', 'manual-market-preferences.json',
                               'electricity-preferences.json', 'tariff-declaration.json'):
-                    if name in ('market-refresh', 'economic-timing', 'market-dns') and other == 'runtime-preferences.json':
+                    if name in ('market-refresh', 'economic-timing', 'market-dns', 'public-reward') and other == 'runtime-preferences.json':
                         continue
                     assert not (state / other).exists(), name + ': unrelated preference was written'
             finally:
@@ -197,7 +232,7 @@ def main():
                         child.kill()
                         child.wait(timeout=3)
                 os.close(master)
-    print('preferences_idle_terminal: six idle ownership cases plus market intervals, DNS and economic timing')
+    print('preferences_idle_terminal: six idle ownership cases plus market intervals, DNS, economic timing and block subsidy')
 
 
 if __name__ == '__main__':

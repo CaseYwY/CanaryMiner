@@ -25,16 +25,15 @@ callback or native kernel/trust stall into a hard exit-time guarantee.
 one delivered during cancellation. Neither a second feed, an economic refresh nor a newer generation may revive that owner;
 retained original quotes remain stopped references, not current authority. The helper's retained quarantine is module-local.
 
-The supervisor constructs at most one optional sink for a dashboard parent, not one per GPU or child retry. `--no-market`,
+The Dashboard parent may own one price and hour source and one Pearl subsidy source. Both serve all GPUs. `--no-market`,
 plain mode and an already requested stop prevent construction. A signal raised during factory/start admission prevents
 source activation/worker revival. Failed or thrown admission uses fixed non-private notices and never silently falls back
 to another source. The sink is revoked with intent before worker drain and joined afterward; no source data enters public
 stats or the worker command/protocol/donation paths. Optional market joining follows the actual controlled-fleet `stop`
 settlement callback too, not merely a reported worker exit or memory-only revocation.
 
-Public requests and saved enabled manual references cannot silently mix. If both are requested at parent startup, no public
-factory is called and both reference projections are withheld with an explicit source-conflict notice. Existing manual
-files/times remain untouched. While a public source is requested for this parent, enabling manual references through the
+With manual mode enabled, requesting public price or hourly data withholds both quote sources and reports the conflict.
+If the subsidy is the only public source requested, the Dashboard keeps the manual quote and withholds the subsidy. While a public source is requested for this parent, enabling manual references through the
 live manual-save path refuses before store writes or live replacement; changing the selected source requires a new explicit parent.
 Disabling a manual declaration does not start public polling in the current parent. With neither a saved public request
 nor a supplied public factory, the manual display follows its saved settings.
@@ -50,6 +49,7 @@ Open **Settings → Market and timing → Public feed readiness** and use Tab or
 | MEXC `PEARLUSDT` | Primary Pearl one-hour minute closes |
 | Coinbase `USDT-USD` | Primary USDT/USD one-hour minute closes |
 | Kraken `USDTUSD` | Optional one-hour FX fallback for a verified Coinbase gap |
+| Pearl Blockbook | Next block consensus subsidy at the verified mainnet tip |
 
 The review shows HTTPS build availability, launch requirements and whether `--no-market` suppresses the current launch.
 Narrow terminals summarize the requirements for each role. At 60 columns and wider the view spells out the flags.
@@ -149,7 +149,7 @@ one-hour view. This trade reference is for display. Economic mode defaults off.
 
 Open **Settings > Market and timing > Market DNS**, choose **System DNS** or **Cloudflare DoH**, then press **V** to review and **Enter** to save. New preferences and old preference files without the setting use System DNS. Saving takes effect on the next authorized Dashboard market launch.
 
-For one launch, use `--market-dns-server system`, `--market-dns-server cloudflare-doh` or `--market-dns-server IP` alongside `--allow-public-tickers`, `--allow-public-trades` or `--allow-public-hour-only`. A custom resolver must be a unicast IPv4 or unscoped IPv6 address on port 53. The override takes precedence over the saved choice for that session, including refreshes, retries and any separately authorized candles. See the [fixed encrypted resolver](#choose-a-resolver-for-one-public-sample) for endpoint details.
+For one launch, use `--market-dns-server system`, `--market-dns-server cloudflare-doh` or `--market-dns-server IP` alongside `--allow-public-tickers`, `--allow-public-trades`, `--allow-public-hour-only` or `--allow-public-reward`. A custom resolver must be a unicast IPv4 or unscoped IPv6 address on port 53. The override takes precedence over the saved choice for that session, including refreshes, retries and any separately authorized candles. See the [fixed encrypted resolver](#choose-a-resolver-for-one-public-sample) for endpoint details.
 
 Latest-price launches still require a saved public ticker request. The parent passes the resolver only to the public data helper and consumes the command-line option before launching mining workers. A custom address remains visible to people who can inspect the parent's command line. The helper still checks the provider's public address, HTTPS certificate and hostname.
 
@@ -603,6 +603,37 @@ version 11 for the implied end and version 12 for an explicitly selected or batc
 Earlier archives still replay with their original output. Embedded hours with DNS selection
 require an updated reader for combined and batch reviews. Opening a local file uses the
 saved responses and sends no DNS or HTTPS requests.
+
+### Show the next Pearl subsidy on the Dashboard
+
+Open **Settings → Market and timing → Pearl block subsidy**, turn on **Request**,
+and save through **Review**. In a build with public HTTPS enabled, add
+`--allow-public-reward` to the next ordinary Dashboard launch. For example:
+
+```text
+canary-miner run --allow-public-reward
+```
+
+The request defaults off. Choose a refresh interval from 60 to 86,400 seconds
+(default 300). Each cycle queries the Pearl Blockbook status, the indexed hash at
+the reported height, and the closing status within a single 15-second budget.
+The Dashboard shows the scheduled subsidy in PRL for the indicated next height,
+with the closing observation and index update times in UTC. The amount excludes
+transaction fees and is independent of the economic-mode setting.
+
+A rejected sample replaces the amount with its reason. An observation older
+than 120 seconds or an index update older than 30 minutes expires, so the
+default interval can show an unavailable value between successful cycles.
+A provider delay pauses further requests. If the closing response completes a
+valid sample, its subsidy stays visible until expiry. Consecutive HTTP 429
+responses without a Retry-After double the wait, up to one hour or the configured
+interval if longer. HTTP 401, 403 and 451, a capped delay, or a provider stop
+whose details expired with the request end automatic refresh for the session.
+
+Ticker and hourly permissions can be added independently. The same Dashboard
+DNS setting applies to the authorized feeds. Manual mode, an unreadable manual
+source preference, `--no-market`, and a plain or redirected launch all withhold
+the subsidy requests. Source and interval edits take effect on the next launch.
 
 ### Review the next Pearl mainnet subsidy
 

@@ -161,6 +161,7 @@ class RuntimePreferencesSchemaTests(unittest.TestCase):
             self.assertEqual(validate({'schema_version': 1, 'work_wait_ms': number, 'history_enabled': False}, schema, schema), [])
         self.assertIs(schema['properties']['economic_mode_requested']['default'], False)
         self.assertIs(schema['properties']['public_tickers_requested']['default'], False)
+        self.assertIs(schema['properties']['public_reward_requested']['default'], False)
         self.assertIs(schema['properties']['public_market_cloudflare_doh']['default'], False)
         for field in ('public_quote_refresh_seconds', 'public_hour_refresh_seconds'):
             self.assertEqual(schema['properties'][field]['default'], 60)
@@ -170,6 +171,7 @@ class RuntimePreferencesSchemaTests(unittest.TestCase):
                 self.assertTrue(validate({'schema_version': 1, field: invalid}, schema, schema))
         for field, low, default, high in (
             ('public_market_max_attempts', 1, 3, 5),
+            ('public_reward_refresh_seconds', 60, 300, 86400),
             ('economic_market_refresh_seconds', 60, 3600, 86400),
             ('economic_market_lookback_minutes', 1, 480, 719),
         ):
@@ -181,11 +183,13 @@ class RuntimePreferencesSchemaTests(unittest.TestCase):
         for requested in (True, False):
             self.assertEqual(validate({'schema_version': 1, 'economic_mode_requested': requested}, schema, schema), [])
             self.assertEqual(validate({'schema_version': 1, 'public_tickers_requested': requested}, schema, schema), [])
+            self.assertEqual(validate({'schema_version': 1, 'public_reward_requested': requested}, schema, schema), [])
             self.assertEqual(validate({'schema_version': 1, 'public_market_cloudflare_doh': requested}, schema, schema), [])
         for bad in ({}, {'schema_version': 2}, {'schema_version': 1, 'work_wait_ms': -1},
                     {'schema_version': 1, 'work_wait_ms': 1001}, {'schema_version': 1, 'work_wait_ms': True},
                     {'schema_version': 1, 'economic_mode_requested': 0},
                     {'schema_version': 1, 'public_tickers_requested': 'on'},
+                    {'schema_version': 1, 'public_reward_requested': 1},
                     {'schema_version': 1, 'public_market_cloudflare_doh': 'cloudflare-doh'},
                     {'schema_version': 1, 'public_market_cloudflare_doh': 1},
                     {'schema_version': 1, 'history_enabled': 1}, {'schema_version': 1, 'wallet': 'synthetic'}):

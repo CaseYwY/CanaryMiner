@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import select
 import shutil
 import struct
@@ -11,6 +12,7 @@ import tempfile
 import time
 
 from test_market_trade_review_cli import gate_body, gate_row, kraken_body
+from test_market_reward_cli import PUBLIC_HEIGHT, REQUEST_SEQUENCE, TIP_HASH, expected_subsidy, status
 
 
 def main():
@@ -25,15 +27,19 @@ def main():
     checks = 0
 
     def session(root, work, disabled=False, hour=False, resolver=None, trades=False, fallback_mode=None,
-                hour_only=False, hour_unavailable=False, saved_doh=False, saved_attempts=None):
+                hour_only=False, hour_unavailable=False, saved_doh=False, saved_attempts=None,
+                reward_mode=None, reward_update_utc=None, redirect_stdin=False):
         nonlocal checks
         executable = fixture
-        if hour or hour_only:
+        if hour or hour_only or reward_mode:
             installed = root / 'installed'
             installed.mkdir(parents=True)
             executable = Path(shutil.copy2(fixture, installed / fixture.name))
             shutil.copy2(helper_fixture, installed / 'canary_public_json_worker')
             shutil.copy2(preference_fixture, installed / 'canary_preferences_worker')
+        if reward_mode:
+            (installed / 'reward-response.json').write_text(json.dumps(status(PUBLIC_HEIGHT, reward_update_utc)), encoding='ascii')
+            (installed / 'reward-indexed.json').write_text(json.dumps({'blockHash': TIP_HASH}), encoding='ascii')
         if trades:
             now = int(time.time())
             (installed / 'trade-response-7.json').write_bytes(gate_body(gate_row(now - 3)))
@@ -42,8 +48,12 @@ def main():
             (installed / 'candle-scenario').write_text(fallback_mode, encoding='ascii')
         runtime_preferences = root / 'runtime-preferences.json'
         saved = None
-        if saved_doh or saved_attempts is not None:
+        if saved_doh or saved_attempts is not None or reward_mode:
             values = {'schema_version': 1}
+            if reward_mode:
+                values.update(public_reward_requested=True, history_enabled=False)
+                if reward_mode == '--reward-and-ticker-fixture':
+                    values['public_tickers_requested'] = True
             if saved_doh:
                 values['public_market_cloudflare_doh'] = True
             if saved_attempts is not None:
@@ -57,23 +67,27 @@ def main():
         if resolver:
             assert hour or hour_only
             options.append(resolver)
+        if reward_mode:
+            options = [reward_mode]
         master, slave = pty.openpty()
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 60, 120, 0, 0))
 
         def own_terminal():
             os.setsid()
-            fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+            fcntl.ioctl(1, termios.TIOCSCTTY, 0)
 
-        child = subprocess.Popen([executable, str(root), *options], stdin=slave, stdout=slave, stderr=slave, preexec_fn=own_terminal)
+        child = subprocess.Popen([executable, str(root), *options], stdin=subprocess.DEVNULL if redirect_stdin else slave,
+                                 stdout=slave, stderr=slave, preexec_fn=own_terminal)
         os.close(slave)
         transcript = b''
 
         def until(needle, fresh=False):
             nonlocal transcript
+            markers = (needle,) if isinstance(needle, bytes) else needle
             if fresh:
                 transcript = b''
             deadline = time.monotonic() + 10
-            while needle not in transcript:
+            while not any(marker in transcript for marker in markers):
                 if time.monotonic() >= deadline:
                     raise AssertionError(f'native public-reference terminal did not show {needle!r}: {transcript[-3000:]!r}')
                 readable, _, _ = select.select([master], [], [], 0.1)
@@ -102,6 +116,8 @@ def main():
                     except OSError as error:
                         raise AssertionError('native fixture closed before worker admission') from error
             work(send, until)
+            if redirect_stdin:
+                child.terminate()  # The fixture handles SIGTERM through the same stop flag as SIGINT.
             child.wait(timeout=8)
             assert child.returncode == 0
             counts = json.loads((root / 'result.json').read_text())
@@ -144,7 +160,8 @@ def main():
         assert counts['factories'] == counts['starts'] == counts['joins'] == 1 and counts['fetches'] == 2 and counts['views'] > 0
         checks += 1
         libc = os.confstr('CS_GNU_LIBC_VERSION') if 'CS_GNU_LIBC_VERSION' in os.confstr_names else None
-        if libc and tuple(map(int, libc.split()[1].split('.')[:2])) >= (2, 40):
+        installed_public_supported = libc and tuple(map(int, libc.split()[1].split('.')[:2])) >= (2, 40)
+        if installed_public_supported:
             resolver = '192.168.50.53'
 
             def public_hour(send, until, expect_latest=True):
@@ -261,6 +278,73 @@ def main():
             'enabled': True, 'fx_enabled': False, 'prl_usdt': '3', 'prl_as_of_utc': int(time.time()), 'usdt_usd': '', 'fx_as_of_utc': 0,
             'confirmed_utc': int(time.time()), 'validity_seconds': 3600, 'max_fx_skew_seconds': 30,
         }
+        for name, mode, manual_bytes in (
+            ('reward-only', '--reward-fixture', None),
+            ('reward-redirected-stdin', '--reward-fixture', None),
+            ('reward-and-ticker', '--reward-and-ticker-fixture', None),
+            ('reward-manual-on', '--reward-fixture', json.dumps(manual).encode()),
+            ('reward-manual-unknown', '--reward-fixture', b'{invalid manual configuration'),
+            ('reward-no-market', '--reward-suppressed-fixture', None),
+        ):
+            redirected = name == 'reward-redirected-stdin'
+            active_reward = manual_bytes is None and mode != '--reward-suppressed-fixture' and not redirected
+            if active_reward and not installed_public_supported:
+                continue
+            state = root / name
+            state.mkdir()
+            path = state / 'manual-market-preferences.json'
+            if manual_bytes is not None:
+                path.write_bytes(manual_bytes)
+            started = int(time.time())
+            updated = started - 3
+            reward_title = b'PEARL MAINNET BLOCK SUBSIDY'
+            value = f'Next block subsidy: {expected_subsidy(PUBLIC_HEIGHT)} | next height {PUBLIC_HEIGHT + 1}'.encode()
+            ticker = b'Latest PRL/USD reference: 2.45'
+            both = mode == '--reward-and-ticker-fixture'
+
+            def reward_dashboard(send, until):
+                if redirected:
+                    until((value, b'Pearl block subsidy request saved. Polling unavailable in this build.'))
+                    return
+                if active_reward:
+                    until(value)
+                    if both:
+                        until(ticker)
+                    text = until(f'index update UTC: {updated}'.encode())
+                    frames = [frame for frame in text.split(b'\x1b[H') if reward_title in frame and value in frame
+                              and (ticker in frame) == both and b'Blockbook Pearl mainnet | tip/hash/tip verified' in frame]
+                    assert frames, (name, text[-3000:])
+                    time_fields = re.search(rb'Closing observation UTC: (\d+) \| index update UTC: (\d+)', frames[-1])
+                    assert time_fields and started <= int(time_fields[1]) <= time.time() and int(time_fields[2]) == updated
+                    assert b'PRODUCTION AND REFERENCE VALUATION' not in text and b'Estimated net' not in text
+                    if name == 'reward-only':
+                        send(b's')
+                        until(b'CanaryMiner / Settings', True)
+                        send(b'\x1b[C' * 3 + b'\t\r')
+                        until(b'Manual/offline market', True)
+                        send(b' \t\r2.5\r\tnv\r')
+                        until(b'Public references requested for this parent', True)
+                        assert not path.exists()
+                else:
+                    text = until(b'Pearl block subsidy withheld' if name == 'reward-manual-on' else
+                                 b'Manual source state unavailable' if name == 'reward-manual-unknown' else b'Current ')
+                    assert reward_title not in text and value not in text
+                send(b'q')
+
+            counts = session(state, reward_dashboard, saved_doh=True, reward_mode=mode, reward_update_utc=updated,
+                             redirect_stdin=redirected)
+            installed = state / 'installed'
+            requests = installed / 'reward-requests'
+            seen = requests.read_text().splitlines() if requests.exists() else []
+            assert seen == (REQUEST_SEQUENCE if active_reward else []), (name, seen)
+            assert counts['reward_factories'] == counts['reward_starts'] == counts['reward_joins'] == int(active_reward), (name, counts)
+            assert counts['reward_revoked'] == active_reward and (counts['reward_views'] > 0) == active_reward, (name, counts)
+            assert counts['starts'] == counts['joins'] == int(both), (name, counts)
+            resolvers = installed / 'resolver-requests'
+            assert (resolvers.read_text().splitlines() if resolvers.exists() else []) == (['cloudflare-doh'] * 3 if active_reward else [])
+            assert not any((installed / log).exists() for log in ('ticker-requests', 'candle-requests', 'trade-requests'))
+            assert (path.read_bytes() if path.exists() else None) == manual_bytes
+            checks += 7
         for name in ('conflict', 'disabled', 'hour-unavailable-conflict'):
             disabled = name == 'disabled'
             state = root / name
