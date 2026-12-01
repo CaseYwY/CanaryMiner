@@ -10,7 +10,7 @@ import subprocess
 import sys
 import tempfile
 
-from test_meter_bill_named_cli import BUNDLE, HOUR, SCOPE, named, plan, register, utc
+from test_meter_bill_named_cli import BUNDLE, HOUR, SCOPE, interval, named, plan, register, utc
 
 
 PRODUCT = 'AGILE-FLEX-22-11-25'
@@ -120,9 +120,64 @@ def main(cli, bundle):
         def reject(result, reason):
             assert result.returncode == 3 and not result.stdout and reason in result.stderr, result
 
+        def compare(base, mining, *extra, cutoff=OBSERVED):
+            return run('--tariff', tariff.name, '--without-mining', base.name, '--with-mining', mining.name,
+                       '--octopus-rates', rate_file.name, '--as-of-utc-ms', str(cutoff), *extra)
+
         write(tariff, declaration)
         write(meter, readings)
         write(rate_file, snapshot)
+        scenario = root / 'private scenario.json'
+        points = readings['register_readings']
+        rows = [{'interval_start': timestamp(a['utc_ms']), 'interval_end': timestamp(b['utc_ms']),
+                 'consumption': float(Decimal(b['imported_kwh']) - Decimal(a['imported_kwh']))}
+                for a, b in zip(points, points[1:])]
+        # At -12p, 0.015 and 0.025 bill equally. At -9p, increasing 0.005 to 0.015 bills 0.02 kWh more.
+        rows[0]['consumption'] = 0.025
+        rows[3]['consumption'] = 0.015
+        bundle_input = dict(schema_version=3, scope=SCOPE, end_utc_ms=END, observed_utc_ms=OBSERVED,
+                            consumption=rows)
+        write(scenario, bundle_input)
+        originals = {path: path.read_bytes() for path in (tariff, meter, rate_file, scenario)}
+        delta = Decimal('-0.0018')
+        for base, mining, base_total, mining_total, change in (
+                (meter, scenario, total, total + delta, delta), (scenario, meter, total + delta, total, -delta)):
+            result = compare(base, mining)
+            assert result.returncode == 0 and not result.stderr, result
+            for fragment in ('Historical Octopus Agile', f'Payment method: {PAYMENT}', f'Supply cycle [{BEGIN}, {END}) UTC ms',
+                             f'Rates observed {OBSERVED}', f'Without mining: {base_total:.6f} GBP',
+                             f'With mining: {mining_total:.6f} GBP', f'Incremental charge: {change:.6f} GBP',
+                             'supplied cumulative import registers', 'supplied half-hour import bundle'):
+                assert fragment in result.stdout, (fragment, result)
+        assert all(path.read_bytes() == value for path, value in originals.items())
+        late_confirmation = dict(declaration, confirmed_utc=OBSERVED // 1000 + 1)
+        write(tariff, late_confirmation)
+        single = review()
+        compared = compare(meter, scenario)
+        assert single.returncode == compared.returncode == 0, (single, compared)
+        assert f'Cycle estimate at closing {total:.6f} GBP' in single.stdout
+        assert f'Without mining: {total:.6f} GBP' in compared.stdout
+        write(tariff, dict(declaration, confirmed_utc=253402300799))
+        for refused in (review(), compare(meter, scenario)):
+            reject(refused, 'local clock precedes the review')
+        write(tariff, declaration)
+        for extra in (('--cycles', '1'), ('--allow-public-rates',), ('--invoice', meter.name),
+                      ('--save-review', 'unexpected.cmr')):
+            result = compare(meter, scenario, *extra)
+            assert result.returncode == 2 and not result.stdout, result
+        assert not (root / 'unexpected.cmr').exists()
+        reject(compare(meter, scenario, cutoff=END-1), 'complete elapsed supply cycle')
+        reject(compare(meter, scenario, cutoff=253402300799999), 'invalid historical review cutoff')
+        reject(compare(meter, scenario, cutoff=OBSERVED-1), 'rates observed after the review cutoff')
+        for invalid, reason in ((dict(bundle_input, scope='other-meter'), 'scope'),
+                                (dict(bundle_input, consumption=rows[1:]), 'without gaps'),
+                                (dict(bundle_input, consumption=rows[:-1], end_utc_ms=END-HALF_HOUR), 'complete selected supply cycle'),
+                                (dict(bundle_input, observed_utc_ms=OBSERVED+1), 'consumption observed after'),
+                                (interval(BEGIN, END), 'requires half-hour import quantities'),
+                                (register([(BEGIN, '0'), (END, '0')]), 'rounding')):
+            write(scenario, invalid)
+            reject(compare(meter, scenario), reason)
+        scenario.unlink()
         encoded = rate_file.read_bytes()
         scientific = encoded.replace(b'"value_inc_vat":43.125', b'"value_inc_vat":4.3125E+1')
         scientific = scientific.replace(b'"value_exc_vat":31.51', b'"value_exc_vat":3151e-2')
@@ -226,6 +281,9 @@ def main(cli, bundle):
         write(tariff, go)
         write(meter, readings)
         write(rate_file, go_snapshot)
+        comparison = compare(meter, meter)
+        assert comparison.returncode == 0 and f'Without mining: {total:.6f} GBP' in comparison.stdout, comparison
+        assert 'Incremental charge: 0.000000 GBP' in comparison.stdout
         saved = review('--save-review', 'go.cmr')
         assert saved.returncode == 0 and not saved.stderr, saved
         assert 'Octopus Go public rate snapshot' in saved.stdout and '3 published price intervals' in saved.stdout
@@ -281,6 +339,9 @@ def main(cli, bundle):
             count = 2 if method == PAYMENT else 1
             assert f'{count} published price intervals including VAT' in saved.stdout, saved
             assert f'Cycle estimate at closing {expected_total:.6f} GBP' in saved.stdout, saved
+            comparison = compare(meter, meter)
+            assert comparison.returncode == 0 and f'With mining: {expected_total:.6f} GBP' in comparison.stdout, comparison
+            assert f'Payment method: {method}\n' in comparison.stdout, comparison
             opened = run('--open-review', flex_archive)
             assert opened.returncode == 0 and opened.stdout == saved.stdout and not opened.stderr, opened
 
@@ -306,6 +367,25 @@ def main(cli, bundle):
         flexible['plan']['product'] = 'VAR-22-11-02'
         write(tariff, flexible)
         reject(review(), 'tariff declaration is unsuitable')
+
+        # A 25-hour London day has 50 half hours and one standing charge. The exact difference
+        # rounds to zero even though the two displayed bills differ by one millionth of a pound.
+        begin, end = utc('2023-10-28T23:00:00'), utc('2023-10-30T00:00:00')
+        autumn = copy.deepcopy(go)
+        autumn['confirmed_utc'] = begin // 1000
+        autumn['opening'].update(cycle_begin_utc_ms=begin, through_utc_ms=begin, cycle_end_utc_ms=end)
+        autumn['plan']['revisions'][0].update(begin_utc_ms=begin, end_utc_ms=end, published_utc_ms=begin)
+        write(tariff, autumn)
+        write(rate_file, {**go_snapshot, 'observed_utc_ms': end,
+                          'unit_rate_pages': pages([row(begin, end, 0.004)]),
+                          'standing_charge_pages': pages([row(begin, end, 25, PAYMENT)])})
+        for path, quantity in ((meter, '0.01'), (scenario, '0.02')):
+            write(path, register([(begin, '0')] + [(begin + n * HALF_HOUR, quantity) for n in range(1, 51)]))
+        result = compare(meter, scenario, cutoff=end)
+        assert result.returncode == 0 and not result.stderr, result
+        for expected in ('Without mining: 0.250000 GBP', 'With mining: 0.250001 GBP', 'Incremental charge: 0.000000 GBP'):
+            assert expected in result.stdout, result
+    print('Historical load comparison: mixed inputs, signed difference before display rounding, both London clock changes')
     print('Octopus Flexible CLI: dated prices, both payment methods, observed bounds and archive replay')
     print(f'Octopus Agile CLI: {SLOTS} half hours, 31 London days, exact signed prices, standing changes, and archive replay')
     print('Octopus Go CLI: multi-hour price intervals, clipped bounds, standing change, exact bill and archive replay')

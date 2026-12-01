@@ -987,6 +987,31 @@ export payout. Restricted-credit tariffs show the full cash due at closing after
 The command reads local files, prints the estimate and leaves the economic-mode setting at its saved value.
 Economic mode defaults to off.
 
+#### Compare a completed Octopus billing cycle
+
+To estimate the extra cost of mining during a past cycle, supply the saved Agile, Go or Flexible
+rate capture and two sets of half-hour import quantities for the same whole meter. For example:
+
+```sh
+canary-miner meter-bill --tariff march-tariff.json --octopus-rates march-rates.json --without-mining household-registers.csv --with-mining household-plus-miner.json --as-of-utc-ms 1680307200000
+```
+
+The example's cutoff is 1 April 2023 at 00:00 UTC, one hour after the March billing cycle closed
+in London. Choose a cutoff at or after the observations in your own files. You can confirm the
+local tariff declaration afterward, up to the time you run the review. The tariff opening,
+both scenarios and the captured price window must cover the same complete supply cycle. Each
+scenario accepts cumulative import registers in JSON or CSV, or a local schema 3 Octopus
+consumption bundle. Supply a quantity for every UTC half hour, including zero-use periods.
+Each scenario represents your chosen whole-meter load, which can include a modeled household or
+miner. The report identifies each input format, the payment method in the rate capture and its observation time.
+
+The command rounds each scenario's quantity per half hour to 0.01 kWh, ties to even, and applies
+the captured rate including VAT. Both bills include the same standing charges. It subtracts the
+two exact bills before displaying the incremental charge in GBP. A rise in load during
+negative-price periods can reduce the calculated bill. This historical comparison reads local
+files and covers one closed cycle. For a forecast using average watts or several cycles, use
+the load-profile command above without a captured rate file.
+
 #### Compare loads across supply cycles
 
 Add `--cycles N` to select 1–12 supply cycles. The first starts at the saved opening's

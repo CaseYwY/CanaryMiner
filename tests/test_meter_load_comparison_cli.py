@@ -69,6 +69,10 @@ def main(cli):
                 assert lines == [f"{label}: {amount} {currency}" for label, amount in zip(
                     ("Without mining", "With mining", "Incremental charge"), expected)], result.stdout
 
+        help_text = run(("--help",), 0).stdout
+        assert "Load forecast: both modeled power files" in help_text
+        assert "Historical comparison: add --octopus-rates FILE" in help_text
+
         # The baseline spans both registers in one row. Mining crosses only the peak threshold.
         compare(separate, baseline, mining, (120, 200, 80))
         compare(separate, mining, baseline, (200, 120, -80))
@@ -152,10 +156,11 @@ def main(cli):
             run(options[:index] + options[index + 2:], 2)
             run(options + options[index:index + 2], 2)
         for extra in (("--intervals", mining_file), ("--invoice", mining_file), ("--prepaid", mining_file),
-                      ("--octopus-rates", tariff), ("--allow-public-rates",), ("--open-review", tariff),
+                      ("--octopus-rates", tariff, "--cycles", "1"), ("--allow-public-rates",), ("--open-review", tariff),
                       ("--save-review", "private-file-out.cmr"), ("--save-tariff", "private-file-out.json"),
                       ("--roll-forward", base_file), ("--confirm-electricity-import",), ("--pool", "private-file-pool")):
             run(options + extra, 2)
+        run(options + ("--octopus-rates", tariff), 3)  # This declared-power tariff cannot price a historical Octopus cycle.
         for bad in ("0", "-1", "1.5", "private-file-cutoff"):
             run((*options[:-1], bad), 2)
         base_file.unlink()
