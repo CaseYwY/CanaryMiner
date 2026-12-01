@@ -156,6 +156,18 @@ def main(cli):
 
         statement = ("scope,currency,statement,begin_utc_ms,end_utc_ms,decimal_places,rounding,amount\n"
                      f"{SCOPE},USD,supply,{end},{following},2,half_even,3.01\n").encode("ascii")
+        json_invoice = invoice.read_bytes()
+        invoice.unlink()
+        compared.unlink()
+        staged_invoice = invoice.with_suffix(".csv")
+        staged_invoice.write_bytes(statement)
+        assert "1 saved" in invoke("--reconcile-invoices", source.name, cwd=workspace)
+        assert statement in compared.read_bytes()
+        staged_invoice.unlink()
+        assert "3.01 USD" in invoke("--open-review", compared, "--previous-cycle", source)
+        assert "Supply invoice totals cover 1 of 2" in invoke("--cycle-history", source.name, "--with-invoices",
+                                                               cwd=workspace)
+
         watched = root / "ordinary watch"
         watched.mkdir()
         watch_seed = watched / source.name
@@ -166,11 +178,11 @@ def main(cli):
         competing = watched / invoice.name
         watch_readings.write_bytes(watch_csv)
         watch_invoice.write_bytes(statement)
-        competing.write_bytes(invoice.read_bytes())
+        competing.write_bytes(json_invoice)
         options = ("--roll-forward", source.name, "--as-of-utc-ms", following)
         invoke(*options, cwd=watched, error="both JSON and CSV invoices")
         competing.unlink()
-        watch_invoice.write_bytes(invoice.read_bytes())
+        watch_invoice.write_bytes(json_invoice)
         invoke(*options, cwd=watched, error="invalid staged invoice CSV")
         watch_invoice.unlink()
         competing.write_bytes(statement)

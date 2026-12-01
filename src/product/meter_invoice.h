@@ -131,7 +131,8 @@ inline bool readStatementCsvHeader(std::string_view &input) {
 
 inline const char *decodeStatementCsv(std::string_view input, const TariffDeclaration &declaration,
                                       IndependentInvoice &invoice) {
-    constexpr std::array<size_t, 8> fieldLimits{{128, 3, 6, 20, 20, 1, 19, 64}};
+    constexpr auto amountTextLimit = ExactDecimal::maxDigits + ExactDecimal::maxScale + 2;
+    constexpr std::array<size_t, 8> fieldLimits{{128, 3, 6, 20, 20, 1, 19, amountTextLimit}};
     while (!input.empty()) {
         auto line = takeMeterCsvLine(input);
         std::array<std::string, fieldLimits.size()> fields;

@@ -452,6 +452,12 @@ def main(cli, bundle=None):
             assert csv_bytes in (root / "statement-csv.cmr").read_bytes()
             csv.unlink()
             assert run("--open-review", "statement-csv.cmr") == result
+            signed_amount = "-1234567890123456." + "0" * 48
+            write(invoice, independent_invoice([{**supply, "supply_charge": signed_amount}], []))
+            json_report = review(divided, power, four_hours, "--invoice", invoice)
+            csv.write_bytes(f"{STATEMENT_HEADER}\n{SCOPE},USD,supply,{begin},{four_hours},2,half_even,{signed_amount}\n"
+                            .encode("ascii"))
+            assert review(divided, power, four_hours, "--invoice", csv) == json_report
             for bad_rows, error in (
                 ([], "requires at least one statement period"),
                 ([rows[0].replace(SCOPE, "other-scope")], "scope or currency differs"),

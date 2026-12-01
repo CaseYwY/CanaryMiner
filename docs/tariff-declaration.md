@@ -1843,7 +1843,8 @@ The file accepts UTF-8 with an optional BOM, LF or CRLF, and CSV quoting within
 one line. Use JSON schema 2 for annual interim charges and true-up adjustments.
 
 Pass the CSV to `--invoice FILE` or stage it as `cycle-END.invoice.csv` for the
-declared or Octopus roll-forward and late-invoice commands. Both staging paths
+declared or Octopus roll-forward and late-invoice commands. The existing Octopus
+cycle review supports supply rows. Both staging paths
 refuse a cycle with both invoice files present. New archives preserve the exact
 CSV bytes and replay the comparison after the source CSV is removed. Reopening
 such an archive requires a miner version that supports invoice CSVs.
