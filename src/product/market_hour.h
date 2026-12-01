@@ -33,6 +33,7 @@ struct MarketHourOptions {
     uint64_t reviewCutoffUtc = 0;
     unsigned windowMinutes = 0;
     int archiveCount = 0;
+    bool saveCombinedSample = false;
 
     bool samplesPublic() const {
         return action == MarketHourAction::PublicSample || action == MarketHourAction::PublicSave ||
@@ -103,9 +104,10 @@ inline bool parseMarketHourCli(int argc,const char *const *argv,int begin,Market
             const std::string_view flag(argv[i]);
             if (flag == "--archive" && parsed.archiveCount < maxCombinedPublicHours) {
                 ++parsed.archiveCount;
-            } else if (flag == "--save-review" && i+2 == argc &&
+            } else if ((flag == "--save-review" || flag == "--save-sample") && i+2 == argc &&
                        localExportName(argv[i+1], marketReviewExtension)) {
                 parsed.saveFlag = i;
+                parsed.saveCombinedSample = flag == "--save-sample";
                 parsed.archiveName = argv[i+1];
             } else return false;
         }
