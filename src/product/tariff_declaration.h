@@ -88,7 +88,8 @@ JsonValue tariffDeclarationTemplate();
 JsonValue tariffRowTemplate(const std::string &collection,bool componentMultiplier=false,bool apparentDemand=false);
 std::string tariffJson(const JsonValue &value);
 // Transactional output; validates every key/type/rule and binds an explicit fixed clock.
-bool decodeTariffDeclaration(const JsonValue &root,TariffDeclaration *out,TariffProblem *problem=nullptr);
+bool decodeTariffDeclaration(const JsonValue &root,TariffDeclaration *out,TariffProblem *problem=nullptr,
+                            const std::function<bool()> &stopped = {});
 // Checks the rule and through-time independently of unfinished rates and opening amounts.
 bool deriveTariffRecurringCycle(const JsonValue &policy,const JsonValue &through,TariffCycleBounds &bounds,TariffProblem *problem=nullptr);
 // Decode the same reviewed civil-clock shape used by a tariff and derive a typed monthly reset.

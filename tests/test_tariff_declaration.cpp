@@ -1954,6 +1954,10 @@ int main(int argc,char **argv){
             member(rate,"dynamic").items.push_back(std::move(row));
         }
         CHECK(decodeTariffDeclaration(history,&checked));
+        unsigned openingPolls=0;
+        TariffDeclaration interrupted;
+        CHECK(!decodeTariffDeclaration(history,&interrupted,&error,[&]{return ++openingPolls==5;}));
+        CHECK(openingPolls==5 && error.modelStatus==ElectricityStatus::Unavailable && interrupted.plan.key.empty());
         const auto finish=boundary+3600000;
         const PowerTrace trace{checked.opening.evidence,{{boundary,finish,dec("1000")}}};
         CHECK(accrueBill(checked.plan,checked.opening,trace,finish,finish).status==ElectricityStatus::Ok);

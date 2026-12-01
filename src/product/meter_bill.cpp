@@ -754,7 +754,8 @@ struct MeterReview {
     std::string report, exact;
 };
 
-const char *decodeMeterTariff(const std::string &bytes, TariffDeclaration &declaration, bool &namedTariff) {
+const char *decodeMeterTariff(const std::string &bytes, TariffDeclaration &declaration, bool &namedTariff,
+                            const std::function<bool()> &stopped = {}) {
     JsonValue root;
     if (!parseJsonStrict(bytes, &root, nullptr))
         return "saved tariff declaration unavailable or invalid";
@@ -767,7 +768,7 @@ const char *decodeMeterTariff(const std::string &bytes, TariffDeclaration &decla
           usesNamedClock(demandReset ? demandReset->find("clock") : nullptr))));
     if (namedTariff && configureBundledCivilTimeData() != CivilStatus::Ok)
         return "reviewed tariff time database unavailable or invalid";
-    if (!decodeTariffDeclaration(root, &declaration)) return "saved tariff declaration unavailable or invalid";
+    if (!decodeTariffDeclaration(root, &declaration, nullptr, stopped)) return "saved tariff declaration unavailable or invalid";
     return nullptr;
 }
 
@@ -796,7 +797,7 @@ const char *prepareLoadComparison(const MeterBillPaths &paths, int64_t decision,
     bool namedTariff = false;
     if (!readLocalReviewInput(paths.tariff, tariffDeclarationMaxBytes, bytes))
         return "saved tariff declaration unavailable or invalid";
-    if (const auto *problem = decodeMeterTariff(bytes, declaration, namedTariff)) return problem;
+    if (const auto *problem = decodeMeterTariff(bytes, declaration, namedTariff, stopped)) return problem;
     PowerTrace without, with;
     if (const auto *problem = loadForecastProfile(paths.withoutMining, declaration, stopped, without)) return problem;
     if (const auto *problem = loadForecastProfile(paths.withMining, declaration, stopped, with)) return problem;
@@ -809,10 +810,10 @@ const char *prepareLoadComparison(const MeterBillPaths &paths, int64_t decision,
         ", " + std::to_string(declaration.opening.cycleEndUtcMs) + ")\n";
     if (namedTariff) report += std::string("Reviewed IANA time database ") + tariffTzdbVersion + "\n";
     if (declaration.plan.restrictedCreditAtClose)
-        report += "Each amount is the full cash due at cycle close after eligible credits.\n";
+        report += "Both scenario amounts show the full cash due at cycle close after eligible credits.\n";
     else if (declaration.plan.exportPayment)
-        report += "Each amount covers the remaining cycle after export payments.\n";
-    else report += "Each amount covers the remaining cycle.\n";
+        report += "Both scenario amounts cover the remaining cycle after export payments.\n";
+    else report += "Both scenario amounts cover the remaining cycle.\n";
     const auto append = [&](const char *label, const ElectricityAmount &amount) {
         std::string value;
         if (!amount.format(6, &value)) return false;
