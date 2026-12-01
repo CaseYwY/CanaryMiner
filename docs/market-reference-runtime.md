@@ -482,9 +482,9 @@ complete, aligned FX series. Coinbase is preferred. A Coinbase gap can use
 Kraken only when complete, originally authorized Kraken hours cover the
 whole requested window. The command excludes disputed Coinbase windows from
 fallback selection. It multiplies PRL and FX closes minute by minute before
-summing them. Exit code 0 means both means are available. Code 3 indicates
-gaps, conflicts, invalid inputs or arithmetic bounds. Partial previews can
-still show the complete Pearl mean.
+summing them. Exit code 0 means both means are available, including when
+Kraken supplies complete FX coverage. For previews, code 3 means a mean is unavailable or
+the input was refused. Partial previews can still show the complete Pearl mean.
 
 Add `--save-review NAME.cmh` to save a complete result in a trusted private
 local directory. Version 6 embeds the original archive bytes, fixed window,
@@ -494,8 +494,9 @@ different recorded selections.
 
 Use `--save-sample NAME.cmh` to retain a complete or incomplete result as a
 version 14 archive. It includes the same original bytes and records whether the
-result is complete. If valid originals leave a gap or conflicting close, the
-command saves the sample, shows the missing mean and exits with code 3.
+result is complete. If a gap or conflicting close leaves a required mean
+unavailable, the command saves the sample, shows the missing mean and exits
+with code 3.
 An invalid original or cutoff prevents saving. Use one save option per command.
 Reopening a valid sample normally exits with code 0 even if it records
 incomplete coverage.

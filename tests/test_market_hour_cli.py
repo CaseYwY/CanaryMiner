@@ -348,9 +348,17 @@ class MarketHourCli(unittest.TestCase):
         self.assertEqual((gap.returncode, gap.stderr), (3, ""), gap)
         self.assertIn("Mean USDT per PRL (exact sum / minutes): 120 / 60", gap.stdout)
         self.assertIn("Mean USD per PRL unavailable", gap.stdout)
+
+        first.write_bytes(public_hour_bytes(END, token, fx, missing_fx=(END - 60,), kraken_at=fx))
+        recovered = self.combine(END, 60, first.name, output="fallback.cmh", save_sample=True)
+        self.assertEqual((recovered.returncode, recovered.stderr), (0, ""), recovered)
+        self.assertIn("Coinbase USDT/USD: 59/60 usable minutes", recovered.stdout)
+        self.assertIn("FX source for USD mean: Kraken", recovered.stdout)
+        self.assertIn("Sample result: complete", recovered.stdout)
         first.unlink()
         second.unlink()
-        for name, expected in ((archive.name, saved), ("complete.cmh", complete), ("gap.cmh", gap)):
+        for name, expected in ((archive.name, saved), ("complete.cmh", complete),
+                               ("gap.cmh", gap), ("fallback.cmh", recovered)):
             replayed = self.run_miner("market-hour", "--open-review", name)
             self.assertEqual((replayed.returncode, replayed.stderr, replayed.stdout), (0, "", expected.stdout))
 
