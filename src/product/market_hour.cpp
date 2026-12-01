@@ -233,6 +233,19 @@ bool readCandleSeries(const JsonValue &object, const char *identity, HourFeed fe
         market_detail::readMarketHourPayload(*payload, feed, start, end, series.observedUtc, series.minutes);
 }
 
+const char *checkDeclaredMexcPair(const JsonValue &record, uint64_t candleUtc, uint64_t &pairUtc) {
+    constexpr uint64_t maxPairAgeSeconds = 120;
+    const auto *body = record.find("response_json");
+    if (!record.isObject() || record.members.size() != 2 || !integer(record, "observed_utc", pairUtc) ||
+        !pairUtc || !body || !body->isString() || !boundedPublicJson(body->text, maxMarketAssetBodyBytes))
+        return "invalid declared MEXC spot pair metadata";
+    if (pairUtc > candleUtc) return "MEXC pair metadata observed after candles";
+    if (candleUtc - pairUtc > maxPairAgeSeconds) return "MEXC pair metadata too old at candle observation";
+    if (!marketIdentityMatches(PublicFeed::MexcPearlPair, body->text))
+        return "MEXC metadata does not match the active Pearl spot pair";
+    return nullptr;
+}
+
 int refuse(const char *message, int code = 3) {
     std::fprintf(stderr, "market-hour: %s\n", message);
     return code;
@@ -273,11 +286,13 @@ const char *makeHourReport(const std::string &text, uint64_t now, std::string &r
     const auto *pearlJson = root.find("pearl");
     const auto *fxJson = root.find("fx");
     const auto *krakenJson = root.find("kraken_fallback");
-    if (!integer(root, "schema_version", version) || version < 1 || version > 3 ||
+    const auto *pairJson = root.find("mexc_pair");
+    if (!integer(root, "schema_version", version) || version < 1 || version > 4 ||
         !integer(root, "end_utc", end) || !pearlJson)
         return "invalid hour document";
-    if (version == 3 ? (!fxJson || !krakenJson || root.members.size() != 5)
-                     : (krakenJson || root.members.size() != (fxJson ? 4u : 3u)))
+    const size_t fieldCount = 3u + (fxJson != nullptr) + (krakenJson != nullptr) + (pairJson != nullptr);
+    if (root.members.size() != fieldCount || (version == 4) != (pairJson != nullptr) ||
+        (version == 3 && !krakenJson) || (krakenJson && (version < 3 || !fxJson)))
         return "invalid hour document";
     if (end <= marketHourSeconds || end % 60 || end > now)
         return "end_utc must be a completed UTC minute boundary";
@@ -291,6 +306,10 @@ const char *makeHourReport(const std::string &text, uint64_t now, std::string &r
                       : readSeries(json, token ? pearlSeriesId : fxSeriesId, start, end, now, series);
     };
     if (!read(*pearlJson, true, pearl)) return "invalid Pearl mainnet minute series";
+    uint64_t pairUtc = 0;
+    if (pairJson) {
+        if (const char *problem = checkDeclaredMexcPair(*pairJson, pearl.observedUtc, pairUtc)) return problem;
+    }
     if (fxJson && !read(*fxJson, false, fx)) return "invalid USDT/USD minute series";
     if (krakenJson) {
         if (fx.minutes.size() == marketHourMinutes) return "Kraken fallback requires incomplete Coinbase coverage";
@@ -307,6 +326,10 @@ const char *makeHourReport(const std::string &text, uint64_t now, std::string &r
 
     report = "Historical market review from user-declared data (offline; freshness unverified)\n";
     if (vendor) report += "Candle finality is unverified; coverage is based on elapsed minute buckets.\n";
+    if (pairJson) {
+        report += "Declared MEXC spot pair metadata: identity checked | observed UTC " + std::to_string(pairUtc) + '\n';
+        report += "Candle origin and asset network are unverified.\n";
+    }
     report += "UTC seconds [" + std::to_string(start) + ", " + std::to_string(end) +
               "); window ended " + std::to_string(now - end) + " s ago\n";
     appendCoverage(report, vendor ? "Declared MEXC Pearl mainnet PRL/USDT" : "Declared Gate Pearl mainnet PRL/USDT",
@@ -1236,6 +1259,9 @@ int commandMarketHour(const MarketHourOptions &options, int argc, const char *co
                         "Save a new archive in your trusted local folder. Open recalculates the original review.\n"
                         "JSON (up to 64 KiB): schema_version, end_utc, pearl, optional fx.\n"
                         "Local schema 3 requires fx (incomplete Coinbase) and kraken_fallback.\n"
+                        "Version 4 requires mexc_pair with observed_utc and response_json (original MEXC pair JSON, up to 16 KiB).\n"
+                        "Supply active PEARLUSDT spot metadata observed 0 to 120 seconds before the MEXC candle observation.\n"
+                        "Version 4 accepts optional Coinbase fx and optional Kraken fallback for incomplete Coinbase coverage.\n"
                         "Version 1 accepts normalized minutes. Version 2 accepts declared MEXC and Coinbase candle payloads.\n"
                         "Version 1 series have series, observed_utc and minutes. Use %s for pearl\n"
                         "and %s for fx. UTC times are Unix seconds.\n"

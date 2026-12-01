@@ -1,4 +1,5 @@
 """One-shot hour sample using only an inert installed sibling."""
+import argparse
 import hashlib
 import json
 import os
@@ -10,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import unittest
 
 
 def signed(contents):
@@ -67,7 +69,7 @@ def require_matching_batch_dns(path, run):
         path.write_bytes(raw)
 
 
-def main(cli_path, fixture, enabled, sample_only=False):
+def main(cli_path, fixture, enabled, sample_only):
     worker_name = "canary_public_json_worker" + (".exe" if os.name == "nt" else "")
     libc = os.confstr("CS_GNU_LIBC_VERSION") if sys.platform == "linux" else None
     older_linux = libc and tuple(map(int, libc.split()[1].split(".")[:2])) < (2, 40)
@@ -81,10 +83,20 @@ def main(cli_path, fixture, enabled, sample_only=False):
         operator.mkdir()
         config = operator / "config.json"
         config.write_text("private-sentinel", encoding="ascii")
-        cli = Path(shutil.copy2(cli_path, installed / cli_path.name))
+        cli = installed / ("canary-miner.exe" if os.name == "nt" else "canary-miner")
+        shutil.copy2(cli_path, cli)
         helper = installed / worker_name
         shutil.copy2(fixture, helper)
-        shutil.copy2(fixture, operator / worker_name)
+        # Check the staged images before running any command. The CUDA stub exits
+        # on device setup; the HTTP fixture reads its response from scenario files.
+        cli_image, helper_image = cli.read_bytes(), helper.read_bytes()
+        if cli_image == helper_image:
+            raise SystemExit("The miner and the market test fixture must be different programs.")
+        if not sample_only and b"FORBIDDEN_DEVICE_SETUP (host CLI stub)" not in cli_image:
+            raise SystemExit("Dashboard checks require the host CLI stub.")
+        if b"identity-scenario" not in helper_image:
+            raise SystemExit("The public JSON helper must be the market test fixture.")
+        shutil.copy2(helper, operator / worker_name)
         if not sample_only:
             preferences = "canary_preferences_worker" + (".exe" if os.name == "nt" else "")
             shutil.copy2(cli_path.parent / preferences, installed / preferences)
@@ -157,14 +169,8 @@ def main(cli_path, fixture, enabled, sample_only=False):
         ticker = "--allow-public-tickers"
         trades = "--allow-public-trades"
         hour_only = "--allow-public-hour-only"
-        run_help = call("run", "--help")
-        assert run_help.returncode == 0 and trades in run_help.stdout and hour_only in run_help.stdout
-        assert any(allow in line and "with either quote flag" in line for line in run_help.stdout.splitlines())
         dashboard_dns = "--market-dns-server"
         dns_help = f"{dashboard_dns} IP|system|cloudflare-doh"
-        assert dns_help in run_help.stdout
-        full_help = call("run", "--help-all")
-        assert full_help.returncode == 0 and dns_help in full_help.stdout
         dns_required = "--market-dns-server requires --allow-public-tickers at the Dashboard parent"
         dns_usage = "--market-dns-server requires one unicast IPv4 or unscoped IPv6 address for run"
         hour_only_parent = "--allow-public-hour-only requires the Dashboard parent"
@@ -210,6 +216,12 @@ def main(cli_path, fixture, enabled, sample_only=False):
             assert resolver not in result.stderr and "private-sentinel" not in result.stderr
             assert not requests.exists() and not (installed / "ticker-requests").exists()
         if not sample_only:
+            run_help = call("run", "--help")
+            assert run_help.returncode == 0 and trades in run_help.stdout and hour_only in run_help.stdout
+            assert any(allow in line and "with either quote flag" in line for line in run_help.stdout.splitlines())
+            assert dns_help in run_help.stdout
+            full_help = call("run", "--help-all")
+            assert full_help.returncode == 0 and dns_help in full_help.stdout
             positive = call("run", ticker, allow, dashboard_dns, resolver, "--help")
             assert positive.returncode == 0 and dns_help in positive.stdout
             assert resolver not in positive.stdout + positive.stderr
@@ -953,5 +965,39 @@ def main(cli_path, fixture, enabled, sample_only=False):
     return 0
 
 
+class MarketHourFixtureAdmission(unittest.TestCase):
+    def test_refuse_before_starting_any_binary(self):
+        with tempfile.TemporaryDirectory() as directory:
+            cli, helper = Path(directory) / "cli", Path(directory) / "helper"
+            # These files cannot run. Reaching process creation would fail the test.
+            cli.write_bytes(b"ordinary miner")
+            helper.write_bytes(b"identity-scenario")
+            with self.assertRaisesRegex(SystemExit, "host CLI stub"):
+                main(cli, helper, True, sample_only=False)
+            helper.write_bytes(b"ordinary public helper")
+            with self.assertRaisesRegex(SystemExit, "market test fixture"):
+                main(cli, helper, True, sample_only=True)
+            cli.write_bytes(helper.read_bytes())
+            with self.assertRaisesRegex(SystemExit, "different programs"):
+                main(cli, helper, True, sample_only=True)
+
+    def test_missing_mode_is_rejected_before_opening_images(self):
+        for flags in ([], ["--ho"], ["--sample"], ["--host-stub", "--sample-only"]):
+            with self.subTest(flags=flags):
+                result = subprocess.run([sys.executable, __file__, "missing-miner", "missing-worker", "1", *flags],
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("--host-stub", result.stderr)
+                self.assertIn("--sample-only", result.stderr)
+
+
 if __name__ == "__main__":
-    sys.exit(main(Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(), sys.argv[3] == "1", "--sample-only" in sys.argv[4:]))
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("cli", type=Path)
+    parser.add_argument("fixture", type=Path)
+    parser.add_argument("public_https", choices=("0", "1"))
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--sample-only", action="store_true", help="exercise one-shot commands with the test helper")
+    mode.add_argument("--host-stub", action="store_true", help="also exercise Dashboard startup with the host CLI stub")
+    args = parser.parse_args()
+    sys.exit(main(args.cli.resolve(), args.fixture.resolve(), args.public_https == "1", args.sample_only))

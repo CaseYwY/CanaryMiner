@@ -76,6 +76,15 @@ def fallback_sample():
     return doc
 
 
+def pair_sample(doc, age=0):
+    symbol = {"symbol": "PEARLUSDT", "baseAsset": "PEARL", "quoteAsset": "USDT",
+              "status": "1", "isSpotTradingAllowed": True, "note": "private-provider-field"}
+    return {**doc, "schema_version": 4, "mexc_pair": {
+        "observed_utc": doc["pearl"]["observed_utc"] - age,
+        "response_json": json.dumps({"symbols": [symbol]}),
+    }}
+
+
 def signed_hour(body):
     return body + hashlib.sha256(body).hexdigest().encode("ascii") + b"\n"
 
@@ -161,9 +170,9 @@ class MarketHourCli(unittest.TestCase):
             self.assertNotIn(sentinel, result.stdout + result.stderr)
         return result
 
-    def run_review(self, doc):
+    def run_review(self, doc, *args):
         self.file.write_text(json.dumps(doc), encoding="utf-8")
-        return self.run_miner("market-hour", "--file", self.file.name)
+        return self.run_miner("market-hour", "--file", self.file.name, *args)
 
     def assert_refusal(self, result, fragment="", code=3):
         self.assertEqual(result.returncode, code, result)
@@ -572,6 +581,102 @@ class MarketHourCli(unittest.TestCase):
         self.file.unlink()
         replay = self.run_miner("market-hour", "--open-review", archive.name)
         self.assertEqual((replay.returncode, replay.stderr, replay.stdout), (0, "", result.stdout))
+
+    def test_declared_pair_identity_and_fx_coverage(self):
+        without_fx = vendor_sample()
+        del without_fx["fx"]
+        for doc, age, usd in (
+            (vendor_sample(), 0, "(exact sum / minutes): 236.25 / 60"),
+            (without_fx, 120, "unavailable (no FX series)"),
+            (vendor_sample(fx_begin=1), 120, "unavailable (incomplete aligned FX coverage)"),
+            (fallback_sample(), 120, "(exact sum / minutes): 354.375 / 60"),
+        ):
+            with self.subTest(age=age, usd=usd):
+                doc = pair_sample(doc, age)
+                pair = doc["mexc_pair"]
+                if age == 0:
+                    pair["response_json"] = pair["response_json"].ljust(16 * 1024)
+                result = self.run_review(doc)
+                self.assertEqual((result.returncode, result.stderr), (0, ""), result)
+                self.assertRegex(result.stdout, r"Declared MEXC spot pair metadata: identity checked"
+                                 rf"[^\n]*\b{pair['observed_utc']}\b")
+                self.assertIn("offline; freshness unverified", result.stdout)
+                self.assertIn("Candle origin and asset network are unverified.", result.stdout)
+                self.assertIn("Mean USDT per PRL (exact sum / minutes): 202.5 / 60", result.stdout)
+                self.assertIn("Mean USD per PRL " + usd, result.stdout)
+                self.assertEqual(json.loads(self.file.read_text(encoding="utf-8")), doc)
+
+    def test_declared_pair_refusals_leave_no_report_or_archive(self):
+        def refuse(doc):
+            self.assert_refusal(self.run_review(doc, "--save-review", "refused.cmh"))
+            self.assertEqual({p.name for p in self.stage.iterdir()}, {"config.json", self.file.name})
+
+        doc = pair_sample(vendor_sample())
+        pair = doc["mexc_pair"]
+        raw = json.loads(pair["response_json"])
+        symbol = raw["symbols"][0]
+        for label, record in (
+            ("null", None),
+            ("extra member", {**pair, "private-unknown": 1}),
+            ("missing time", {"response_json": pair["response_json"]}),
+            ("missing payload", {"observed_utc": pair["observed_utc"]}),
+            ("nonpositive time", {**pair, "observed_utc": 0}),
+            ("text time", {**pair, "observed_utc": str(pair["observed_utc"])}),
+            ("one second after candle", {**pair, "observed_utc": pair["observed_utc"] + 1}),
+            ("121 seconds before candle", {**pair, "observed_utc": pair["observed_utc"] - 121}),
+            ("parsed instead of raw", {**pair, "response_json": raw}),
+            ("malformed raw JSON", {**pair, "response_json": "private-invalid"}),
+            ("oversized", {**pair, "response_json": pair["response_json"].ljust(16 * 1024 + 1)}),
+            ("oversized token", {**pair, "response_json": json.dumps({**raw, "extra": "x" * 4097})}),
+            ("duplicate identity key", {**pair, "response_json": pair["response_json"].replace(
+                '"status": "1"', '"status": "0", "status": "1"')}),
+        ):
+            with self.subTest(case=label):
+                refuse({**doc, "mexc_pair": record})
+        for label, symbols in (
+            ("no symbol", []), ("multiple symbols", [symbol, symbol]),
+            ("symbol", [{**symbol, "symbol": "private-foreign"}]),
+            ("base", [{**symbol, "baseAsset": "PRL"}]),
+            ("quote", [{**symbol, "quoteAsset": "USD"}]),
+            ("inactive", [{**symbol, "status": "0"}]),
+            ("spot disabled", [{**symbol, "isSpotTradingAllowed": False}]),
+            ("spot type", [{**symbol, "isSpotTradingAllowed": "true"}]),
+        ):
+            with self.subTest(case=label):
+                refuse({**doc, "mexc_pair": {**pair, "response_json": json.dumps({"symbols": symbols})}})
+
+        fallback = pair_sample(fallback_sample())
+        for label, invalid in (
+            ("missing pair", {k: v for k, v in doc.items() if k != "mexc_pair"}),
+            ("undeclared field", {**doc, "private-unknown": 1}),
+            ("legacy Pearl rows", {**doc, "pearl": sample()["pearl"]}),
+            ("fallback without Coinbase", {k: v for k, v in fallback.items() if k != "fx"}),
+            ("fallback with complete Coinbase", {**fallback, "fx": doc["fx"]}),
+        ):
+            with self.subTest(case=label):
+                refuse(invalid)
+        for legacy in (sample(), vendor_sample(), fallback_sample()):
+            with self.subTest(schema=legacy["schema_version"]):
+                result = self.run_review(legacy)
+                self.assertEqual(result.returncode, 0, result)
+                self.assertNotIn("identity checked", result.stdout)
+                refuse({**legacy, "mexc_pair": pair})
+
+    def test_declared_pair_rechecked_on_archive_replay(self):
+        doc = pair_sample(fallback_sample(), age=120)
+        archive = self.stage / "pair.cmh"
+        saved = self.run_review(doc, "--save-review", archive.name)
+        self.assertEqual((saved.returncode, saved.stderr), (0, ""), saved)
+        body = archive.read_bytes()[:-65]
+        self.assertIn(self.file.read_bytes(), body)
+        self.file.unlink()
+        replay = self.run_miner("market-hour", "--open-review", archive.name)
+        self.assertEqual((replay.returncode, replay.stderr, replay.stdout), (0, "", saved.stdout))
+        for before, after in ((b"PEARLUSDT", b"OTHERUSDT"), (b"identity checked", b"identity skipped")):
+            with self.subTest(before=before):
+                self.assertEqual(body.count(before), 1)
+                archive.write_bytes(signed_hour(body.replace(before, after)))
+                self.assert_refusal(self.run_miner("market-hour", "--open-review", archive.name))
 
     def test_missing_or_partial_fx(self):
         doc = sample()
