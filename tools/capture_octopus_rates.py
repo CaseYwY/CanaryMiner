@@ -15,6 +15,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 ORIGIN = 'https://api.oegb-kraken.energy'
 REGIONS = 'ABCDEFGHJKLMNP'
 PAYMENTS = ('DIRECT_DEBIT', 'NON_DIRECT_DEBIT')
+FLEXIBLE_PRODUCT = 'VAR-22-11-01'
 PAGE_SIZE = 100
 MAX_PAGE_BYTES = 64 * 1024
 MAX_FILE_BYTES = 2 * 1024 * 1024
@@ -34,12 +35,19 @@ def iso_utc(instant):
     return instant.isoformat(timespec='seconds').replace('+00:00', 'Z')
 
 
+def utc_instant(value):
+    if not isinstance(value, str) or not re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z', value):
+        raise ValueError
+    instant = dt.datetime.fromisoformat(value[:-1]).replace(tzinfo=dt.timezone.utc)
+    if instant < EPOCH:
+        raise ValueError
+    return instant
+
+
 def utc(value):
     try:
-        if not re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z', value):
-            raise ValueError
-        instant = dt.datetime.fromisoformat(value[:-1]).replace(tzinfo=dt.timezone.utc)
-        if instant < EPOCH or (instant - EPOCH) % HALF_HOUR:
+        instant = utc_instant(value)
+        if (instant - EPOCH) % HALF_HOUR:
             raise ValueError
         return instant
     except ValueError:
@@ -47,7 +55,7 @@ def utc(value):
 
 
 def product_code(value):
-    if value == 'VAR-22-11-01':
+    if value == FLEXIBLE_PRODUCT:
         return value
     match = re.fullmatch(r'(?:AGILE-(?:FLEX-)?|GO-VAR-)([0-9]{2}-[0-9]{2}-[0-9]{2})', value)
     if match:
@@ -102,6 +110,42 @@ def capture_pages(opener, tariff_url, endpoint, begin, end, row_limit):
     return ',\n'.join(pages)
 
 
+def check_flexible_coverage(raw_pages, payment, begin, end, endpoint):
+    def unique_fields(pairs):
+        fields = dict(pairs)
+        if len(fields) != len(pairs):
+            raise ValueError(f'{endpoint} contains duplicate JSON fields')
+        return fields
+
+    intervals = []
+    for page in json.loads(f'[{raw_pages}]', object_pairs_hook=unique_fields):
+        for row in page['results']:
+            try:
+                first = utc_instant(row['valid_from'])
+                last = None if row['valid_to'] is None else utc_instant(row['valid_to'])
+                method = row['payment_method']
+                if method not in (*PAYMENTS, None) or (last is not None and last <= first):
+                    raise ValueError
+            except (KeyError, TypeError, ValueError):
+                raise ValueError(f'invalid {endpoint} interval') from None
+            if method not in (payment, None) or first >= end or (last is not None and last <= begin):
+                continue
+            if endpoint == 'standard-unit-rates' and any(
+                    (bound - EPOCH) % HALF_HOUR for bound in (first, last) if bound is not None):
+                raise ValueError(f'{endpoint} must align to UTC half hours')
+            intervals.append((max(first, begin), end if last is None else min(last, end)))
+
+    cursor = begin
+    for first, last in sorted(intervals):
+        if first != cursor:
+            break
+        cursor = last
+    else:
+        if cursor == end:
+            return
+    raise ValueError(f'{endpoint} must cover the selected payment window without gaps or overlaps')
+
+
 def publish(output, bundle, *, before_publish=None):
     pending = None
     try:
@@ -144,6 +188,9 @@ def main():
         inclusive_end = args.end - ONE_SECOND
         unit = capture_pages(opener, tariff_url, 'standard-unit-rates', args.begin, inclusive_end, MAX_UNIT_ROWS)
         fees = capture_pages(opener, tariff_url, 'standing-charges', args.begin, inclusive_end, MAX_STANDING_ROWS)
+        if args.product == FLEXIBLE_PRODUCT:
+            check_flexible_coverage(unit, args.payment_method, args.begin, args.end, 'standard-unit-rates')
+            check_flexible_coverage(fees, args.payment_method, args.begin, args.end, 'standing-charges')
         observed = (dt.datetime.now(dt.timezone.utc) - EPOCH) // dt.timedelta(milliseconds=1)
         meta = json.dumps({
             'schema_version': 1, 'product_code': args.product, 'tariff_code': tariff,

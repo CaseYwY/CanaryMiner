@@ -1589,8 +1589,9 @@ A unit price can span several months. Use complete London days in the elapsed re
 the published rates including VAT and checks that the chosen payment method has complete, non-overlapping
 coverage. A unit price with no published end date is used through the close of the reviewed period, within
 the observation cutoff. The capture treats a standing charge the same way and applies a new daily fee from
-its London midnight, even when the unit price stays the same. Dual-rate and other Flexible products need
-separate declarations and rate support. [Octopus public product metadata](https://api.octopus.energy/v1/products/VAR-22-11-01/)
+its London midnight, even when the unit price stays the same. When using `tools/capture_octopus_rates.py` for Flexible, the script checks that the selected unit prices
+and standing charges cover the window before saving. Use the installed review to check London day boundaries,
+rate values and billing inputs. Dual-rate and other Flexible products need separate rate support. [Octopus public product metadata](https://api.octopus.energy/v1/products/VAR-22-11-01/)
 
 ### Review saved Octopus electricity import pages
 
