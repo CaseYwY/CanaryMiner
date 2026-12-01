@@ -16,8 +16,8 @@ struct LocalTaskFrameLimits {
     size_t request, response;
 };
 constexpr LocalTaskFrameLimits localTaskFrameLimits(LocalTaskFrameProfile profile) {
-    // One selected path in, up to 12 supply and 128 separate export statement comparisons out.
-    if (profile == LocalTaskFrameProfile::MeterArchive) return {4096 + 64, 256 * 1024};
+    // Up to two selected paths in, up to 12 supply and 128 separate export statement comparisons out.
+    if (profile == LocalTaskFrameProfile::MeterArchive) return {2 * 4096 + 64, 256 * 1024};
     return profile == LocalTaskFrameProfile::EnergyPeriods ? LocalTaskFrameLimits{768 * 1024, 3 * 1024 * 1024} :
         LocalTaskFrameLimits{localTaskRequestLimit, localTaskResponseLimit};
 }
