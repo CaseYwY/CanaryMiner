@@ -1,0 +1,132 @@
+--- a/safe_mining.py
++++ b/safe_mining.py
+@@ -181,6 +181,7 @@
+         self.console_path = console_path
+         self.latest_stats = None
+         self.latest_stats_time = None
++        self.last_pool_retry_time = None
+         self.recent_lines = deque(maxlen=80)
+         self.gpu_name = "NVIDIA GPU"
+         self.error = None
+@@ -204,14 +205,21 @@
+                             self.gpu_name = match.group(1).strip()
+                     try:
+                         value = json.loads(line)
+-                        if (isinstance(value, dict) and "uptime_s" in value
+-                                and type(value.get("accepted")) is int
+-                                and value["accepted"] >= 0):
+-                            with self.lock:
+-                                self.latest_stats = value
+-                                self.latest_stats_time = time.monotonic()
+                     except (ValueError, UnicodeError):
+-                        pass
++                        continue
++                    if not isinstance(value, dict):
++                        continue
++                    with self.lock:
++                        if "uptime_s" in value and type(value.get("accepted")) is int and value["accepted"] >= 0:
++                            self.latest_stats = value
++                            self.latest_stats_time = time.monotonic()
++                            self.last_pool_retry_time = None
++                        elif value.get("event") == "warn":
++                            message = value.get("msg")
++                            # runMiner emits this warning when fetch failed and it will retry.
++                            if (isinstance(message, str) and message.startswith("Pearl pool ")
++                                    and message.endswith(" - retrying in 5s")):
++                                self.last_pool_retry_time = time.monotonic()
+         except Exception as exc:
+             with self.lock:
+                 self.error = str(exc)
+@@ -226,6 +234,13 @@
+     def snapshot(self):
+         with self.lock:
+             return self.latest_stats, self.error
++
++    def health_snapshot(self):
++        with self.lock:
++            now = time.monotonic()
++            stats_age = now - self.latest_stats_time if self.latest_stats_time is not None else None
++            retry_age = now - self.last_pool_retry_time if self.last_pool_retry_time is not None else None
++            return self.latest_stats, stats_age, retry_age, self.error
+ 
+ 
+ def stop_worker(proc):
+--- a/auto_controller.py
++++ b/auto_controller.py
+@@ -27,6 +27,9 @@
+ 
+ HERE = Path(__file__).resolve().parent
+ LOCKED_MODES = ("1800", "2000")
++WORKER_STARTUP_SECONDS = 300
++WORKER_PROGRESS_TIMEOUT = 60
++WORKER_RESTART_COOLDOWN = 90
+ 
+ 
+ def load_module(name, path):
+@@ -459,24 +462,34 @@
+                                      for s in scores)
+                 if still_positive and time.monotonic() - last_profile_change < 3600:
+                     target = current
++            pool_retrying = False
+             if worker is not None:
+-                stats, output_error = capture.snapshot()
+-                if worker.poll() is not None or output_error:
+-                    faults += 1
+-                    cooldown_until = time.monotonic() + 90
+-                    log("Unexpected worker exit/error; attempt " + str(faults))
+-                    stop_miner("worker failure")
+-                    if faults >= 3:
+-                        fault_latched = True
+-                        detail = "Three worker failures; manual inspection required"
+-                elif time.monotonic() - worker_started > 300:
+-                    _, stats_age, _, _ = capture.dashboard_snapshot()
+-                    if stats_age is None or stats_age > 60:
+-                        fault_latched = True
+-                        detail = "Worker statistics unavailable/stale after startup allowance"
++                stats, stats_age, retry_age, output_error = capture.health_snapshot()
++                pool_retrying = retry_age is not None and retry_age <= WORKER_PROGRESS_TIMEOUT
++                exit_code = worker.poll()
++                worker_failure = None
++                if exit_code is not None:
++                    worker_failure = f"worker exited with code {exit_code}"
++                elif output_error:
++                    worker_failure = "worker output capture failed: " + output_error
++                elif time.monotonic() - worker_started > WORKER_STARTUP_SECONDS:
++                    if stats_age is None or stats_age > WORKER_PROGRESS_TIMEOUT:
++                        if not pool_retrying:
++                            worker_failure = "worker statistics and pool retry progress are stale"
+                     elif stats.get("unit") != "T MAC/s":
+                         fault_latched = True
+                         detail = "Unexpected algorithm rate unit; economic mapping invalid"
++                    elif not pool_retrying:
++                        faults = 0
++                if worker_failure:
++                    faults += 1
++                    cooldown_until = time.monotonic() + WORKER_RESTART_COOLDOWN
++                    log(f"Worker failure {faults}/3: {worker_failure}")
++                    stop_miner("worker failure")
++                    pool_retrying = False
++                    if faults >= 3:
++                        fault_latched = True
++                        detail = "Three consecutive worker failures; manual inspection required"
+             base_state, base_detail, base_target = economics.operating_state(
+                 target, reason, fault=fault_latched, fault_detail=detail, game=gaming,
+                 cooling=thermal or (first_start and sample["rc"] == 0 and sample["temperature"] >= settings["restart_below_c"]),
+@@ -519,6 +532,8 @@
+                     state, detail, target = base_state, base_detail, base_target
+             else:
+                 state, detail, target = base_state, base_detail, base_target
++            if pool_retrying and target is not None and target == current:
++                state, detail = "Pool reconnecting", "Waiting for a job while the worker retries the pool"
+             if target != current:
+                 stop_miner("mode/profile transition: " + state)
+                 if target is not None:
+@@ -554,6 +569,8 @@
+                     atomic_json(run_dir / "process.json", {"pid": worker.pid, "command": command, "profile": profile})
+                     log("Worker launched: " + target + "; idle-ms=" + str(profile.get("idle_ms", 0)))
+             stats, age, lines, name = capture.dashboard_snapshot() if capture else (None, None, [], "RTX 5070 Ti")
++            if state == "Pool reconnecting":
++                stats = None
+             active_profile = next((p for p in settings["profiles"] if p["id"] == current), {})
+             bridge = {"schema": "canaryminer-dashboard-bridge-v1", "worker": config.get("worker", ""),
+                       "pool_endpoint": str(config["pools"][0]), "gpu_name": name, "gpu_uuid": settings["gpu_uuid"],
