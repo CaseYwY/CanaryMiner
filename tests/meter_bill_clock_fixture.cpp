@@ -1,6 +1,7 @@
 // Test-only clock and publication interleavings for recurring meter reviews.
 #include <atomic>
 #include <cerrno>
+#include <chrono>
 #include <csignal>
 #include <cstdarg>
 #include <cstdio>
@@ -22,6 +23,14 @@ std::atomic_bool successorPublishedOnInput{false};
 void replaceStagedInput(const char *path) {
     const auto held = std::string(path) + ".held";
     if (std::rename(held.c_str(), path) != 0) std::abort();
+}
+
+void waitForRemoval(const std::string &path) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (::access(path.c_str(), F_OK) == 0) {
+        if (std::chrono::steady_clock::now() >= deadline) std::abort();
+        ::usleep(1000);
+    }
 }
 }
 
@@ -94,6 +103,38 @@ extern "C" int fsync(int fd) {
         }
     }
     return result;
+}
+
+extern "C" int unlinkat(int directory, const char *path, int flags) noexcept {
+    static const auto realUnlink = reinterpret_cast<decltype(&unlinkat)>(dlsym(RTLD_NEXT, "unlinkat"));
+    if (const auto *target = std::getenv("CANARY_TEST_STAGE_PAUSE_UNLINK")) {
+        const auto *basename = std::strrchr(target, '/');
+        if (basename && path == std::string(basename + 1) + ".tmp")
+            waitForRemoval(std::string(target) + ".hold");
+    }
+    if (realUnlink) return realUnlink(directory, path, flags);
+    errno = ENOSYS;
+    return -1;
+}
+
+extern "C" ssize_t read(int fd, void *buffer, size_t count) {
+    static const auto realRead = reinterpret_cast<decltype(&read)>(dlsym(RTLD_NEXT, "read"));
+    if (const auto *target = std::getenv("CANARY_TEST_STAGE_RESUME_ON_READ")) {
+        const auto handle = "/proc/self/fd/" + std::to_string(fd);
+        char path[4096];
+        const auto length = ::readlink(handle.c_str(), path, sizeof(path) - 1);
+        if (length >= 0) {
+            path[length] = '\0';
+            if (std::strcmp(path, target) == 0) {
+                const auto gate = std::string(target) + ".hold";
+                if (::unlink(gate.c_str()) != 0 && errno != ENOENT) std::abort();
+                waitForRemoval(std::string(target) + ".tmp");
+            }
+        }
+    }
+    if (realRead) return realRead(fd, buffer, count);
+    errno = ENOSYS;
+    return -1;
 }
 
 extern "C" int nanosleep(const struct timespec *duration, struct timespec *remaining) {

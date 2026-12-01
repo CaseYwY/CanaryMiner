@@ -7,6 +7,11 @@
 #include <csignal>
 #include <cstdint>
 #include <functional>
+#if defined(__linux__)
+#include <linux/fs.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
 
 namespace om::local_review_archive {
 
@@ -33,12 +38,14 @@ inline bool readArchivePart(const std::string &bytes, size_t &offset, size_t lim
 }
 
 enum class ReviewSave { Written, Unavailable, Stopped, Uncertain };
+enum class ReviewPublication { HardLink, AtomicMove };
 
 // A synced sibling is published exclusively. The CLI requires a trusted local working directory.
 template<class Stopped>
 inline ReviewSave saveWhileActive(const std::string &name, std::string_view extension, const std::string &bytes,
                                   size_t maxBytes, const Stopped &stopped,
-                                  const std::function<bool()> &beforePublish = {}) {
+                                  const std::function<bool()> &beforePublish = {},
+                                  ReviewPublication publication = ReviewPublication::HardLink) {
     if (!localExportName(name, extension) || bytes.size() > maxBytes)
         return ReviewSave::Unavailable;
     if (stopped()) return ReviewSave::Stopped;
@@ -46,6 +53,7 @@ inline ReviewSave saveWhileActive(const std::string &name, std::string_view exte
     if (!path) return ReviewSave::Unavailable;
 
 #if defined(_WIN32)
+    (void)publication;
     auto temporary = *path;
     temporary += L".tmp";
     const auto file = CreateFileW(temporary.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
@@ -81,9 +89,15 @@ inline ReviewSave saveWhileActive(const std::string &name, std::string_view exte
     const bool complete = offset == bytes.size() && fsync(file) == 0;
     const bool closed = ::close(file) == 0;
     const bool cancelled = stopped() || (complete && closed && beforePublish && !beforePublish());
-    const bool published = complete && closed && !cancelled &&
-                           ::linkat(directory, temporary.c_str(), directory, name.c_str(), 0) == 0;
-    const bool removed = ::unlinkat(directory, temporary.c_str(), 0) == 0;
+    const bool ready = complete && closed && !cancelled;
+    bool moved = false;
+#if defined(__linux__) && defined(SYS_renameat2)
+    if (ready && publication == ReviewPublication::AtomicMove)
+        moved = ::syscall(SYS_renameat2, directory, temporary.c_str(), directory, name.c_str(), RENAME_NOREPLACE) == 0;
+#endif
+    const bool published = moved || (ready && publication == ReviewPublication::HardLink &&
+                                     ::linkat(directory, temporary.c_str(), directory, name.c_str(), 0) == 0);
+    const bool removed = moved || ::unlinkat(directory, temporary.c_str(), 0) == 0;
     const bool synced = !published || fsync(directory) == 0;
     ::close(directory);
     if (!removed || !synced) return ReviewSave::Uncertain;

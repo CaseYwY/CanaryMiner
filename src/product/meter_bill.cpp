@@ -2301,7 +2301,7 @@ const char *stageDeclaredCycleReadings(const std::filesystem::path &source, cons
         }
     };
     const auto saved = local_review_archive::saveWhileActive(output, csv ? ".csv" : ".json", bytes, maxMeterFileBytes,
-                                                            stopped, beforePublish);
+        stopped, beforePublish, local_review_archive::ReviewPublication::AtomicMove);
     using local_review_archive::ReviewSave;
     if (saved == ReviewSave::Stopped) return publicationProblem ? publicationProblem : "review cancelled";
     if (saved == ReviewSave::Uncertain) return uncertainReadingsStaging;

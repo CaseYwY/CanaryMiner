@@ -603,7 +603,8 @@ window, review cutoff, predecessor SHA-256 and destination basename. Use
 Staging can run while the billing watcher is active. The staging commands use
 `meter-readings-stage.lock` to serialize publishers and refuse either existing
 readings slot or uncertain temporary output. Keep the lock file and use one
-producer per cycle when staging files manually. Staging validates the readings.
+producer per cycle when staging files manually. On Linux, the staging filesystem
+must support atomic rename without replacing the destination. Staging validates the readings.
 The watcher or `--roll-forward` verifies pricing and any invoice before it
 writes a bill archive.
 
