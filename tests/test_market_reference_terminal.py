@@ -25,7 +25,7 @@ def main():
     checks = 0
 
     def session(root, work, disabled=False, hour=False, resolver=None, trades=False, fallback_mode=None,
-                hour_only=False, hour_unavailable=False, saved_doh=False):
+                hour_only=False, hour_unavailable=False, saved_doh=False, saved_attempts=None):
         nonlocal checks
         executable = fixture
         if hour or hour_only:
@@ -42,8 +42,13 @@ def main():
             (installed / 'candle-scenario').write_text(fallback_mode, encoding='ascii')
         runtime_preferences = root / 'runtime-preferences.json'
         saved = None
-        if saved_doh:
-            saved = b'{"schema_version":1,"public_market_cloudflare_doh":true}\n'
+        if saved_doh or saved_attempts is not None:
+            values = {'schema_version': 1}
+            if saved_doh:
+                values['public_market_cloudflare_doh'] = True
+            if saved_attempts is not None:
+                values['public_market_max_attempts'] = saved_attempts
+            saved = json.dumps(values).encode('ascii')
             runtime_preferences.write_bytes(saved)
         mode = ('--kraken-hour-fixture' if fallback_mode else '--trade-hour-fixture' if trades else
                 '--hour-only-fixture' if hour_only else '--hour-only-unavailable' if hour_unavailable else
@@ -273,7 +278,7 @@ def main():
                 send(b'q')
 
             counts = session(state, withheld, disabled, hour_unavailable=name == 'hour-unavailable-conflict',
-                             saved_doh=disabled)
+                             saved_doh=disabled, saved_attempts=5)
             assert counts['factories'] == counts['starts'] == counts['joins'] == counts['fetches'] == counts['views'] == 0
             assert file.read_bytes() == original
             checks += 2

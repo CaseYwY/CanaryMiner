@@ -103,7 +103,9 @@ class RuntimeSettingsPanel {
                 message.clear();
             }
         } else if (section_ == RuntimeSettingsSection::MarketRefresh || isEconomicTiming()) {
-            if (key == kKeyUp || key == kKeyDown || key == '\t' || key == kKeyBackTab) field = field ? 0 : 1;
+            const unsigned fieldCount = isEconomicTiming() ? 2 : 3;
+            if (key == kKeyUp || key == kKeyBackTab) field = (field + fieldCount - 1) % fieldCount;
+            else if (key == kKeyDown || key == '\t') field = (field + 1) % fieldCount;
             else if (key == ' ' || key == '\r' || key == '\n') {
                 input = std::to_string(selectedTiming());
                 replaceInput = true;
@@ -151,11 +153,11 @@ class RuntimeSettingsPanel {
             line(i18n::runtimePanelEnglish(PanelKey::EditExplanation));
             line(i18n::runtimePanelEnglish(PanelKey::EditKeys));
         } else if (page == RuntimeSettingsPage::EditRefresh) {
-            if(economicTiming)line(economicTimingField(field));
-            else line(marketTickerSettingsEnglish(field==0?TickerKey::RefreshLatest:TickerKey::RefreshHour,
-                {{"seconds",std::to_string(field==0?draft.marketRefresh.latestSeconds:draft.marketRefresh.hourSeconds)}}));
+            line(economicTiming ? economicTimingField(field) : marketRefreshField(field, narrowRefresh));
             line(i18n::runtimePanelEnglishInput(input));
-            line(marketTickerSettingsEnglish(economicTiming?timingRange():TickerKey::RefreshPrompt));
+            const auto prompt = economicTiming ? timingRange() :
+                field == 2 ? TickerKey::RefreshAttemptsPrompt : TickerKey::RefreshPrompt;
+            line(marketTickerSettingsEnglish(prompt));
             line(i18n::runtimePanelEnglish(PanelKey::EditKeys));
         } else if (page == RuntimeSettingsPage::Leave) {
             line(i18n::runtimePanelEnglish(PanelKey::LeaveTitle)); line(i18n::runtimePanelEnglish(PanelKey::LeaveKeys));
@@ -203,13 +205,18 @@ class RuntimeSettingsPanel {
                 if(configured.hourSeconds!=active.marketRefresh.hourSeconds)
                     line(marketTickerSettingsEnglish(narrowRefresh?TickerKey::RefreshCompactHourChange:TickerKey::RefreshHourChange,
                         {{"before",std::to_string(active.marketRefresh.hourSeconds)},{"after",std::to_string(configured.hourSeconds)}}));
+                if (configured.maxAttempts != active.marketRefresh.maxAttempts)
+                    line(marketTickerSettingsEnglish(narrowRefresh ? TickerKey::RefreshCompactAttemptsChange : TickerKey::RefreshAttemptsChange,
+                        {{"before",std::to_string(active.marketRefresh.maxAttempts)},{"after",std::to_string(configured.maxAttempts)}}));
             }else{
-                line(std::string(field==0?"> ":"  ")+marketTickerSettingsEnglish(TickerKey::RefreshLatest,{{"seconds",std::to_string(configured.latestSeconds)}}));
-                line(std::string(field==1?"> ":"  ")+marketTickerSettingsEnglish(TickerKey::RefreshHour,{{"seconds",std::to_string(configured.hourSeconds)}}));
+                for (unsigned index = 0; index < 3; ++index)
+                    line(std::string(field == index ? "> " : "  ") + marketRefreshField(index, narrowRefresh));
                 if(context.running){
                     const auto &current=context.effective.marketRefresh;
                     line(marketTickerSettingsEnglish(narrowRefresh?TickerKey::RefreshCompactSession:TickerKey::RefreshSession,
                         {{"latest",std::to_string(current.latestSeconds)},{"hour",std::to_string(current.hourSeconds)}}));
+                    line(marketTickerSettingsEnglish(narrowRefresh ? TickerKey::RefreshCompactSessionAttempts : TickerKey::RefreshSessionAttempts,
+                        {{"attempts",std::to_string(current.maxAttempts)}}));
                 }
             }
             if(context.cliNoMarket)line(marketTickerSettingsEnglish(width<50?TickerKey::CompactCliBlocked:TickerKey::CliBlocked));
@@ -306,12 +313,21 @@ class RuntimeSettingsPanel {
     bool isEconomicTiming() const {return section_==RuntimeSettingsSection::EconomicMarketTiming;}
     unsigned &selectedTiming() {
         if(isEconomicTiming())return field==0?draft.economicMarketTiming.refreshSeconds:draft.economicMarketTiming.lookbackMinutes;
+        if (field == 2) return draft.marketRefresh.maxAttempts;
         return field==0?draft.marketRefresh.latestSeconds:draft.marketRefresh.hourSeconds;
     }
     i18n::MarketTickerSettingsKey timingRange() const {
         using Key=i18n::MarketTickerSettingsKey;
-        if(!isEconomicTiming())return Key::RefreshInvalid;
+        if(!isEconomicTiming())return field == 2 ? Key::RefreshAttemptsRange : Key::RefreshInvalid;
         return field==0?Key::EconomicRefreshRange:Key::EconomicLookbackRange;
+    }
+    std::string marketRefreshField(unsigned index, bool narrow) const {
+        using Key = i18n::MarketTickerSettingsKey;
+        if (index == 2)
+            return i18n::marketTickerSettingsEnglish(narrow ? Key::RefreshCompactAttempts : Key::RefreshAttempts,
+                {{"attempts", std::to_string(draft.marketRefresh.maxAttempts)}});
+        return i18n::marketTickerSettingsEnglish(index == 0 ? Key::RefreshLatest : Key::RefreshHour,
+            {{"seconds", std::to_string(index == 0 ? draft.marketRefresh.latestSeconds : draft.marketRefresh.hourSeconds)}});
     }
     std::string economicTimingField(unsigned index) const {
         using Key=i18n::MarketTickerSettingsKey;
@@ -321,9 +337,11 @@ class RuntimeSettingsPanel {
     bool parseTiming(const std::string &text, unsigned &number) const {
         const auto end=text.data()+text.size();
         const auto parsed=std::from_chars(text.data(),end,number);
+        if (parsed.ec != std::errc{} || parsed.ptr != end || text.size() > 5) return false;
+        if (!isEconomicTiming() && field == 2) return validMarketAttempts(number);
         const auto minimum=isEconomicTiming()&&field==0?minEconomicMarketRefreshSeconds:minMarketRefreshSeconds;
         const auto maximum=isEconomicTiming()&&field==1?maxPublicWindowMinutes:maxMarketRefreshSeconds;
-        return parsed.ec==std::errc{}&&parsed.ptr==end&&number>=minimum&&number<=maximum&&text.size()<=5;
+        return number>=minimum&&number<=maximum;
     }
     static std::string on(bool value) { return i18n::uiFieldEnglish(value?i18n::UiFieldMessageKey::On:i18n::UiFieldMessageKey::Off); }
 };

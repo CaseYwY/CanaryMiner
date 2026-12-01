@@ -17,10 +17,8 @@ def main():
     import pty
     import termios
     if len(sys.argv) != 3:
-        raise SystemExit("usage: test_manual_market_terminal.py CLI SUPERVISOR|--readiness-only")
+        raise SystemExit("usage: test_manual_market_terminal.py CLI SUPERVISOR|--readiness-only|--retry-only")
     cli = str(Path(sys.argv[1]).resolve(strict=True))
-    version = subprocess.run([cli, "--version"], check=True, capture_output=True, timeout=5).stdout
-    build_status = b"HTTPS build on" if b"public-https=opt-in" in version else b"HTTPS build off"
     checks = 0
     with tempfile.TemporaryDirectory(prefix="canary-manual-market-") as directory:
         root = Path(directory)
@@ -31,9 +29,6 @@ def main():
         ui_file = state / "ui-preferences.json"
         runtime_file = state / "runtime-preferences.json"
         count = state / "fixture-worker-starts.txt"
-        redirected = subprocess.run([cli, "settings", "--no-market", "--config", str(config)], capture_output=True, timeout=5)
-        assert redirected.returncode == 2 and not file.exists()
-        checks += 1
 
         def session(command, work):
             nonlocal checks
@@ -51,7 +46,7 @@ def main():
                 deadline = time.monotonic() + 8
                 while needle not in transcript:
                     if time.monotonic() > deadline:
-                        raise AssertionError("native manual-market terminal readiness deadline")
+                        raise AssertionError(f"native terminal did not show {needle!r}")
                     readable, _, _ = select.select([master], [], [], 0.1)
                     if readable:
                         try:
@@ -83,6 +78,75 @@ def main():
                     child.wait(timeout=5)
                 os.close(master)
 
+        def open_refresh(send, until):
+            until(b"CanaryMiner / Settings")
+            send(b"\x1b[C" * 3 + b"\t" + b"\x1b[B" * 3 + b"\r")
+            until(b"CanaryMiner / Market refresh", True)
+
+        retry_state = root / "retry-state"
+        retry_config = root / "retry-config.json"
+        retry_config.write_text(json.dumps({"schema_version": 1, "state_dir": str(retry_state)}), encoding="utf8")
+        retry_file = retry_state / "runtime-preferences.json"
+        attempt_key = "public_market_max_attempts"
+        defaults = {"schema_version": 1, "work_wait_ms": 0, "history_enabled": True}
+        idle = [cli, "settings", "--config", str(retry_config)]
+
+        def set_attempts(send, until, _):
+            open_refresh(send, until)
+            until(b"Attempts per cycle 3")
+            send(b"\t\t")
+            for invalid in (b"0", b"6"):
+                send(b"\r" + invalid + b"\r")
+                until(b"Enter 1 to 5.", True)
+                send(b"\x1b")
+                until(b"> Attempts per cycle 3", True)
+                assert not retry_file.exists()
+            send(b"\r1\rv")
+            until(b"Attempts per cycle 3 -> 1", True)
+            send(b"\x1b")
+            until(b"> Attempts per cycle 1", True)
+            send(b"\x1b")
+            until(b"Unsaved runtime defaults", True)
+            send(b"d")
+            until(b"CanaryMiner / Settings", True)
+            assert not retry_file.exists()
+            send(b"\r")
+            until(b"Attempts per cycle 3", True)
+            send(b"\t\t\r5\rv")
+            until(b"Attempts per cycle 3 -> 5", True)
+            until(b"Applies to the next explicit mining session.")
+            assert not retry_file.exists()
+            send(b"\r")
+            until(b"Refresh saved.", True)
+            assert json.loads(retry_file.read_text()) == {**defaults, attempt_key: 5}
+            send(b"q")
+
+        def restore_default(send, until, _):
+            open_refresh(send, until)
+            until(b"Attempts per cycle 5")
+            send(b"\t\t\r3\rv")
+            until(b"Attempts per cycle 5 -> 3", True)
+            assert json.loads(retry_file.read_text()) == {**defaults, attempt_key: 5}
+            send(b"\r")
+            until(b"Refresh saved.", True)
+            assert json.loads(retry_file.read_text()) == defaults
+            send(b"q")
+
+        if sys.argv[2] != "--readiness-only":
+            session(idle, set_attempts)
+            session(idle, restore_default)
+            assert not (retry_state / "ui-preferences.json").exists()
+            assert not (retry_state / "fixture-worker-starts.txt").exists()
+        if sys.argv[2] == "--retry-only":
+            print("Installed Market refresh: range refusals, discarded review, confirmed 3 -> 5, fresh process read 5, restored default")
+            return
+
+        version = subprocess.run([cli, "--version"], check=True, capture_output=True, timeout=5).stdout
+        build_status = b"HTTPS build on" if b"public-https=opt-in" in version else b"HTTPS build off"
+        redirected = subprocess.run([cli, "settings", "--no-market", "--config", str(config)], capture_output=True, timeout=5)
+        assert redirected.returncode == 2 and not file.exists()
+        checks += 1
+
         def readiness(send, until, _):
             nonlocal checks
             until(b"CanaryMiner / Settings")
@@ -109,6 +173,33 @@ def main():
             print(f"Installed public feed readiness: {checks} checks; five roles, CLI suppression, no preference writes")
             return
         supervisor = str(Path(sys.argv[2]).resolve(strict=True))
+
+        def frozen_attempts(send, until, _):
+            until(b"all local 2")
+            send(b"s")
+            open_refresh(send, until)
+            until(b"Session attempts per cycle 3")
+            until(b"--no-market")
+            send(b"\t\t\r1\rv")
+            until(b"Attempts per cycle 3 -> 1", True)
+            send(b"\r")
+            until(b"Refresh saved.", True)
+            until(b"Session attempts per cycle 3")
+            assert json.loads(retry_file.read_text()) == {**defaults, attempt_key: 1}
+            assert (retry_state / "fixture-worker-starts.txt").read_text().splitlines() == ["start"]
+            send(b"q")
+
+        def next_attempts(send, until, _):
+            until(b"all local 4")
+            send(b"s")
+            open_refresh(send, until)
+            until(b"Session attempts per cycle 1")
+            until(b"--no-market")
+            send(b"q")
+
+        suppressed = [supervisor, "--manual-no-market-session-test", str(retry_state)]
+        session(suppressed, frozen_attempts)
+        session(suppressed, next_attempts)
 
         def setup(send, until, _):
             nonlocal checks

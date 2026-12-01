@@ -102,6 +102,15 @@ static void storeTests(const std::filesystem::path &directory) {
     CHECK(parseRuntimePreferences("{\"schema_version\":1}", &value, &error) && value.workWaitMs == 0 && value.historyEnabled &&
           !value.economicModeRequested && !value.publicTickersRequested && value.marketRefresh == MarketRefresh{} &&
           value.economicMarketTiming == EconomicMarketTiming{} && !value.publicMarketCloudflareDoh);
+    CHECK(value.marketRefresh.maxAttempts == 3);
+    for (unsigned attempts = 1; attempts <= 5; ++attempts) {
+        const auto json = "{\"schema_version\":1,\"public_market_max_attempts\":" + std::to_string(attempts) + "}";
+        CHECK(parseRuntimePreferences(json, &value, &error) && value.marketRefresh.maxAttempts == attempts);
+        const auto saved = runtimePreferencesJson(value);
+        CHECK((saved.find("public_market_max_attempts") != std::string::npos) == (attempts != 3));
+        RuntimePreferences restored;
+        CHECK(parseRuntimePreferences(saved, &restored, &error) && restored == value);
+    }
     for (const auto &text : {"{}", "[]", "{\"schema_version\":2}", "{\"schema_version\":1,\"work_wait_ms\":1001}",
             "{\"schema_version\":1,\"work_wait_ms\":-1}", "{\"schema_version\":1,\"work_wait_ms\":1.5}",
             "{\"schema_version\":1,\"history_enabled\":1}", "{\"schema_version\":1,\"schema_version\":1}",
@@ -115,6 +124,15 @@ static void storeTests(const std::filesystem::path &directory) {
             "{\"schema_version\":1,\"public_hour_refresh_seconds\":true}",
             "{\"schema_version\":1,\"public_hour_refresh_seconds\":86401}",
             "{\"schema_version\":1,\"public_hour_refresh_seconds\":18446744073709551615}",
+            "{\"schema_version\":1,\"public_market_max_attempts\":0}",
+            "{\"schema_version\":1,\"public_market_max_attempts\":6}",
+            "{\"schema_version\":1,\"public_market_max_attempts\":-1}",
+            "{\"schema_version\":1,\"public_market_max_attempts\":2.5}",
+            "{\"schema_version\":1,\"public_market_max_attempts\":true}",
+            "{\"schema_version\":1,\"public_market_max_attempts\":\"3\"}",
+            "{\"schema_version\":1,\"public_market_max_attempts\":null}",
+            "{\"schema_version\":1,\"public_market_max_attempts\":18446744073709551615}",
+            "{\"schema_version\":1,\"public_market_max_attempts\":1,\"public_market_max_attempts\":5}",
             "{\"schema_version\":1,\"economic_market_refresh_seconds\":59}",
             "{\"schema_version\":1,\"economic_market_refresh_seconds\":86401}",
             "{\"schema_version\":1,\"economic_market_lookback_minutes\":0}",
@@ -144,11 +162,14 @@ static void storeTests(const std::filesystem::path &directory) {
     value.economicModeRequested = true;
     value.publicTickersRequested = true;
     value.publicMarketCloudflareDoh = true;
-    value.marketRefresh = {1, 86400};
+    value.marketRefresh = {1, 86400, 5};
     value.economicMarketTiming = {60, 719};
     CHECK(store.save(value, &error));
     auto invalidRefresh = value;
     invalidRefresh.marketRefresh.hourSeconds = 0;
+    CHECK(!store.save(invalidRefresh, &error));
+    invalidRefresh = value;
+    invalidRefresh.marketRefresh.maxAttempts = 6;
     CHECK(!store.save(invalidRefresh, &error));
     auto invalidTiming = value;
     invalidTiming.economicMarketTiming.lookbackMinutes = 720;
@@ -171,6 +192,7 @@ static void storeTests(const std::filesystem::path &directory) {
     CHECK(runtimePreferencesJson(loaded).find("public_market_cloudflare_doh") == std::string::npos);
     CHECK(runtimePreferencesJson(loaded).find("public_quote_refresh_seconds") == std::string::npos);
     CHECK(runtimePreferencesJson(loaded).find("public_hour_refresh_seconds") == std::string::npos);
+    CHECK(runtimePreferencesJson(loaded).find("public_market_max_attempts") == std::string::npos);
     CHECK(runtimePreferencesJson(loaded).find("economic_market_refresh_seconds") == std::string::npos);
     CHECK(runtimePreferencesJson(loaded).find("economic_market_lookback_minutes") == std::string::npos);
     auto lockPath = path; lockPath += ".lock";
@@ -257,6 +279,7 @@ static void marketRefreshTests(const std::filesystem::path &directory) {
     RuntimeContext context;
     context.running=true;
     context.cliNoMarket=true;
+    context.effective.marketRefresh.maxAttempts=2;
     const auto path=directory/"market-refresh-runtime.json";
     RuntimePreferencesStore store(path);
     openRuntimeControls(&root,&store,context);
@@ -284,32 +307,63 @@ static void marketRefreshTests(const std::filesystem::path &directory) {
         for(unsigned char key : digits) panel.key(key,save);
         panel.key('\r',save);
     };
+    panel.key(kKeyBackTab,save);
+    const auto attemptsBrowse=panel.render(80,16,ColorLevel::None);
+    CHECK(attemptsBrowse.find("> Attempts per cycle 3")!=std::string::npos &&
+          attemptsBrowse.find("Session attempts per cycle 2")!=std::string::npos);
+    panel.key('\r',save);
+    const auto attemptsEdit=panel.render(80,12,ColorLevel::None);
+    CHECK(panel.input=="3" && attemptsEdit.find("including the first attempt. Default 3.")!=std::string::npos);
+    panel.key('5',save);
+    panel.key(27,save);
+    CHECK(!panel.dirty());
+    for (const auto &invalid : {"0", "6", "-1", "1.5", "3x", "one"}) {
+        enter(invalid);
+        CHECK(panel.page==RuntimeSettingsPage::EditRefresh && panel.message=="Enter 1 to 5." && !panel.dirty());
+        panel.key(27,save);
+    }
+    panel.key('\t',save);
     enter("37");
     panel.key('\t',save);
     enter("86400");
+    panel.key(kKeyDown,save);
+    enter("5");
     const auto narrowBrowse=panel.render(20,12,ColorLevel::None);
-    CHECK(narrowBrowse.find("> 1h feeds 86400 s")!=std::string::npos);
+    CHECK(narrowBrowse.find("1h feeds 86400 s")!=std::string::npos &&
+          narrowBrowse.find("> Attempts/cycle 5")!=std::string::npos && narrowBrowse.find("Run attempts 2")!=std::string::npos);
     CHECK(narrowBrowse.find("Run 60/60s")!=std::string::npos && narrowBrowse.find("CLI: --no-market")!=std::string::npos);
     CHECK(narrowBrowse.find("Next explicit run")!=std::string::npos);
     panel.key('v',save);
     const auto review=panel.render(80,16,ColorLevel::None);
     CHECK(review.find("Latest refresh 60 -> 37 s")!=std::string::npos &&
-          review.find("1h refresh 60 -> 86400 s")!=std::string::npos);
+          review.find("1h refresh 60 -> 86400 s")!=std::string::npos &&
+          review.find("Attempts per cycle 3 -> 5")!=std::string::npos);
     CHECK(review.find("--no-market")!=std::string::npos && saves==0 && !std::filesystem::exists(path));
     const auto narrowReview=panel.render(20,12,ColorLevel::None);
     CHECK(narrowReview.find("Latest 60>37s")!=std::string::npos && narrowReview.find("1h 60>86400s")!=std::string::npos);
+    CHECK(narrowReview.find("Attempts 3>5")!=std::string::npos);
     CHECK(narrowReview.find("Next explicit run")!=std::string::npos && narrowReview.find("Arrows Enter Esc Q")!=std::string::npos);
     CHECK(std::count(narrowReview.begin(),narrowReview.end(),'\n')<12);
     panel.key('\r',save);
-    CHECK(saves==1 && !panel.dirty() && panel.message=="Intervals saved.");
-    CHECK(panel.render(20,12,ColorLevel::None).find("Intervals saved.")!=std::string::npos);
-    CHECK(panel.context.effective.marketRefresh == MarketRefresh{});
-    CHECK(panel.render(80,12,ColorLevel::None).find("Session intervals | Latest 60 s | 1h 60 s")!=std::string::npos);
+    CHECK(saves==1 && !panel.dirty() && panel.message=="Refresh saved.");
+    CHECK(panel.render(20,12,ColorLevel::None).find("Refresh saved.")!=std::string::npos);
+    CHECK(panel.context.effective.marketRefresh == context.effective.marketRefresh);
+    const auto savedBrowse=panel.render(80,12,ColorLevel::None);
+    CHECK(savedBrowse.find("Session intervals | Latest 60 s | 1h 60 s")!=std::string::npos &&
+          savedBrowse.find("Session attempts per cycle 2")!=std::string::npos &&
+          savedBrowse.find("Attempts per cycle 5")!=std::string::npos);
     RuntimePreferences reloaded;
     CHECK(store.load(&reloaded,nullptr) && reloaded==panel.active);
-    CHECK(reloaded.marketRefresh.latestSeconds==37 && reloaded.marketRefresh.hourSeconds==86400);
+    CHECK(reloaded.marketRefresh.latestSeconds==37 && reloaded.marketRefresh.hourSeconds==86400 && reloaded.marketRefresh.maxAttempts==5);
     CHECK(!reloaded.economicModeRequested && !reloaded.publicTickersRequested);
     CHECK(effectiveRuntimePreferences(reloaded,context).marketRefresh==reloaded.marketRefresh);
+    enter("1");
+    panel.key('v',save);
+    CHECK(panel.render(80,16,ColorLevel::None).find("Attempts per cycle 5 -> 1")!=std::string::npos);
+    panel.key(27,save);
+    panel.key(27,save);
+    CHECK(panel.key('d',save)==RuntimeSettingsResult::Close && !panel.dirty() && saves==1);
+    CHECK(store.load(&reloaded,nullptr) && reloaded.marketRefresh.maxAttempts==5);
 }
 
 static void marketDnsTests(const std::filesystem::path &directory) {

@@ -115,7 +115,7 @@ bool validMarketPollingPolicy(const MarketPollingPolicy &p) {
         (!p.publicHourOnly || (p.publicHour && !p.publicTrades && !p.scheduleEconomicRequests)) &&
         validRefreshMs(p.quoteRefreshMs) && validRefreshMs(p.candleRefreshMs) &&
         p.retryBaseMs >= 1000 && p.retryBaseMs <= p.retryMaxMs && p.retryMaxMs <= 3600000 && p.failedCycleCooldownMs >= p.retryMaxMs &&
-        p.failedCycleCooldownMs <= 86400000 && p.maxAttempts >= 1 && p.maxAttempts <= 5 && p.economicsMinutes >= 1 && p.economicsMinutes <= 719 &&
+        p.failedCycleCooldownMs <= 86400000 && validMarketAttempts(p.maxAttempts) && p.economicsMinutes >= 1 && p.economicsMinutes <= 719 &&
         p.settlementGuardSeconds <= 60 && p.economicIntervalMs >= 1000 && p.economicIntervalMs <= 86400000 &&
         p.freshness.maxObservationAgeMs >= 1000 && p.freshness.maxObservationAgeMs <= 86400000 && p.freshness.maxCrossFeedSkewMs <= 3600000 &&
         p.https.connectMs > 0 && p.https.connectMs <= p.https.totalMs && p.https.totalMs >= 50 && p.https.totalMs <= 60000 &&
