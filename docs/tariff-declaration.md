@@ -1003,7 +1003,7 @@ both scenarios and the captured price window must cover the same complete supply
 scenario accepts cumulative import registers in JSON or CSV, or a local schema 3 Octopus
 consumption bundle. Supply a quantity for every UTC half hour, including zero-use periods.
 Each scenario represents your chosen whole-meter load, which can include a modeled household or
-miner. The report identifies each input format, the payment method in the rate capture and its observation time.
+miner. The report identifies whether each scenario uses cumulative registers or an Octopus consumption bundle. It also shows the payment method and when the rates were observed.
 
 The command rounds each scenario's quantity per half hour to 0.01 kWh, ties to even, and applies
 the captured rate including VAT. Both bills include the same standing charges. It subtracts the
