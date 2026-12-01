@@ -3,6 +3,7 @@
 #include "product/settings.h"
 #include "product/supervisor.h"
 #include "product_test_util.h"
+#include "session_tariff_fixture.h"
 #include <chrono>
 #include <thread>
 #include <fstream>
@@ -15,8 +16,89 @@ bool at(SessionEnergySink &owner,uint64_t mono){return until([&]{return owner.sn
 bool has(const SessionEnergySnapshot &s,const std::string &needle){for(const auto &line:s.view.lines)if(line.find(needle)!=std::string::npos)return true;return false;}
 std::string replaced(std::string text,const std::string &old,const std::string &value){const auto at=text.find(old);CHECK(at!=std::string::npos);if(at!=std::string::npos)text.replace(at,old.size(),value);return text;}
 void input(ElectricitySettingsPanel &p,unsigned field,const std::string &value){p.field=field;p.key('\r',{},T/1000);for(char c:value)p.key(c,{},T/1000);p.key('\r',{},T/1000);}
+void scheduledTariff(){
+    ElectricitySettingsPanel settings;
+    auto prefs=declared();prefs.maximumGapMs=60000;
+    prefs.confirmedUtc=T/1000-20;
+    {
+        auto bad=prefs;bad.sessionTariffKey=" conflicting";
+        SessionTariffProblem problem{};std::string detail;
+        CHECK(!electricityPreferencesValid(bad,&detail,&problem)&&problem==SessionTariffProblem::InvalidKey);
+        CHECK(detail=="Use the exact saved tariff plan key, up to 128 printable characters.");
+        settings.open(bad,{});settings.key('v',{},T/1000);settings.key('\r',{},T/1000);
+        CHECK(settings.message==i18n::electricityPanelEnglish(i18n::ElectricityPanelMessageKey::PlanKeyInvalid));
+        bad.sessionTariffKey="day-night";
+        CHECK(!electricityPreferencesValid(bad,nullptr,&problem)&&problem==SessionTariffProblem::ConflictingSources);
+        bad.tariffEnabled=false;bad.exclusionsAcknowledged=false;
+        CHECK(!electricityPreferencesValid(bad,nullptr,&problem)&&problem==SessionTariffProblem::MissingConfirmation);
+        bad.maximumGapMs=1;
+        CHECK(!electricityPreferencesValid(bad,&detail,&problem)&&problem==SessionTariffProblem::None&&detail.find("Energy selection:")==0);
+    }
+    settings.open(prefs,{});
+    settings.key('t',{},prefs.confirmedUtc);
+    for(char c:std::string("day-night"))settings.key(c,{},prefs.confirmedUtc);
+    settings.key('\r',{},prefs.confirmedUtc);
+    CHECK(!settings.draft.tariffEnabled&&settings.draft.sessionTariffKey=="day-night");
+    settings.key('v',{},prefs.confirmedUtc);
+    CHECK(settings.render(120,40,ColorLevel::None).find("off -> day-night")!=std::string::npos);
+    const auto path=std::filesystem::path(makeScratchDir("session-tariff"))/"electricity.json";
+    ElectricityPreferencesStore store(path);std::string error;
+    CHECK(store.load(&prefs,&error));bool saved=false;
+    settings.key('\r',[&](ElectricityPreferences &p,std::string *e){return saved=store.save(p,e);},T/1000-20);
+    CHECK(saved&&store.load(&prefs,&error)&&prefs.sessionTariffKey=="day-night"&&!prefs.tariffEnabled);
+    auto owner=makeSessionEnergyOwner();
+    const auto check=[&](uint64_t generation,const std::string &document,uint64_t start,uint64_t duration,
+                         uint64_t priced,const char *cost,const char *message){
+        CHECK(owner->start(generation,start,M,1,prefs,PowerOrigin::SyntheticFixture,document));
+        CHECK(owner->submit(generation,{0,start,M,1000})==EnergyAdmission::Queued);
+        CHECK(owner->submit(generation,{0,start+duration,M+duration,1000})==EnergyAdmission::Queued);
+        CHECK(at(*owner,M+duration));
+        const auto s=owner->snapshot();
+        CHECK(s->coveredDeviceMs==duration&&s->knownEnergyNumerator==std::to_string(duration));
+        CHECK(s->pricedDeviceMs==priced&&s->knownCostNumerator==cost&&has(*s,message));
+        owner->stop();
+    };
+    // One 12-second hold straddles the switch. Four seconds on either side are priceable.
+    check(1,sessionTariffFixture,T-6000,12000,8000,"8000","3 GBP/kWh");
+    check(2,replaced(sessionTariffFixture,"\"rate_per_kwh\":\"3\"","\"rate_per_kwh\":\"-1\""),T-6000,12000,12000,"-12000","-1 GBP/kWh");
+    check(3,replaced(sessionTariffFixture,"\"rate_per_kwh\":\"3\"","\"rate_per_kwh\":\"0\""),T+3000,4000,4000,"0","0.000000 GBP");
+    check(4,sessionTariffFixture,T+55000,12000,3000,"9000","outside known rate coverage");
+    check(5,"{}",T-6000,12000,0,"0","unavailable or invalid");
+    check(6,replaced(sessionTariffFixture,"day-night","different"),T-6000,12000,0,"0","differs from");
+    check(7,replaced(sessionTariffFixture,"\"cycle_charge\":\"0\"","\"cycle_charge\":\"1\""),T-6000,12000,0,"0","outside the board");
+    check(8,replaced(sessionTariffFixture,"\"confirmed_utc\":1799999900","\"confirmed_utc\":1800000000"),T-6000,12000,0,"0","confirmation is after");
+    auto dynamic=replaced(sessionTariffFixture,"\"time_mode\":\"calendar\",\"base_rate_per_kwh\":\"-1\"",
+                                              "\"time_mode\":\"dynamic\",\"base_rate_per_kwh\":\"0\"");
+    const auto calendar=dynamic.find("\"calendar\":[");
+    const auto bands=dynamic.find("\"bands\":[]",calendar);
+    CHECK(calendar!=dynamic.npos&&bands!=dynamic.npos);
+    dynamic.replace(calendar,bands-calendar,R"("calendar":[],"dynamic":[
+        {"begin_utc_ms":1799999940000,"end_utc_ms":1800000000000,"published_utc_ms":1799999900000,"rate_per_kwh":"2"},
+        {"begin_utc_ms":1800000004000,"end_utc_ms":1800000060000,"published_utc_ms":1799999900000,"rate_per_kwh":"5"}],)");
+    // Four seconds of missing prices plus the clock guard at both ends of that gap.
+    check(9,dynamic,T-6000,16000,8000,"28000","5 GBP/kWh");
+    check(10,dynamic,T,4000,0,"0","5 GBP/kWh");
+    settings.open(prefs,{});settings.field=4;settings.key(' ',{},T/1000);
+    CHECK(settings.draft.tariffEnabled&&settings.draft.sessionTariffKey.empty()&&settings.draft.ratePerKwh=="0.5");
+    const std::string longKey=std::string(124,'k')+"{id}";
+    settings.key('t',{},T/1000);
+    for(char c:longKey)settings.key(c,{},T/1000);
+    settings.key('x',{},T/1000);settings.key('\r',{},T/1000);
+    CHECK(settings.page==ElectricitySettingsPage::TariffKey&&settings.inputRejected);
+    settings.key(8,{},T/1000);settings.key('}',{},T/1000);settings.key('\r',{},T/1000);settings.key('v',{},T/1000);
+    CHECK(settings.draft.sessionTariffKey==longKey&&settings.render(240,60,ColorLevel::None).find(longKey)!=std::string::npos);
+    settings.key('\r',[&](ElectricityPreferences &p,std::string *e){return store.save(p,e);},T/1000);
+    CHECK(store.load(&prefs,&error)&&prefs.sessionTariffKey==longKey);
+    prefs.sessionTariffKey=std::string(39,'a')+" "+std::string(45,'b')+" "+std::string(42,'c');
+    settings.open(prefs,{});
+    CHECK(settings.render(60,12,ColorLevel::None).find("> Collect session board energy: on")!=std::string::npos);
+    settings.key('\t',{},T/1000);
+    CHECK(settings.render(60,12,ColorLevel::None).find("> Show energy section: on")!=std::string::npos);
+    std::filesystem::remove_all(path.parent_path());
+}
 }
 int main(){
+    scheduledTariff();
     ElectricityPreferences p=declared(),parsed;std::string error,text,normalized;
     CHECK(electricityPreferencesValid(p)&&parseElectricityPreferences(electricityPreferencesJson(p),&parsed,&error)&&parsed==p);
     CHECK(canonicalElectricityRate("-000.000",&normalized)&&normalized=="0");

@@ -306,6 +306,8 @@ Optional [session GPU-board energy](docs/session-energy.md) and declared **flat 
 **S → Electricity**. Collection defaults off; collection/display/cadence, declaration identity/currency/version/effective UTC
 and UTC/fixed-standard clock are reviewed separately. All saved changes wait for the next explicit parent session, never a
 worker retry. `--no-energy` disables optional collection for this session without stopping ordinary safety telemetry.
+For a time-of-use or dynamic energy-only plan, save it under **Combined tariff**, then press **T** on the session
+board-energy page to select its plan key. The Dashboard prices measured board energy using that plan's rates and clock.
 Unknown power is not zero; known energy/cost carry model/basis/time/coverage. This excludes complex/shared utility billing,
 whole-PC/incremental measurement, persistent energy history and net income; no installed miner is replaced.
 

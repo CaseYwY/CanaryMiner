@@ -11,7 +11,14 @@ std::string unpaint(const std::string &text){std::string result;for(std::size_t 
 std::vector<std::string> keys(std::string_view text){std::vector<std::string> result;std::size_t at=0;
     while((at=text.find('[',at))!=text.npos){const auto end=text.find(']',at);CHECK(end!=text.npos);if(end==text.npos)break;result.emplace_back(text.substr(at,end-at+1));at=end+1;}return result;}
 void catalog(){
-    CHECK(i18n::electricityPanelMessageKeyCount==25&&i18n::electricityPanelLocalePacks().size()==16);std::set<std::string> identities;
+    CHECK(i18n::electricityPanelMessageKeyCount==34&&i18n::electricityPanelLocalePacks().size()==16);std::set<std::string> identities;
+    for(std::size_t i=25;i<i18n::electricityPanelMessageKeyCount;++i){
+        const auto key=static_cast<Key>(i);
+        const auto source=i18n::electricityPanelMessage("en",key),fallback=i18n::electricityPanelMessage("zh-Hans",key);
+        CHECK(!source.text.empty()&&source.locale=="en"&&!source.fallback);
+        CHECK(fallback.text==source.text&&fallback.locale=="en"&&fallback.fallback);
+        CHECK(identities.insert(std::string(i18n::electricityPanelMessageKeyName(key))).second);
+    }
     const std::array<std::string,25> english={{"Terminal too short.","Resize to 12+ rows.","[Ctrl+C] Stop [Esc] Back","[Enter] Apply draft [Esc] Cancel edit [Ctrl+C] Stop","[Enter/F2] Save next-session defaults [Arrows] Scroll [Esc] Edit [Q] Stop","[Tab/Arrows] Field [Enter/Space] Change [N] Start UTC now [V/F2] Review [Esc] Back [Q] Stop","GPU BOARD / SESSION ONLY. Flat ENERGY-ONLY is not a utility bill or net income.","Electricity/energy"," *","Signed decimal currency/kWh; zero valid. No exponent or implicit FX.","Printable ASCII, max 64. Do NOT enter account, wallet or credentials.","Whole-minute fixed STANDARD seconds (+/-64800), not an IANA/DST zone.","UTC Unix seconds, not milliseconds or local time.","Milliseconds; selection >=500; max gap >= selection and <=60000.","Q/D/L/S are text here, not global actions.","Review electricity-preferences.json ONLY","No value changes.","Activation: NEXT EXPLICIT parent session only, never on child retry.","Current --no-energy overrides collection, including after Save.","UI/runtime/manual-market drafts save separately. No history deletion.","Flat energy-only EXCLUDES tiers/TOU/dynamic/fees/tax/shared-meter bill effects.","No hardware changes, income/net forecast, optimizer, network or mining permission.","Unsaved electricity settings","[Enter] Review/save [D] Discard [Esc] Continue editing","No country, supplier, tariff, currency or OS timezone inference."}};
     for(std::size_t key=0;key<25;++key){const auto k=static_cast<Key>(key);CHECK(identities.insert(std::string(i18n::electricityPanelMessageKeyName(k))).second&&i18n::electricityPanelMessageKeyName(k).find("electricity.panel.")==0&&i18n::electricityPanelEnglish(k)==english[key]);}
     for(std::size_t p=0;p<16;++p){const auto &pack=i18n::electricityPanelLocalePacks()[p];const auto &common=i18n::localePacks()[p];CHECK(pack.id==common.id&&pack.review==common.review&&pack.rtl==common.rtl);

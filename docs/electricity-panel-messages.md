@@ -2,6 +2,8 @@
 
 M-I18N/M-UI; R-I18N-001/002; T-I18N/T-UI/T-CONFIG/T-PRIVACY; D-136.
 
+The saved-plan selector adds nine typed English source messages for its complete browse footer, editor, confirmation errors and energy-only model. Other locales currently use the catalog's English fallback for those messages.
+
 **English-only native extraction and independent typed drafts.** Twenty-five stable `electricity.panel.*` literal keys in
 sixteen packs (400 texts) cover titles/short-window/footers/leave/review, editor guides and CLI/activation/model/privacy/
 source limitations. Non-English entries remain machine-assisted drafts, not reviewed financial language or effective

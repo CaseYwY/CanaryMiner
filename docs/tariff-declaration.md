@@ -1,6 +1,6 @@
 # Native combined tariff and declared opening (P-05c)
 
-**S → Electricity → Combined tariff / declared whole-meter opening** edits and saves the supported [pure electricity model](electricity-core.md). The idle `settings` command exposes the same page. It is an **offline declaration**, not an enabled electricity collector, measured bill/reset ledger, supplier-verified adapter or optimizer. The [session GPU-board flat-energy model](session-energy.md) keeps its own controls/save target.
+**S → Electricity → Combined tariff / declared whole-meter opening** edits and saves the supported [pure electricity model](electricity-core.md). The idle `settings` command exposes the same page. A saved declaration supplies the whole-meter review. To use its energy-only rate schedule in a session, select the plan key under [Session board energy](session-energy.md#use-a-saved-time-of-use-plan). That page separately controls collection and pricing.
 
 Requirements R-UI-007/008, R-TAR-001–006 and R-PRIV-002 remain partial. Settings saves a **user-declared opening scenario** for the composable tariff. Measured state transitions and separate allowance resets remain unfinished.
 
