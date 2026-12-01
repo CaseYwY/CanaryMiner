@@ -66,9 +66,17 @@ def main(cli, mode, fixture, preferences, native=None):
         help_result = run('--help', code=0, message=b'--pool stratum+ssl://')
         assert b'--pool kryptex-hk-tls' in help_result.stdout
         assert b'--config FILE [--json]' in help_result.stdout
+        assert b'--config FILE --donation [--json]' in help_result.stdout
         for options in ([], ['--pool'], ['--help', '--pool', 'stratum+ssl://echo.test:443'],
                         ['--config'], ['--config', ''], ['--confi\uff47', str(inputs[0])],
                         ['--config', str(inputs[0]), '--pool', 'kryptex-tls'],
+                        ['--donation'],
+                        ['--pool', 'kryptex-hk-tls', '--donation'],
+                        ['--config', str(inputs[0]), '--donation=true'],
+                        ['--config', str(inputs[0]), '--donatio\uff4e'],
+                        ['--config', str(inputs[0]), '--donation', '--donation'],
+                        ['--config', str(inputs[0]), '--json', '--donation'],
+                        ['--donation', '--config', str(inputs[0])],
                         ['--pool', 'stratum+tcp://echo.test:443'], ['--pool', 'kryptex'],
                         ['--pool', 'kryptex-hk'], ['--poo\uff4c', 'kryptex-hk-tls'],
                         ['--pool', 'herominers'], ['--pool', 'f2pool'], ['--pool', 'KRYPTEX-HK-TLS'],
@@ -110,6 +118,7 @@ def main(cli, mode, fixture, preferences, native=None):
             run('--config', str(inputs[0]), code=3, message=b'runtime is unavailable')
             run_json('--pool', url, code=3, status='failed', reason='runtime_unavailable')
             run_json('--config', str(inputs[0]), code=3, status='failed', reason='runtime_unavailable')
+            run_json('--config', str(inputs[0]), '--donation', code=3, status='failed', reason='runtime_unavailable')
             return
 
         # There is a genuine fixture in both the working directory and PATH.
@@ -177,16 +186,20 @@ def main(cli, mode, fixture, preferences, native=None):
                 donation=dict(mode='unchanged', tls_url='', plaintext_url='', plaintext_consent=False))),
                 encoding='ascii')
 
-        def from_config(code, message, target=None):
+        def from_config(code, message, target=None, donation_args=()):
             marker.write_bytes(b'')
             before = {path: path.read_bytes() for path in (supplied_config, saved) if path.exists()}
-            result = run('--config', str(supplied_config), code=code, message=message, public_success=code == 0)
+            result = run('--config', str(supplied_config), *donation_args,
+                         code=code, message=message, public_success=code == 0)
             assert supplied_config.name.encode('utf8') not in result.stdout + result.stderr
             assert {path: path.read_bytes() for path in (supplied_config, saved) if path.exists()} == before
             assert marker.read_text(encoding='ascii') == (target or '')
             assert set(supplied_state.iterdir()) == ({saved} if saved.exists() else set())
 
         configuration()
+        from_config(3, b'donation is disabled', donation_args=('--donation',))
+        run_json('--config', str(supplied_config), '--donation', code=3, status='failed', reason='donation_disabled')
+        assert not marker.read_bytes()
         from_config(3, b'without a plaintext fallback')
         run_json('--config', str(supplied_config), code=3, status='failed', reason='strict_tls_required')
         assert not marker.read_bytes()
@@ -212,6 +225,16 @@ def main(cli, mode, fixture, preferences, native=None):
         from_config(0, b'Connection closed.', 'prl-hk.kryptex.network 8048 tls\n')
         configuration(donation=True)
         from_config(3, b'donation:false')
+        from_config(3, b'no qualified donation TLS peer', donation_args=('--donation',))
+        run_json('--config', str(supplied_config), '--donation', code=3, status='failed', reason='donation_unqualified')
+        assert not marker.read_bytes()
+        saved_document = json.loads(saved.read_bytes())
+        saved_document['donation'] = dict(mode='strict_tls', tls_url='stratum+ssl://echo.test:443',
+                                           plaintext_url='', plaintext_consent=False)
+        saved.write_text(json.dumps(saved_document), encoding='ascii')
+        from_config(3, b'no qualified donation TLS peer', donation_args=('--donation',))
+        saved_document['donation'] = dict(mode='unchanged', tls_url='', plaintext_url='', plaintext_consent=False)
+        saved.write_text(json.dumps(saved_document), encoding='ascii')
         ordinary = subprocess.run([cli_path, 'run', '--config', str(supplied_config)],
                                   cwd=root, env=env, capture_output=True, timeout=16)
         assert ordinary.returncode == 3 and b'donation:false' in ordinary.stderr, ordinary
@@ -221,9 +244,12 @@ def main(cli, mode, fixture, preferences, native=None):
         configuration()
         from_config(3, b'pool security declarations unavailable')
         run_json('--config', str(supplied_config), code=3, status='failed', reason='preferences_unavailable')
+        run_json('--config', str(supplied_config), '--donation', code=3, status='failed', reason='preferences_unavailable')
+        assert not marker.read_bytes()
         supplied_config.write_bytes(b'private malformed fixture')
         from_config(3, b'config unavailable or invalid')
         run_json('--config', str(supplied_config), code=3, status='failed', reason='invalid_config')
+        run_json('--config', str(supplied_config), '--donation', code=3, status='failed', reason='invalid_config')
         assert not marker.read_bytes()
 
         saved.unlink()

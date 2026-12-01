@@ -48,9 +48,11 @@ Use the same working directory as the planned mining launch so a relative `state
 
 The check verifies the resolved TLS peer and closes the connection. It leaves the config and declarations intact. A subsequent mining session resolves its own configuration, opens a fresh connection and authenticates separately.
 
+Append `--donation` after the config path to [check the separate saved donation policy](pool-donation-tls.md#check-the-saved-donation-tls-policy).
+
 ### Read a preflight result in release checks
 
-Append `--json` to either form. For example:
+Append `--json` after the other arguments. For example:
 
 ```text
 canary-miner pool-tls-check --pool kryptex-hk-tls --json

@@ -55,8 +55,9 @@ inline constexpr char poolTlsCheckHelp[] =
     "canary-miner pool-tls-check --pool stratum+ssl://HOST:PORT [--json]\n"
     "canary-miner pool-tls-check --pool kryptex-hk-tls [--json]\n"
     "canary-miner pool-tls-check --config FILE [--json]\n"
+    "canary-miner pool-tls-check --config FILE --donation [--json]\n"
     "Supply one TLS URL, strict TLS preset or config-v1 file.\n"
-    "Config mode checks the first user pool using its saved TLS declaration and requires TLS without a plaintext fallback.\n"
+    "Config mode checks strict TLS for the first user pool. With --donation it checks the separately qualified donation peer.\n"
     "Check one TLS connection with system trust. Requires a TLS-enabled build.\n"
     "Append --json for a single result object without endpoint or config details.\n"
     "The check sends no mining login or share, and closes the connection before reporting.";
@@ -116,6 +117,7 @@ struct CliParse {
     EnergyPeriodsOptions energyPeriods;
     std::string poolTlsCheckSpec;
     bool poolTlsCheckJson = false;
+    bool poolTlsCheckDonation = false;
     int configArg = 0; // original argv index of the explicit config path
     std::vector<std::string> rest;  // untouched legacy arguments (argv[0] excluded)
     std::vector<int> restArgIndices; // corresponding original argv slots, including translated aliases
@@ -180,15 +182,26 @@ inline bool parseProductCli(int argc, const char *const *argv, CliParse *out, st
         const auto option = i < argc ? std::string_view(argv[i]) : std::string_view();
         r.help = argc == i + 1 && (option == "-h" || option == "--help");
         if (!r.help) {
-            r.poolTlsCheckJson = argc == i + 3 && std::string_view(argv[i + 2]) == "--json";
-            if (argc != i + 2 + r.poolTlsCheckJson || (option != "--pool" && option != "--config") || !argv[i + 1][0]) {
-                if (error) *error = "pool-tls-check: supply one --pool or --config argument. See pool-tls-check --help";
+            const auto invalidCheck = [&] {
+                if (error) *error = "pool-tls-check: supply one --pool or --config argument and its allowed options. See pool-tls-check --help";
                 return false;
-            }
+            };
+            if (i + 1 >= argc || (option != "--pool" && option != "--config") || !argv[i + 1][0])
+                return invalidCheck();
             if (option == "--config") {
                 r.configArg = i + 1;
                 r.ov.configPath = argv[r.configArg];
             } else r.poolTlsCheckSpec = argv[i + 1];
+            int next = i + 2;
+            if (r.configArg && next < argc && std::string_view(argv[next]) == "--donation") {
+                r.poolTlsCheckDonation = true;
+                ++next;
+            }
+            if (next < argc && std::string_view(argv[next]) == "--json") {
+                r.poolTlsCheckJson = true;
+                ++next;
+            }
+            if (next != argc) return invalidCheck();
         }
         *out = std::move(r);
         return true;
