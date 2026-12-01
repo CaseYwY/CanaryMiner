@@ -1,4 +1,5 @@
 """Exercise recurring declared supply cycles through the installed meter-bill command."""
+from concurrent.futures import ThreadPoolExecutor
 import copy
 import hashlib
 import json
@@ -151,12 +152,31 @@ def main(cli):
         invoke("--next-declared-plan", source, error="run the readings plan in the seed archive's workspace")
         inputs = workspace / (following_stem + ".readings.json")
         staged = register([(end, "14"), (following, "17")])
+        stage_args = ("--stage-declared-readings", source.name, "--intervals")
+        stage_lock = "meter-readings-stage.lock"
+        write(meter, register([(end, "13"), (following, "17")]))
+        invoke(*stage_args, meter, "--as-of-utc-ms", following - 1, cwd=workspace, error="has not closed")
+        invoke(*stage_args, meter, "--as-of-utc-ms", following, cwd=workspace, error="opening registers differ")
+        assert {path.name: path.read_bytes() for path in workspace.iterdir()} == before_plan
         write(inputs, register([(end, "13"), (following, "17")]))
         invoke("--next-declared-plan", source.name, "--as-of-utc-ms", following, cwd=workspace,
                error="opening registers differ")
-        write(inputs, staged)
+        preserved = inputs.read_bytes()
+        write(meter, staged)
+        invoke(*stage_args, meter, "--as-of-utc-ms", following, cwd=workspace, error="already staged")
+        assert inputs.read_bytes() == preserved
+        inputs.unlink()
+        csv_temporary = workspace / (following_stem + ".readings.csv.tmp")
+        csv_temporary.write_bytes(b"previous staging output")
+        invoke(*stage_args, meter, "--as-of-utc-ms", following, cwd=workspace, error="uncertain temporary output")
+        assert csv_temporary.read_bytes() == b"previous staging output" and not inputs.exists()
+        csv_temporary.unlink()
+        staged_result = dict(schema_version=1, begin_utc_ms=end, end_utc_ms=following, as_of_utc_ms=following,
+                             predecessor_sha256=digest, readings=inputs.name)
+        assert json.loads(invoke(*stage_args, meter, "--as-of-utc-ms", following, cwd=workspace)) == staged_result
+        assert inputs.read_bytes() == meter.read_bytes()
         assert next_plan() == {**expected, "status": "ready"}
-        assert {path.name for path in workspace.iterdir()} == {*before_plan, inputs.name}
+        assert {path.name for path in workspace.iterdir()} == {*before_plan, inputs.name, stage_lock}
         assert "1 saved" in invoke("--roll-forward", source.name, "--as-of-utc-ms", following, cwd=workspace)
         successor = workspace / (following_stem + ".cmr")
         assert invoke("--open-review", successor, "--previous-cycle", source) == report
@@ -196,6 +216,21 @@ def main(cli):
         watch_seed.write_bytes(original)
         watch_csv = csv_rows((end, "14"), (following, "17")).encode("ascii")
         watch_readings = watched / (following_stem + ".readings.csv")
+        csv.write_bytes(watch_csv)
+        simultaneous = root / "simultaneous stage"
+        simultaneous.mkdir()
+        (simultaneous / source.name).write_bytes(original)
+
+        def stage_at_once(path):
+            return subprocess.run([cli, "meter-bill", *stage_args, str(path), "--as-of-utc-ms", str(following)],
+                                  cwd=simultaneous, capture_output=True, text=True, timeout=15)
+
+        with ThreadPoolExecutor(max_workers=2) as threads:
+            outcomes = list(threads.map(stage_at_once, (meter, csv)))
+        assert sorted(outcome.returncode for outcome in outcomes) == [0, 3], outcomes
+        files = list(simultaneous.glob("cycle-*.readings.*"))
+        assert len(files) == 1
+        assert files[0].read_bytes() == (watch_csv if files[0].suffix == ".csv" else meter.read_bytes())
         watch_invoice = watched / (following_stem + ".invoice.csv")
         competing = watched / invoice.name
         watch_readings.write_bytes(watch_csv)
@@ -234,9 +269,9 @@ def main(cli):
                     raise AssertionError(log.read_text(encoding="ascii"))
 
                 await_log("waiting for complete meter readings")
-                ready = watched / "ready.csv"
-                ready.write_bytes(watch_csv)
-                ready.rename(watch_readings)
+                receipt = json.loads(invoke(*stage_args, csv, "--as-of-utc-ms", following, cwd=watched))
+                assert receipt == {**staged_result, "readings": watch_readings.name}
+                assert csv.read_bytes() == watch_readings.read_bytes() == watch_csv
                 await_log("1 saved")
                 current = watched / successor.name
                 watched_bytes = current.read_bytes()

@@ -16,7 +16,7 @@ namespace om {
 inline constexpr int64_t meterBillMaxUtcMs = 253402300799999LL;
 inline constexpr std::size_t maxInvoiceBytes = 16 * 1024;
 
-enum class RecurringMode { None, NextReadings, ScheduledReadings, DeclaredPlan, History, ReconcileInvoices };
+enum class RecurringMode { None, NextReadings, ScheduledReadings, DeclaredPlan, StageDeclaredReadings, History, ReconcileInvoices };
 
 struct MeterBillOptions {
     int tariffArg = 0, intervalsArg = 0, reviewCutoffArg = 0;
@@ -80,12 +80,13 @@ inline bool parseMeterBillCli(int argc, const char *const *argv, int begin, Mete
             else if (name == "--prepare-next-cycle" && !options.prepareCycleArg) options.prepareCycleArg = i+1;
             else if (name == "--next-cycle-review" && !options.nextCycleArg) options.nextCycleArg = i+1;
             else if ((name == "--next-readings-plan" || name == "--scheduled-readings-plan" ||
-                      name == "--next-declared-plan" || name == "--cycle-history" ||
+                      name == "--next-declared-plan" || name == "--stage-declared-readings" || name == "--cycle-history" ||
                       name == "--reconcile-invoices") && !options.recurringModeArg) {
                 options.recurringModeArg = i+1;
                 options.recurringMode = name == "--reconcile-invoices" ? RecurringMode::ReconcileInvoices :
                     name == "--cycle-history" ? RecurringMode::History :
                     name == "--next-declared-plan" ? RecurringMode::DeclaredPlan :
+                    name == "--stage-declared-readings" ? RecurringMode::StageDeclaredReadings :
                     name == "--scheduled-readings-plan" ? RecurringMode::ScheduledReadings :
                                                         RecurringMode::NextReadings;
             }
@@ -135,8 +136,10 @@ inline bool parseMeterBillCli(int argc, const char *const *argv, int begin, Mete
                                           options.tariffArg || options.ratesArg || options.reviewCutoffArg)) return false;
         if (options.dnsServerArg && !options.allowPublicRatesArg) return false;
         if (options.recurringModeArg) {
-            const bool planCutoff = options.recurringMode == RecurringMode::DeclaredPlan && options.reviewCutoffArg;
-            if (operands != 2 + (options.historyInvoicesArg ? 1 : 0) + (planCutoff ? 2 : 0)) return false;
+            const bool staging = options.recurringMode == RecurringMode::StageDeclaredReadings;
+            const bool cutoff = (staging || options.recurringMode == RecurringMode::DeclaredPlan) && options.reviewCutoffArg;
+            if ((staging && !options.intervalsArg) ||
+                operands != 2 + (options.historyInvoicesArg ? 1 : 0) + (cutoff ? 2 : 0) + (staging ? 2 : 0)) return false;
         } else if (options.rollForwardArg) {
             if (operands != 2 + (options.reviewCutoffArg ? 2 : 0) + (options.allowPublicRatesArg ? 1 : 0) +
                                 (options.dnsServerArg ? 2 : 0) + (options.confirmImportArg ? 1 : 0) +

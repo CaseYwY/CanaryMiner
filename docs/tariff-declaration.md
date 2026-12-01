@@ -587,6 +587,31 @@ snapshot. `--roll-forward` revalidates the files and publishes the next archive.
 
 #### Stage inputs for the declared-cycle watcher
 
+Run the staging command in the seed's workspace when a local readings file is ready.
+
+```text
+canary-miner meter-bill --stage-declared-readings SEED.cmr --intervals FILE
+```
+
+It replays the archive chain and checks that the file covers the next closed
+cycle, uses the verified meter scope and readings schema, and starts at the
+previous closing registers when cumulative readings are used. It copies the
+original bytes into the JSON or CSV slot and prints a JSON receipt with the
+window, review cutoff, predecessor SHA-256 and destination basename. Use
+`--as-of-utc-ms` to stage against a historical cutoff.
+
+Staging can run while the billing watcher is active. The staging commands use
+`meter-readings-stage.lock` to serialize publishers and refuse either existing
+readings slot or uncertain temporary output. Keep the lock file and use one
+producer per cycle when staging files manually. On Linux, the staging filesystem
+must support atomic rename without replacing the destination. Staging validates the readings.
+The watcher or `--roll-forward` verifies pricing and any invoice before it
+writes a bill archive.
+
+Use the JSON receipt to identify a successful staging operation. If publication
+or cleanup is reported as uncertain, inspect the destination and temporary file
+before retrying. The source file is preserved.
+
 Stage each finished cycle as `cycle-END.readings.json` or, for cumulative registers,
 [`cycle-END.readings.csv`](#import-a-cumulative-register-csv). Stage one file per cycle.
 The watcher stops if both files are present. END is the UTC millisecond of the
