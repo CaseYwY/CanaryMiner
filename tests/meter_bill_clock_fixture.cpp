@@ -1,6 +1,7 @@
 // Test-only clock and publication interleavings for recurring meter reviews.
 #include <atomic>
 #include <cerrno>
+#include <csignal>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
@@ -73,13 +74,19 @@ extern "C" int fsync(int fd) {
     static const auto realSync = reinterpret_cast<decltype(&fsync)>(dlsym(RTLD_NEXT, "fsync"));
     const auto result = realSync ? realSync(fd) : -1;
     const auto *target = std::getenv("CANARY_TEST_ARCHIVE_TEMP_ON_FSYNC");
-    if (result == 0 && target) {
+    const auto *failingDirectory = std::getenv("CANARY_TEST_STOP_AND_FAIL_DIRECTORY_SYNC");
+    if (result == 0 && (target || failingDirectory)) {
         const auto handle = "/proc/self/fd/" + std::to_string(fd);
         char path[4096];
         const auto count = ::readlink(handle.c_str(), path, sizeof(path) - 1);
         if (count >= 0) {
             path[count] = '\0';
-            if (std::strcmp(path, target) == 0) {
+            if (failingDirectory && std::strcmp(path, failingDirectory) == 0) {
+                std::raise(SIGINT);
+                errno = EIO;
+                return -1;
+            }
+            if (target && std::strcmp(path, target) == 0) {
                 archiveFlushed = true;
                 const auto *input = std::getenv("CANARY_TEST_REPLACE_STAGED_ON_FSYNC");
                 if (input && !std::getenv("CANARY_TEST_CHAIN_READ_AFTER_FSYNC")) replaceStagedInput(input);

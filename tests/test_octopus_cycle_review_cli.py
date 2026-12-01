@@ -512,6 +512,7 @@ def main(cli, bundle, clock_fixture=None):
         run('--roll-forward', 'partial.cmr', code=3, reason='previous review must be a complete')
         run('--roll-forward', old, '--as-of-utc-ms', april, code=3, reason='precedes the saved cutoff')
         run('--next-declared-plan', old, code=3, reason='requires a declared supply cycle')
+        run('--stage-declared-readings', old, '--intervals', readings, code=3, reason='requires a declared supply cycle')
         write(second_stem.with_suffix('.rates.json'), following[2])
         assert 'waiting for complete meter readings' in run(*roll)
         assert not first_archive.exists() and not second_archive.exists()

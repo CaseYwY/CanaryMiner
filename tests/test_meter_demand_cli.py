@@ -544,7 +544,19 @@ def main(cli, bundle=None, clock_fixture=None):
             renewal_workspace.mkdir()
             shutil.copyfile(expired_seed, renewal_workspace / "seed.cmr")
             renewal_stem = f"cycle-{mar15}"
-            write(renewal_workspace / (renewal_stem + ".readings.json"), next_registers)
+            staged_readings = renewal_workspace / (renewal_stem + ".readings.json")
+            if clock_fixture:
+                unstaged = root / "private-unstaged-readings.json"
+                write(unstaged, next_registers)
+                stop_at_sync = dict(os.environ, LD_PRELOAD=str(clock_fixture),
+                                    CANARY_TEST_STOP_AND_FAIL_DIRECTORY_SYNC=str(renewal_workspace))
+                run("--stage-declared-readings", "seed.cmr", "--intervals", unstaged, "--as-of-utc-ms", mar15,
+                    cwd=renewal_workspace, env=stop_at_sync, error="readings staging publication or cleanup is uncertain")
+                assert staged_readings.read_bytes() == unstaged.read_bytes()
+                assert not staged_readings.with_suffix(".json.tmp").exists()
+                unstaged.unlink()
+            else:
+                write(staged_readings, next_registers)
             staged_rates = renewal_workspace / (renewal_stem + ".declared-rates.json")
             plan_args = ("--next-declared-plan", "seed.cmr", "--as-of-utc-ms", mar15)
             rate_plan = json.loads(run(*plan_args, cwd=renewal_workspace))
