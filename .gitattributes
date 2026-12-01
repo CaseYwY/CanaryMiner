@@ -10,6 +10,9 @@ scripts/pearl_sustained_telemetry_smoke.py text eol=lf
 tests/test_pearl_sustained_public_*.py text eol=lf
 docs/sustained-public-wrapper-cpu-tests-20260905.txt text eol=lf
 
+# Dashboard snapshots are compared byte for byte with LF-rendered frames.
+tests/fixtures/dashboard_*.txt text eol=lf
+
 # Preserve exact upstream notice bytes in source archives.
 LICENSES/NVIDIA-CUDA-13.1.1/*.txt -text
 

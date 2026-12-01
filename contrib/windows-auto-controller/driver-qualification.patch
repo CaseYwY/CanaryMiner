@@ -1,0 +1,189 @@
+--- a/auto_controller.py
++++ b/auto_controller.py
+@@ -17,6 +17,7 @@
+ from logging.handlers import RotatingFileHandler
+ import os
+ from pathlib import Path
++import re
+ import signal
+ import subprocess
+ import sys
+@@ -25,6 +26,7 @@
+ 
+ 
+ HERE = Path(__file__).resolve().parent
++LOCKED_MODES = ("1800", "2000")
+ 
+ 
+ def load_module(name, path):
+@@ -139,12 +141,16 @@
+                 if time.monotonic() >= deadline:
+                     raise
+                 time.sleep(0.025)
+-        if (ack.get("session") != self.session or not ack.get("success")
+-                or not 0 <= time.time() - ack.get("updated_at", 0) < 15):
++        if (ack.get("session") != self.session or ack.get("mode") != self.mode
++                or not ack.get("success") or ack.get("error") or not self.fresh(ack)):
+             raise RuntimeError("GPU helper heartbeat failed; stopping mining")
+ 
++    @staticmethod
++    def fresh(ack):
++        return 0 <= time.time() - ack.get("updated_at", 0) < 15
++
+     def apply(self, mode):
+-        if mode not in ("1800", "2000", "unlock"):
++        if mode != "unlock" and mode not in LOCKED_MODES:
+             raise ValueError("Unapproved GPU clock mode")
+         self.mode = mode
+         self.heartbeat()
+@@ -153,14 +159,117 @@
+             try:
+                 ack = read_json(self.directory / "clock-status.json")
+                 if ack.get("session") == self.session and ack.get("mode") == mode:
+-                    if not ack.get("success"):
++                    if not ack.get("success") or ack.get("error"):
+                         raise RuntimeError("GPU helper rejected mode: " + str(ack.get("error")))
+-                    if time.time() - ack["updated_at"] < 15:
++                    if self.fresh(ack):
+                         return
+             except (OSError, ValueError):
+                 pass
+             time.sleep(0.25)
+         raise RuntimeError("GPU helper did not acknowledge clock mode")
++
++
++def query_driver(smi, gpu_uuid):
++    result = subprocess.run([str(smi), "-i", gpu_uuid, "--query-gpu=driver_version", "--format=csv,noheader"],
++                            capture_output=True, timeout=15, creationflags=safe.hidden_process_flags())
++    version = result.stdout.strip()
++    if result.returncode or not re.fullmatch(rb"[0-9]+\.[0-9]+", version):
++        raise RuntimeError("Cannot determine the NVIDIA driver version for the configured GPU")
++    return version.decode("ascii")
++
++
++def check_qualification_telemetry(smi, settings):
++    sample = safe.gpu_sample(smi, settings["gpu_uuid"], with_details=True)
++    if sample["rc"] or sample["temperature"] >= settings["stop_temperature_c"]:
++        raise RuntimeError("GPU telemetry unavailable or temperature limit reached during clock qualification")
++    return sample
++
++
++def selftest_clock(smi, settings, mhz, session_dir, lease, job, cancelled):
++    check_qualification_telemetry(smi, settings)
++    command = [str(HERE / "canary-miner.exe"), "selftest", "--devices", settings["gpu_uuid"], "--no-donation"]
++    log_path = session_dir / f"clock-selftest-{mhz}.log"
++    with log_path.open("wb") as output, subprocess.Popen(
++            command, stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT, cwd=session_dir,
++            creationflags=safe.hidden_process_flags()) as process:
++        try:
++            job.assign(process)
++            deadline = time.monotonic() + 210
++            observed_clock = False
++            while process.poll() is None:
++                if cancelled():
++                    return False
++                if time.monotonic() >= deadline:
++                    raise RuntimeError(f"GPU self-test at {mhz} MHz timed out. See {log_path}")
++                lease.heartbeat()
++                lease.check()
++                sample = check_qualification_telemetry(smi, settings)
++                sm_clock = sample["core_mhz"]
++                if (sample["utilization"] or 0) >= 60 and sm_clock is not None and abs(sm_clock - mhz) <= 45:
++                    observed_clock = True
++                time.sleep(0.25)
++            if cancelled():
++                return False
++            lease.check()
++            if process.returncode or not observed_clock:
++                raise RuntimeError(f"GPU self-test or loaded clock verification failed at {mhz} MHz. See {log_path}")
++        finally:
++            if process.poll() is None:
++                process.kill()
++    return True
++
++
++def qualify_driver(smi, driver, settings, directory, session_dir, lease, job, cancelled, log):
++    modes = {str(p["core_mhz"]) for p in settings["profiles"] if p.get("enabled", False)}
++    if not modes:
++        return True
++    if modes.difference(LOCKED_MODES):
++        raise ValueError("Unapproved GPU clock profile")
++    clocks = sorted(int(mode) for mode in modes)
++    record = {"schema": 1, "gpu_uuid": settings["gpu_uuid"], "driver": driver,
++              "core_mhz": clocks, "miner_sha256": hashlib.sha256((HERE / "canary-miner.exe").read_bytes()).hexdigest()}
++    cache = directory / "driver-qualification.json"
++    try:
++        if read_json(cache) == record:
++            return True
++    except (OSError, ValueError):
++        pass
++
++    print(f"Validating GPU clock profiles on NVIDIA driver {driver}. See {session_dir}", flush=True)
++    for mhz in clocks:
++        if cancelled() or not wait_for_game_exit(settings.get("game_processes", []), lease, cancelled, log):
++            return False
++        try:
++            log(f"Validating {mhz} MHz on NVIDIA driver {driver} with offline GPU self-test")
++            lease.apply(str(mhz))
++            if not selftest_clock(smi, settings, mhz, session_dir, lease, job, cancelled):
++                return False
++        finally:
++            lease.apply("unlock")
++    if cancelled():
++        return False
++    if query_driver(smi, settings["gpu_uuid"]) != driver:
++        raise RuntimeError("The NVIDIA driver changed during clock qualification. Restart the session.")
++    if cancelled():
++        return False
++    atomic_json(cache, record)
++    log(f"GPU clock qualification passed for NVIDIA driver {driver}")
++    return True
++
++
++def wait_for_game_exit(processes, lease, cancelled, log):
++    if not processes or not game_running(processes):
++        return True
++    message = "Waiting for the active game to exit before GPU clock qualification"
++    log(message)
++    print(message, flush=True)
++    while not cancelled():
++        lease.heartbeat()
++        lease.check()
++        time.sleep(2)
++        if not game_running(processes):
++            return not cancelled()
++    return False
+ 
+ 
+ def game_running(names):
+@@ -246,21 +355,24 @@
+         if lease:
+             lease.apply("unlock")
+ 
++    def startup_cancelled():
++        return (stop.is_set() or (session_dir / "STOP").exists()
++                or bool(args.seconds and time.monotonic() - started >= args.seconds))
++
+     try:
+-        version = subprocess.run([str(smi), "-i", settings["gpu_uuid"],
+-                                  "--query-gpu=driver_version", "--format=csv,noheader"],
+-                                 capture_output=True, timeout=15, creationflags=safe.hidden_process_flags())
+-        if version.returncode or version.stdout.decode().strip() != settings["tested_driver"]:
+-            raise RuntimeError("GPU driver changed; tested clock profiles require revalidation")
++        driver = query_driver(smi, settings["gpu_uuid"])
+         sample = safe.gpu_sample(smi, settings["gpu_uuid"], with_details=True)
+         if sample["rc"]:
+             raise RuntimeError("GPU telemetry unavailable at startup")
+         lease = ClockLease(directory)
+         lease.start()
+         job = safe.WorkerJob()
++        if not qualify_driver(smi, driver, settings, directory, session_dir, lease, job, startup_cancelled, log):
++            return 0
+         poller = MarketPoller(directory, config["wallet"], settings["refresh_seconds"])
+         poller.thread.start()
+-        atomic_json(session_dir / "launch.json", {"pid": os.getpid(), "started_at": safe.stamp(), "settings": settings})
++        atomic_json(session_dir / "launch.json", {"pid": os.getpid(), "started_at": safe.stamp(),
++                    "driver": driver, "settings": settings})
+         log("Explicit user session started. Q/close stops the entire session; no boot mining.")
+         log("Profit uses GPU-board power proxy, NOT measured whole-PC electricity.")
+         log("Profit policy: work-weighted average income, 8h mean price, and configured minimum profit.")

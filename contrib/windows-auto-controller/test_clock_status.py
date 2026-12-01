@@ -33,10 +33,11 @@ class ClockStatusTests(unittest.TestCase):
         self.lease = object.__new__(CONTROLLER.ClockLease)
         self.lease.directory = self.directory
         self.lease.session = "fixture-session"
+        self.lease.mode = "unlock"
         self.write_ack()
 
     def write_ack(self, **changes):
-        value = dict(session=self.lease.session, success=True, updated_at=time.time())
+        value = dict(session=self.lease.session, mode=self.lease.mode, success=True, error="", updated_at=time.time())
         value.update(changes)
         self.status.write_text(json.dumps(value), encoding="utf-8")
         return value

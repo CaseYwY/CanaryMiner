@@ -4,6 +4,7 @@ rem The miner restarts itself 5 seconds after it stops. To quit, press Ctrl+C an
 rem GPU clocks, memory, power limit and fan: set them with MSI Afterburner (or a similar tool) before starting.
 rem CanaryMiner does not change GPU clocks on Windows; it mines with whatever your tuning tool has applied.
 title CanaryMiner
+cd /d "%~dp0" || exit /b 1
 
 rem ---- settings: edit these ----
 rem Your public PRL payout address. The launcher refuses to start until you change it.
