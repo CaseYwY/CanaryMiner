@@ -152,4 +152,42 @@ local fixture over TLS 1.2 and 1.3.
 Live market data, a real pool session, GPU operation, donation TLS endpoint qualification and
 distribution approval remain open for this candidate.
 
+### Version 6 clean installation at 7064645
+
+The Windows and Linux archives were built from `70646455ccc2b4703f377c2a1f3c5b8080df1e40`.
+Both used the version 6 profile with named tariff clocks, public HTTPS, energy runtime and
+Octopus account tools.
+
+| Archive | SHA-256 |
+|---|---|
+| `CanaryMiner-1.0.3-7064645-windows-x86_64.zip` | `7f0877c0a3774ba738aad1f7efb2569804eee69be14a6ca1b683819708949325` |
+| `CanaryMiner-1.0.3-7064645-linux-x86_64.tar.gz` | `37eb093d140843b199f36297caee0635fd8a1c834a0bab659ec101d891d056f8` |
+
+Disconnected Windows Server 2025 Standard Evaluation and Debian 13 guests each installed
+into a new directory. The installer required the expected archive digest. The guest checks
+matched the manifest revision to the build record and re-read the installed sizes and hashes
+for all 41 payload files. The six native
+programs shared the same `bin/` directory. The miner reported CanaryMiner 1.0.3 SM120 with
+public HTTPS and energy runtime present. All five installed workers returned their expected
+usage refusal when run without a request.
+
+Windows package creation checked PE imports for all six programs, and the guest ran the
+installed programs after a Defender scan with real-time protection enabled. Debian checked
+installed executable modes and resolved native library dependencies for all six programs.
+Its TLS worker used static OpenSSL 4.1.0. A trusted local test accepted the supplied
+intermediate status and rejected the revoked intermediate.
+
+Both installations passed paired apparent-demand and import/export CSV reviews, named-clock
+billing checks and archive replay from the original input bytes. They also passed the declared-cycle watcher,
+offline Octopus price capture tests and billing review, and synthetic public-hour capture
+and replay.
+The actual Settings screens saved and reopened Cloudflare DoH, restored System DNS and
+toggled the donation link on and off. Economic mode displayed off with fresh preferences
+and with a legacy file that did not request it. The settings run preserved the legacy
+host wait and history settings.
+
+This is offline candidate acceptance. Live pool authentication and accepted shares,
+physical GPU operation, live donation TLS and distribution approval remain separate
+release gates.
+
 See [TLS installation layout](pool-tls-runtime-install.md), [runtime policy](pool-tls-runtime.md), [OpenSSL 3.5 notices](https://github.com/openssl/openssl/blob/openssl-3.5.9/LICENSE.txt), and [Microsoft supported Visual C++ Redistributable downloads](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist).
