@@ -50,8 +50,161 @@ void attemptLimits() {
         CHECK(!plan.takeEconomicRequest(now, E + now / 1000));
     }
 }
+void krakenLatestPairChange(bool trades, const char *lastReply = nullptr, bool keepFx = false) {
+    MarketPollingPolicy policy;
+    policy.scheduleEconomicRequests = false;
+    policy.publicTrades = trades;
+    policy.quoteRefreshMs = 1000;
+    constexpr uint64_t firstReceipt = E + 10;
+    std::atomic<uint64_t> elapsed{0};
+    const auto clock = [&] {
+        const auto ms = elapsed.load();
+        return std::make_pair(ms, trades ? firstReceipt * 1000 + ms : firstReceipt + ms / 1000);
+    };
+    unsigned fxRequests = 0;
+    const auto fetch = [&](const PublicJsonRequest &request, const std::atomic<bool> &, PublicHttpsLimits) {
+        auto response = okay();
+        response.observedUtc = firstReceipt + elapsed.load() / 1000;
+        if (request.feed == PublicFeed::GatePearlTicker || request.feed == PublicFeed::GatePearlTrades) {
+            response.body = trades
+                ? R"([{"id":"1","currency_pair":"PEARL_USDT","create_time_ms":"1800000000000","price":"2.5"}])"
+                : R"([{"currency_pair":"PEARL_USDT","last":"2.5"}])";
+            return response;
+        }
+        if (++fxRequests == 2) {
+            PublicJsonResponse failure;
+            failure.status = PublicHttpsStatus::Network;
+            return failure;
+        }
+        const char *pair = fxRequests == 1 ? "USDTZUSD" : "XXBTZUSD";
+        response.body = std::string(R"({"error":[],"result":{")") + pair +
+            (trades ? R"(":[["0.98","1",1800000000,"b","m","",4]],"last":"123"}})"
+                    : R"(":{"c":["0.98","1"]}}})");
+        if (fxRequests > 2 && lastReply) response.body = lastReply;
+        return response;
+    };
+    MarketDataOwner owner(fetch, policy, MarketOrigin::ProviderResponse, false, clock);
+    const auto originalFx = [&](const MarketSnapshot &snapshot) {
+        if (trades) {
+            const auto &trade = snapshot.fxTrade;
+            return trade && trade->price.text() == "0.98" && trade->time == MarketTradeTime(E * 1000, 0) &&
+                trade->receivedUtcMs == firstReceipt * 1000 && trade->receivedMonoMs == 0;
+        }
+        const auto &quote = snapshot.fxQuote;
+        return quote && quote->last.text() == "0.98" && quote->observation.observedUtc == firstReceipt &&
+            quote->observation.receivedMonoMs == 0;
+    };
+    const auto display = [&](const MarketSnapshot &snapshot) {
+        const auto ms = elapsed.load();
+        return joined(marketDashboardView(snapshot, policy, firstReceipt + ms / 1000, ms).lines);
+    };
+    const std::string usd = trades ? "PRL/USD trade reference: " : "Latest PRL/USD reference: ";
+    constexpr unsigned fxLane = static_cast<unsigned>(PublicFeed::KrakenUsdtTicker);
+    CHECK(owner.start(1));
+    CHECK(waitUntil([&] { return originalFx(*owner.snapshot()); }));
+    const auto first = owner.snapshot();
+    CHECK(display(*first).find(usd + "2.45") != std::string::npos);
+
+    elapsed = policy.quoteRefreshMs;
+    CHECK(waitUntil([&] { return owner.snapshot()->health[fxLane].transport == PublicHttpsStatus::Network; }));
+    const auto afterNetwork = owner.snapshot();
+    CHECK(originalFx(*afterNetwork));
+    CHECK(display(*afterNetwork).find(usd + "2.45") != std::string::npos);
+
+    elapsed = policy.quoteRefreshMs + policy.retryBaseMs;
+    CHECK(waitUntil([&] { return owner.snapshot()->health[fxLane].latched; }));
+    const auto refused = owner.snapshot();
+    CHECK(refused->running && refused->health[fxLane].data == (keepFx ? MarketDataStatus::Schema : MarketDataStatus::Identity));
+    const auto frame = display(*refused);
+    if (keepFx) {
+        CHECK(originalFx(*refused));
+        CHECK(frame.find(usd + "2.45") != std::string::npos);
+    } else {
+        CHECK(!refused->fxQuote && !refused->fxTrade);
+        CHECK(frame.find(usd + "N/A") != std::string::npos);
+        CHECK(frame.find(trades ? "Kraken USDT/USD trade: N/A" : "Latest USDT/USD [Kraken USDTZUSD]: N/A") != std::string::npos);
+    }
+    CHECK(frame.find(trades ? "Gate PEARL_USDT trade: 2.5" :
+        "Latest PRL/USDT [Gate international PEARL_USDT; Pearl mainnet]: 2.5") != std::string::npos);
+    CHECK(originalFx(*first) && originalFx(*afterNetwork));
+    CHECK(display(*first).find(usd + "2.45") != std::string::npos);
+    owner.stop();
+}
+
+void krakenHourPairChange() {
+    for (const auto &body : {
+            R"({"error":[],"result":{"XXBTZUSD":[],"last":"bad"}})",
+            R"({"error":[],"result":{"USDTZUSD":[],"XXBTZUSD":[],"last":1}})",
+            R"({"error":[],"result":{"XXBTZUSD":[],"last":1},"extra":true})"}) {
+        auto reply = okay();
+        reply.body = body;
+        std::vector<market_detail::ReviewMinute> rows;
+        CHECK(market_detail::decodePublicHourPayload(reply, market_detail::HourFeed::KrakenFx,
+            E - 3600, E, E + 10, E + 10, rows) == MarketDataStatus::Identity);
+    }
+    MarketPollingPolicy policy;
+    policy.scheduleEconomicRequests = false;
+    policy.publicHour = true;
+    policy.publicHourKrakenFallback = true;
+    // Keep the accepted latest quotes eligible while the minute window advances.
+    policy.quoteRefreshMs = 120000;
+    std::atomic<uint64_t> elapsed{0};
+    const auto clock = [&] {
+        const auto ms = elapsed.load();
+        return std::make_pair(ms, E + 10 + ms / 1000);
+    };
+    const auto fetch = [&](const PublicJsonRequest &request, const std::atomic<bool> &, PublicHttpsLimits) {
+        auto reply = okay();
+        reply.observedUtc = clock().second;
+        if (request.feed == PublicFeed::GatePearlTicker)
+            reply.body = R"([{"currency_pair":"PEARL_USDT","last":"2.5"}])";
+        else if (request.feed == PublicFeed::KrakenUsdtTicker)
+            reply.body = R"({"error":[],"result":{"USDTZUSD":{"c":["0.98","1"]}}})";
+        else if (request.feed == PublicFeed::CoinbaseUsdtHour)
+            reply.body = R"({"candles":[]})";
+        else {
+            const bool pearl = request.feed == PublicFeed::MexcPearlHour;
+            const char *pair = request.toUtc == E ? "USDTZUSD" : "XXBTZUSD";
+            reply.body = pearl ? "[" : std::string(R"({"error":[],"result":{")") + pair + R"(":[)";
+            for (auto t = request.fromUtc; t <= request.toUtc; t += 60) {
+                if (t != request.fromUtc) reply.body += ',';
+                reply.body += pearl
+                    ? "[" + std::to_string(t * 1000) + R"(,"2","2","2","2","1",)" + std::to_string((t + 60) * 1000) + R"(,"2"])"
+                    : "[" + std::to_string(t) + R"(,"1","1","1","1","1","1",1])";
+            }
+            reply.body += pearl ? "]" : R"(],"last":1}})";
+        }
+        return reply;
+    };
+    MarketDataOwner owner(fetch, policy, MarketOrigin::ProviderResponse, false, clock);
+    CHECK(owner.start(1));
+    CHECK(waitUntil([&] { return owner.snapshot()->fxHour && owner.snapshot()->pearlHour; }));
+    elapsed = 1000; // the preceding Kraken ticker shares the provider's request budget
+    CHECK(waitUntil([&] { return bool(owner.snapshot()->krakenHour); }));
+    const auto first = owner.snapshot();
+    CHECK(joined(marketDashboardView(*first, policy, E + 11, 1000).lines).find(
+        "2.000000 USD/PRL (Kraken fallback)") != std::string::npos);
+
+    elapsed = 61000;
+    constexpr auto lane = static_cast<unsigned>(PublicFeed::KrakenUsdtCandles);
+    CHECK(waitUntil([&] { return owner.snapshot()->health[lane].latched; }));
+    const auto refused = owner.snapshot();
+    CHECK(refused->health[lane].data == MarketDataStatus::Identity && !refused->krakenHour);
+    CHECK(refused->pearlHour && refused->fxHour && first->krakenHour);
+    const auto frame = joined(marketDashboardView(*refused, policy, E + 71, 61000).lines);
+    CHECK(frame.find("2.000000 USDT/PRL | N/A USD/PRL") != std::string::npos);
+    CHECK(frame.find("Kraken USDT/USD fallback: N/A") != std::string::npos);
+    CHECK(frame.find("Latest PRL/USD reference: 2.45") != std::string::npos);
+    owner.stop();
+}
+
 int main() {
     attemptLimits();
+    krakenHourPairChange();
+    krakenLatestPairChange(false);
+    krakenLatestPairChange(true);
+    krakenLatestPairChange(true, R"({"error":[],"result":{"USDTZUSD":[],"XXBTZUSD":[]}})");
+    krakenLatestPairChange(true, R"({"error":[],"result":{"USDTZUSD":[]}})", true);
     MarketPollingPolicy policy;
     CHECK(validMarketPollingPolicy(policy));
     auto invalid = policy; invalid.economicsMinutes = 720; CHECK(!validMarketPollingPolicy(invalid));

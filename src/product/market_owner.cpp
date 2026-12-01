@@ -431,6 +431,17 @@ struct MarketDataOwner::Impl {
                                 current.pearlQuote.reset();
                                 current.pearlCandles.reset();
                             }
+                            if (status == MarketDataStatus::Identity) {
+                                switch (ticket->request.feed) {
+                                    case PublicFeed::KrakenUsdtTicker: current.fxQuote.reset(); break;
+                                    case PublicFeed::KrakenUsdtTrades: current.fxTrade.reset(); break;
+                                    case PublicFeed::KrakenUsdtCandles:
+                                        current.fxCandles.reset();
+                                        current.krakenHour.reset();
+                                        break;
+                                    default: break;
+                                }
+                            }
                             if (quote.value) {
                                 if (ticket->request.feed == PublicFeed::GatePearlTicker) current.pearlQuote = std::move(quote.value);
                                 else current.fxQuote = std::move(quote.value);

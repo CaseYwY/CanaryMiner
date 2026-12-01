@@ -72,8 +72,10 @@ MarketDataStatus krakenRow(const JsonValue &row,Trade &out) {
     return positivePrice(&row.items[0],out.price) ? MarketDataStatus::Ok : MarketDataStatus::Decimal;
 }
 
+enum class TradeUse { CurrentReference, CaptureReport };
+
 MarketDataResult<Trade> latestTrade(const PublicJsonResponse &response,bool gate,uint64_t sent,uint64_t received,
-                                    std::optional<MarketTradeTime> *conflictingEvent) {
+                                    std::optional<MarketTradeTime> *conflictingEvent, TradeUse use) {
     if (response.status!=PublicHttpsStatus::Ok || response.httpStatus!=200)
         return {MarketDataStatus::Transport,{}};
     if (!sent || received<sent || received>market_detail::maxMarketUtcMs ||
@@ -90,7 +92,10 @@ MarketDataResult<Trade> latestTrade(const PublicJsonResponse &response,bool gate
         const auto *result=document.find("result");
         rows=result->find("USDTZUSD");
         const auto *cursor=result->find("last");
-        if (!rows || result->members.size()!=2) return {MarketDataStatus::Identity,{}};
+        // Capture replay compares the saved diagnostic byte for byte, including its original key-count rule.
+        const bool wrongSeries = use == TradeUse::CaptureReport ? result->members.size() != 2
+                                                                 : market_detail::krakenHasForeignSeries(*result);
+        if (!rows || wrongSeries) return {MarketDataStatus::Identity,{}};
         if (!cursor || !cursor->isString() || cursor->text.empty() || cursor->text.size()>20 ||
             cursor->text.find_first_not_of("0123456789")!=std::string::npos) return {MarketDataStatus::Schema,{}};
     }
@@ -167,17 +172,22 @@ void appendTrade(std::string &report,const char *name,const MarketDataResult<Mar
     report+='\n';
 }
 
+MarketDataResult<MarketTradeObservation> tradeObservation(const PublicJsonResponse &response,PublicFeed feed,
+    uint64_t sentUtcMs,uint64_t receivedUtcMs,uint64_t receivedMonoMs,TradeUse use,std::optional<MarketTradeTime> *conflictingEvent=nullptr) {
+    if (conflictingEvent) conflictingEvent->reset();
+    const bool gate=feed==PublicFeed::GatePearlTrades;
+    if (!gate && feed!=PublicFeed::KrakenUsdtTrades) return {MarketDataStatus::Identity,{}};
+    auto trade=latestTrade(response,gate,sentUtcMs,receivedUtcMs,conflictingEvent,use);
+    if (!trade.value) return {trade.status,{}};
+    return {MarketDataStatus::Ok,
+            MarketTradeObservation{trade.value->time,std::move(trade.value->price),receivedUtcMs,receivedMonoMs}};
+}
+
 } // namespace
 
 MarketDataResult<MarketTradeObservation> parsePublicTrade(const PublicJsonResponse &response,PublicFeed feed,
     uint64_t sentUtcMs,uint64_t receivedUtcMs,uint64_t receivedMonoMs,std::optional<MarketTradeTime> *conflictingEvent) {
-    if (conflictingEvent) conflictingEvent->reset();
-    const bool gate=feed==PublicFeed::GatePearlTrades;
-    if (!gate && feed!=PublicFeed::KrakenUsdtTrades) return {MarketDataStatus::Identity,{}};
-    auto trade=latestTrade(response,gate,sentUtcMs,receivedUtcMs,conflictingEvent);
-    if (!trade.value) return {trade.status,{}};
-    return {MarketDataStatus::Ok,
-            MarketTradeObservation{trade.value->time,std::move(trade.value->price),receivedUtcMs,receivedMonoMs}};
+    return tradeObservation(response,feed,sentUtcMs,receivedUtcMs,receivedMonoMs,TradeUse::CurrentReference,conflictingEvent);
 }
 
 MarketTradeReference publicTradeReference(const MarketTradeObservation *pearl,const MarketTradeObservation *fx,
@@ -223,8 +233,8 @@ PublicQuoteReport renderPublicTradeSample(const PublicTickerCapture &capture,std
         !marketTradeClockContinuous(start,second,cutoff))
         return PublicQuoteReport::InvalidClock;
 
-    const auto pearl=parsePublicTrade(gate.response,PublicFeed::GatePearlTrades,gate.sentUtc,gate.receivedUtc,gate.elapsedMs);
-    const auto fx=parsePublicTrade(kraken.response,PublicFeed::KrakenUsdtTrades,kraken.sentUtc,kraken.receivedUtc,kraken.elapsedMs);
+    const auto pearl=tradeObservation(gate.response,PublicFeed::GatePearlTrades,gate.sentUtc,gate.receivedUtc,gate.elapsedMs,TradeUse::CaptureReport);
+    const auto fx=tradeObservation(kraken.response,PublicFeed::KrakenUsdtTrades,kraken.sentUtc,kraken.receivedUtc,kraken.elapsedMs,TradeUse::CaptureReport);
     report="Public trade sample (newest timestamp in each returned batch)\n"
         "Capture UTC ms "+std::to_string(capture.cutoffUtc)+" | ages at capture\n";
     appendTrade(report,"Gate Pearl mainnet PRL/USDT",pearl,gate.response.status,capture);

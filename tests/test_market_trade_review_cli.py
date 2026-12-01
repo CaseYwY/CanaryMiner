@@ -56,25 +56,27 @@ def offline_original():
     return sign_archive(raw), report
 
 
-def offline_partial():
+def offline_partial(kraken_payload=None, kraken_diagnostic="public provider HTTP error"):
     start = 1760000000000
     gate = gate_body(gate_row(start // 1000 - 5))
+    receipt_status = " | HTTP 429 | Retry-After 1 s" if kraken_payload is None else ""
     report = ("Public trade sample (newest timestamp in each returned batch)\n"
               f"Capture UTC ms {start + 300} | ages at capture\n"
               f"Gate Pearl mainnet PRL/USDT: 2.5 | event UTC 1759999995.123456700 | receipt UTC ms {start + 100}"
               " | event age 5177 ms | receipt age 200 ms\n"
               f"  Request start UTC ms {start + 10} | receipt UTC ms {start + 100}\n"
-              "Kraken USDT/USD: N/A (public provider HTTP error)\n"
-              f"  Request start UTC ms {start + 110} | receipt UTC ms {start + 200} | HTTP 429 | Retry-After 1 s\n"
+              f"Kraken USDT/USD: N/A ({kraken_diagnostic})\n"
+              f"  Request start UTC ms {start + 110} | receipt UTC ms {start + 200}{receipt_status}\n"
               "PRL/USD trade reference at capture: N/A (requires two valid trades and receipts within 120 s)\n")
 
     def record(begin_ms, receipt_ms, wire):
         return f"{start + begin_ms}\n{start + receipt_ms}\n{receipt_ms + 1}\n{len(wire)}\n".encode() + wire
 
     ticker_wire = f"CMJSON1 0 200 {start // 1000} 0 {len(gate)}\n".encode() + gate
-    limited_wire = b"CMJSON1 10 429 0 1 0\n"
+    kraken_wire = (b"CMJSON1 10 429 0 1 0\n" if kraken_payload is None else
+                   f"CMJSON1 0 200 {start // 1000} 0 {len(kraken_payload)}\n".encode() + kraken_payload)
     raw = (b"CANARY-MARKET-TRADE-SAMPLE-1\n" + f"{start}\n{start + 300}\n301\n".encode() +
-           record(10, 100, ticker_wire) + record(110, 200, limited_wire) +
+           record(10, 100, ticker_wire) + record(110, 200, kraken_wire) +
            f"{len(report)}\n".encode() + report.encode())
     return sign_archive(raw), report
 
@@ -128,6 +130,13 @@ def main(cli_path, fixture, capable):
         partial, expected_partial = offline_partial()
         archive.write_bytes(partial)
         assert call(0, "--open-review", archive).stdout == expected_partial
+        for keys, diagnostic in (
+            (b'{"USDTZUSD":[],"XXBTZUSD":[]}', "unsupported market response schema"),
+            (b'{"USDTZUSD":[]}', "unexpected asset/network/market identity"),
+        ):
+            legacy, expected_legacy = offline_partial(b'{"error":[],"result":' + keys + b'}', diagnostic)
+            archive.write_bytes(legacy)
+            assert call(0, "--open-review", archive).stdout == expected_legacy
         forged = partial[:-65].replace(b"CMJSON1 10 429", b"CMJSON1 10 503")
         archive.write_bytes(sign_archive(forged))
         assert "differs from the recalculated report" in call(3, "--open-review", archive).stderr
