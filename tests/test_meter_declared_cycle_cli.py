@@ -175,12 +175,14 @@ def main(cli):
                     raise AssertionError(log.read_text(encoding="ascii"))
 
                 await_log("waiting for complete meter readings")
-                ready = watched / "ready.json"
-                write(ready, staged)
-                ready.rename(watched / inputs.name)
+                ready = watched / "ready.csv"
+                watch_csv = csv_rows((end, "14"), (following, "17")).encode("ascii")
+                ready.write_bytes(watch_csv)
+                ready.rename(watched / (following_stem + ".readings.csv"))
                 await_log("1 saved")
                 current = watched / successor.name
                 watched_bytes = current.read_bytes()
+                assert watch_csv in watched_bytes
                 watched_report = invoke("--open-review", current, "--previous-cycle", watch_seed)
                 assert "Cycle estimate at closing 3.000000 USD" in watched_report
                 current.rename(watched / "saved-by-test.cmr")
@@ -279,6 +281,43 @@ def main(cli):
                                    cwd=paired_workspace)
         assert (paired_workspace / (following_stem + ".cmr")).read_bytes() == (root / "paired.cmr").read_bytes()
         assert staged_update.read_bytes() == update.read_bytes()
+
+        paired_csv = (f"scope,utc_ms,imported_kwh,exported_kwh\n{SCOPE},{end},14,22\n"
+                      f"{SCOPE},{following},17,24").encode("ascii")
+        csv.write_bytes(paired_csv)
+        csv_report = invoke("--next-cycle-review", export_seed, "--intervals", csv, "--as-of-utc-ms", following,
+                            "--declared-rates", update, "--save-review", "paired-csv.cmr")
+        assert csv_report == renewed
+        csv.write_bytes(paired_csv.replace(b",14,22", b",14,21"))
+        invoke("--next-cycle-review", export_seed, "--intervals", csv, "--as-of-utc-ms", following,
+               "--declared-rates", update, "--save-review", "wrong-paired-csv.cmr", error="opening registers differ")
+        assert not (root / "wrong-paired-csv.cmr").exists()
+        csv.unlink()
+
+        csv_workspace = root / "paired CSV workspace"
+        csv_workspace.mkdir()
+        staged_seed = csv_workspace / export_seed.name
+        staged_seed.write_bytes(export_seed.read_bytes())
+        json_slot = csv_workspace / (following_stem + ".readings.json")
+        csv_slot = csv_workspace / (following_stem + ".readings.csv")
+        result_slot = csv_workspace / (following_stem + ".cmr")
+        (csv_workspace / (following_stem + ".declared-rates.json")).write_bytes(update.read_bytes())
+        write(json_slot, paired_successor)
+        csv_slot.write_bytes(paired_csv)
+        roll = ("--roll-forward", staged_seed.name, "--as-of-utc-ms", following)
+        invoke(*roll, cwd=csv_workspace, error="both JSON and CSV")
+        assert not result_slot.exists() and json_slot.exists() and csv_slot.read_bytes() == paired_csv
+        json_slot.unlink()
+        write(csv_slot, paired_successor)
+        invoke(*roll, cwd=csv_workspace, error="invalid staged meter register CSV")
+        assert not result_slot.exists()
+        csv_slot.write_bytes(paired_csv)
+        assert "1 saved" in invoke(*roll, cwd=csv_workspace)
+        assert result_slot.read_bytes() == (root / "paired-csv.cmr").read_bytes()
+        assert paired_csv in result_slot.read_bytes()
+        csv_slot.unlink()
+        assert invoke("--open-review", result_slot, "--previous-cycle", staged_seed) == csv_report
+        assert "Estimated total 10.000000 USD" in invoke("--cycle-history", staged_seed.name, cwd=csv_workspace)
 
         explicit = plan(begin, begin, end, UTC)
         explicit["schema_version"] = 1

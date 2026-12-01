@@ -10,6 +10,7 @@
 #include "public_https.h"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstdio>
 #include <map>
@@ -259,28 +260,50 @@ bool takeRegisterCsvField(std::string_view &line, std::string &value, size_t lim
     return true;
 }
 
-const char *decodeRegisterCsv(std::string_view input, std::string_view scope, size_t rowLimit, JsonValue &root,
-                              const std::function<bool()> &stopped) {
+struct RegisterCsvSchema {
+    std::string_view header;
+    const char *version;
+    const char *secondary;
+};
+
+const RegisterCsvSchema *readRegisterCsvHeader(std::string_view &input) {
+    static constexpr RegisterCsvSchema schemas[] = {
+        {"scope,utc_ms,imported_kwh", "2", nullptr},
+        {"scope,utc_ms,imported_kwh,apparent_kvah", "5", "apparent_kvah"},
+        {"scope,utc_ms,imported_kwh,exported_kwh", "7", "exported_kwh"},
+    };
+    if (input.substr(0, 3) == "\xEF\xBB\xBF") input.remove_prefix(3);
+    const auto header = takeRegisterCsvLine(input);
+    for (const auto &schema : schemas)
+        if (schema.header == header) return &schema;
+    return nullptr;
+}
+
+const char *decodeRegisterCsv(std::string_view input, const RegisterCsvSchema &schema, std::string_view scope,
+                              size_t rowLimit, JsonValue &root, const std::function<bool()> &stopped) {
     JsonValue rows;
     rows.type = JsonValue::Type::Array;
     while (!input.empty()) {
         if (stopped && stopped()) return "review cancelled";
         if (rows.items.size() == rowLimit) return "invalid meter register CSV";
         auto line = takeRegisterCsvLine(input);
-        std::string rowScope, at, kwh;
+        std::string rowScope, at, kwh, secondary;
         if (!takeRegisterCsvField(line, rowScope, 128, false) ||
             !takeRegisterCsvField(line, at, 20, false) ||
-            !takeRegisterCsvField(line, kwh, 64, true))
+            !takeRegisterCsvField(line, kwh, 64, !schema.secondary) ||
+            (schema.secondary && !takeRegisterCsvField(line, secondary, 64, true)))
             return "invalid meter register CSV";
         if (rowScope != scope) return "meter scope differs from the saved opening";
         JsonValue row;
         row.type = JsonValue::Type::Object;
         row.members.emplace_back("utc_ms", JsonValue{JsonValue::Type::Number, false, std::move(at), {}, {}});
         row.members.emplace_back("imported_kwh", JsonValue{JsonValue::Type::String, false, std::move(kwh), {}, {}});
+        if (schema.secondary)
+            row.members.emplace_back(schema.secondary, JsonValue{JsonValue::Type::String, false, std::move(secondary), {}, {}});
         rows.items.push_back(std::move(row));
     }
     root.type = JsonValue::Type::Object;
-    root.members.emplace_back("schema_version", JsonValue{JsonValue::Type::Number, false, "2", {}, {}});
+    root.members.emplace_back("schema_version", JsonValue{JsonValue::Type::Number, false, schema.version, {}, {}});
     root.members.emplace_back("scope", JsonValue{JsonValue::Type::String, false, std::string(scope), {}, {}});
     root.members.emplace_back("register_readings", std::move(rows));
     return nullptr;
@@ -298,9 +321,8 @@ const char *decodeMeterReadings(const std::string &text, const TariffDeclaration
     if (text.size() > byteLimit) return "interval file unavailable, oversized or not a regular file";
     JsonValue root;
     std::string_view csv(text);
-    if (csv.substr(0, 3) == "\xEF\xBB\xBF") csv.remove_prefix(3);
-    if (takeRegisterCsvLine(csv) == "scope,utc_ms,imported_kwh") {
-        if (const auto *problem = decodeRegisterCsv(csv, opening.evidence.scope, intervalLimit + 1, root, stopped))
+    if (const auto *schema = readRegisterCsvHeader(csv)) {
+        if (const auto *problem = decodeRegisterCsv(csv, *schema, opening.evidence.scope, intervalLimit + 1, root, stopped))
             return problem;
     } else if (!parseJsonStrict(text, &root, nullptr, {byteLimit, 5}) || !root.isObject()) {
         return "invalid interval document";
@@ -1733,6 +1755,68 @@ LocalFileRead readCycleSlot(const std::string &name, size_t limit, std::string &
     return state == LocalFileRead::Ok && out.empty() ? LocalFileRead::Invalid : state;
 }
 
+enum class DeclaredReadingsSlot { Missing, Json, Csv };
+
+const char *readDeclaredReadingsSlot(const std::string &stem, std::string &out, DeclaredReadingsSlot &selected) {
+    const auto json = readCycleSlot(stem + ".readings.json", maxMeterFileBytes, out);
+    std::string csvBytes;
+    const auto csv = readCycleSlot(stem + ".readings.csv", maxMeterFileBytes, csvBytes);
+    if (json != LocalFileRead::Missing && csv != LocalFileRead::Missing)
+        return "both JSON and CSV readings are staged for this cycle";
+    if (csv != LocalFileRead::Missing) {
+        std::string_view csvInput(csvBytes);
+        if (csv != LocalFileRead::Ok || !readRegisterCsvHeader(csvInput))
+            return "invalid staged meter register CSV";
+        selected = DeclaredReadingsSlot::Csv;
+        out = std::move(csvBytes);
+    } else if (json == LocalFileRead::Ok) {
+        selected = DeclaredReadingsSlot::Json;
+    } else if (json == LocalFileRead::Missing) {
+        selected = DeclaredReadingsSlot::Missing;
+    } else {
+        return "recurring review readings are unavailable or invalid";
+    }
+    return nullptr;
+}
+
+using StagedFileRevision = std::array<uint64_t, 7>;
+
+// A staged path can be renamed while a read handle still refers to the old file.
+bool stagedFileRevision(const std::string &name, std::optional<StagedFileRevision> &revision) {
+    const auto path = localReviewPath(name);
+    if (!path) return false;
+    revision.reset();
+#if defined(_WIN32)
+    const auto file = CreateFileW(path->c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ, nullptr,
+                                  OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        const auto error = GetLastError();
+        return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND;
+    }
+    BY_HANDLE_FILE_INFORMATION info{};
+    const bool regular = GetFileType(file) == FILE_TYPE_DISK && GetFileInformationByHandle(file, &info) &&
+        !(info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT));
+    CloseHandle(file);
+    if (!regular) return false;
+    revision = StagedFileRevision{info.dwVolumeSerialNumber, info.nFileIndexHigh, info.nFileIndexLow,
+        info.nFileSizeHigh, info.nFileSizeLow, info.ftLastWriteTime.dwHighDateTime, info.ftLastWriteTime.dwLowDateTime};
+#else
+    struct stat info{};
+    if (::lstat(path->c_str(), &info) != 0) return errno == ENOENT;
+    if (!S_ISREG(info.st_mode) || info.st_size < 0) return false;
+    revision = StagedFileRevision{static_cast<uint64_t>(info.st_dev), static_cast<uint64_t>(info.st_ino),
+        static_cast<uint64_t>(info.st_size), static_cast<uint64_t>(info.st_mtime),
+        static_cast<uint64_t>(info.st_ctime),
+#if defined(__linux__)
+        static_cast<uint64_t>(info.st_mtim.tv_nsec), static_cast<uint64_t>(info.st_ctim.tv_nsec)
+#else
+        0, 0
+#endif
+    };
+#endif
+    return true;
+}
+
 bool appendConsumptionUtc(int64_t utcMs, std::string &bundle) {
     constexpr int64_t secondsPerDay = 86400;
     const auto seconds = utcMs / 1000;
@@ -2295,6 +2379,7 @@ const char *rollDeclaredCycles(const std::filesystem::path &seed, const std::fil
         const auto ratesName = stem + ".declared-rates.json";
         std::string stagedRates;
         DeclaredRateUpdate rateUpdate;
+        DeclaredReadingsSlot selectedReadings = DeclaredReadingsSlot::Missing;
         if (state == LocalFileRead::Missing) {
             if (history || reconciling) {
                 waiting = "End of verified archive chain";
@@ -2308,12 +2393,11 @@ const char *rollDeclaredCycles(const std::filesystem::path &seed, const std::fil
                 waiting = "new archive limit reached; run again to continue";
                 break;
             }
-            const auto readings = readCycleSlot(stem + ".readings.json", maxMeterFileBytes, next.intervals);
-            if (readings == LocalFileRead::Missing) {
+            if (const auto *problem = readDeclaredReadingsSlot(stem, next.intervals, selectedReadings)) return problem;
+            if (selectedReadings == DeclaredReadingsSlot::Missing) {
                 waiting = "waiting for complete meter readings";
                 break;
             }
-            if (readings != LocalFileRead::Ok) return "recurring review readings are unavailable or invalid";
             const auto invoice = readCycleSlot(stem + ".invoice.json", maxInvoiceBytes, next.invoice);
             if (invoice != LocalFileRead::Ok && invoice != LocalFileRead::Missing)
                 return "recurring review invoice is unavailable or invalid";
@@ -2380,10 +2464,21 @@ const char *rollDeclaredCycles(const std::filesystem::path &seed, const std::fil
             const char *publicationProblem = nullptr;
             const auto verifyStagedInputs = [&]() -> const char * {
                 std::string staged;
-                if (readCycleSlot(stem + ".readings.json", maxMeterFileBytes, staged) != LocalFileRead::Ok ||
-                    staged != next.intervals)
-                    return "staged meter readings changed before archive publication";
-                const auto invoice = readCycleSlot(stem + ".invoice.json", maxInvoiceBytes, staged);
+                const bool selectedCsv = selectedReadings == DeclaredReadingsSlot::Csv;
+                const auto selected = stem + (selectedCsv ? ".readings.csv" : ".readings.json");
+                const auto invoiceName = stem + ".invoice.json";
+                const std::array<const std::string *, 3> inputs{{&selected, &invoiceName, &ratesName}};
+                const std::array<const char *, 3> changed{{
+                    "staged meter readings changed before archive publication",
+                    "staged invoice changed before archive publication",
+                    "staged declared rates changed before archive publication",
+                }};
+                std::array<std::optional<StagedFileRevision>, 3> revisions;
+                for (size_t i = 0; i < inputs.size(); ++i)
+                    if (!stagedFileRevision(*inputs[i], revisions[i])) return changed[i];
+                if (readCycleSlot(selected, maxMeterFileBytes, staged) != LocalFileRead::Ok || staged != next.intervals)
+                    return changed[0];
+                const auto invoice = readCycleSlot(invoiceName, maxInvoiceBytes, staged);
                 if (next.invoice.empty() ? invoice != LocalFileRead::Missing :
                                            invoice != LocalFileRead::Ok || staged != next.invoice)
                     return "staged invoice changed before archive publication";
@@ -2391,6 +2486,13 @@ const char *rollDeclaredCycles(const std::filesystem::path &seed, const std::fil
                 if (stagedRates.empty() ? rates != LocalFileRead::Missing :
                                           rates != LocalFileRead::Ok || staged != stagedRates)
                     return "staged declared rates changed before archive publication";
+                for (size_t i = 0; i < inputs.size(); ++i) {
+                    std::optional<StagedFileRevision> current;
+                    if (!stagedFileRevision(*inputs[i], current) || current != revisions[i]) return changed[i];
+                }
+                const auto alternate = stem + (selectedCsv ? ".readings.json" : ".readings.csv");
+                std::optional<StagedFileRevision> alternateRevision;
+                if (!stagedFileRevision(alternate, alternateRevision) || alternateRevision) return changed[0];
                 return nullptr;
             };
             const auto beforePublish = [&] {
@@ -3009,13 +3111,15 @@ int commandMeterBill(const MeterBillOptions &options, int argc, const char *cons
                   "Half-hour rounding uses complete UTC half hours. Without demand, give one reading per boundary.\n"
                   "With demand, finer readings are grouped. Add a reading wherever either grid splits nonzero import.\n"
                   "Demand requires complete aligned windows. Add a register reading wherever a demand boundary splits nonzero import.\n"
-                  "For import-only cumulative registers, --intervals also accepts CSV with scope,utc_ms,imported_kwh.\n"
+                  "For cumulative registers, --intervals also accepts CSV with scope,utc_ms,imported_kwh\n"
+                  "and, for the applicable tariff, a fourth column apparent_kvah or exported_kwh.\n"
                   "Use --octopus-rates to apply captured public Octopus Agile, Go or Flexible prices to a compatible tariff declaration.\n"
                   "Use --prepare-next-cycle to write the next tariff or starting register from a verified recurring review.\n"
                   "Supports Octopus reviews and declared monthly, two-month and annual tariffs.\n"
                   "Use --next-cycle-review for a complete adjacent supply cycle. Add --declared-rates FILE to extend an expiring import or export schedule.\n"
                   "Octopus next-cycle review requires a new rate capture. Live capture requires --allow-public-rates.\n"
                   "Roll forward uses cycle-END.readings.json and optional cycle-END.invoice.json.\n"
+                  "For a declared cycle, cycle-END.readings.csv can supply cumulative registers instead.\n"
                   "Declared recurring tariffs also accept cycle-END.declared-rates.json. Octopus uses cycle-END.rates.json.\n"
                   "END is the cycle closing UTC millisecond. Each verified cycle commits to cycle-END.cmr.\n"
                   "Use --next-readings-plan in the seed's workspace to identify the next closed cycle that needs readings.\n"

@@ -858,6 +858,43 @@ def main(cli, bundle=None, clock_fixture=None):
                              CANARY_TEST_CHAIN_READ_AFTER_FSYNC=str(changing_inputs / seed.name)))
                 assert arriving_invoice.read_bytes() == late_invoice.read_bytes()
                 assert not archive_target.exists() and not writing_temp.exists()
+
+                # A second producer publishes JSON during the last open of the selected CSV.
+                csv = updating_readings.with_suffix(".csv")
+                rows = register_seed["register_readings"]
+                csv_bytes = ("scope,utc_ms,imported_kwh\n" +
+                             "".join(f"{SCOPE},{row['utc_ms']},{row['imported_kwh']}\n" for row in rows)).encode("ascii")
+                csv.write_bytes(csv_bytes)
+                updating_readings.rename(updating_readings.with_suffix(".json.held"))
+                run(*roll_args, cwd=changing_inputs, error="staged meter readings changed",
+                    env=dict(fixture, CANARY_TEST_REPLACE_STAGED_ON_FSYNC=str(updating_readings),
+                             CANARY_TEST_CHAIN_READ_AFTER_FSYNC=str(csv)))
+                assert updating_readings.is_file() and csv.read_bytes() == csv_bytes
+                assert not archive_target.exists() and not writing_temp.exists()
+
+                updating_readings.unlink()
+                revised_invoice = json.loads(late_invoice.read_bytes())
+                revised_invoice["cycles"][0]["supply_charge"] = "99"
+                write(arriving_invoice.with_suffix(".json.held"), revised_invoice)
+                run(*roll_args, cwd=changing_inputs, error="staged invoice changed",
+                    env=dict(fixture, CANARY_TEST_REPLACE_STAGED_ON_FSYNC=str(arriving_invoice),
+                             CANARY_TEST_CHAIN_READ_AFTER_FSYNC=str(csv)))
+                assert json.loads(arriving_invoice.read_bytes()) == revised_invoice
+                assert csv.read_bytes() == csv_bytes and not archive_target.exists() and not writing_temp.exists()
+                arriving_invoice.write_bytes(late_invoice.read_bytes())
+
+                # Replace the selected pathname while its previous file is still being read.
+                last_value = rows[-1]["imported_kwh"].encode("ascii")
+                replacement_csv = csv_bytes[:-len(last_value) - 1] + b"999999\n"
+                csv.with_suffix(".csv.held").write_bytes(replacement_csv)
+                run(*roll_args, cwd=changing_inputs, error="staged meter readings changed",
+                    env=dict(fixture, CANARY_TEST_REPLACE_STAGED_ON_FSYNC=str(csv),
+                             CANARY_TEST_CHAIN_READ_AFTER_FSYNC=str(csv)))
+                assert csv.read_bytes() == replacement_csv
+                assert not archive_target.exists() and not writing_temp.exists()
+                csv.unlink()
+                write(updating_readings, register_seed)
+
                 assert "0 verified, 1 saved" in run(*roll_args, cwd=changing_inputs)
                 assert "(match)" in run("--open-review", archive_target, "--previous-cycle", seed.name,
                                        cwd=changing_inputs)

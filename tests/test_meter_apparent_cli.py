@@ -44,6 +44,7 @@ def main(cli, bundle=None):
             cli = Path(shutil.copy2(cli, installed / cli.name))
             shutil.copytree(bundle, installed / BUNDLE)
         policy_file, meter = root / "private tariff.json", root / "private meter.json"
+        csv = root / "private meter.csv"
         count = 0
 
         def write(path, doc):
@@ -53,7 +54,7 @@ def main(cli, bundle=None):
             nonlocal count
             result = subprocess.run([cli, "meter-bill", *map(str, args)], cwd=root,
                                     capture_output=True, text=True, timeout=20)
-            for private in (SCOPE, policy_file.name, meter.name):
+            for private in (SCOPE, policy_file.name, meter.name, csv.name):
                 assert private not in result.stdout + result.stderr, result
             if error:
                 assert result.returncode == 3 and not result.stdout and error in result.stderr, result
@@ -102,6 +103,21 @@ def main(cli, bundle=None):
             assert review(declaration, measured, quarter) == original
             totals(review(declaration, paired((begin, "10", "20"), (quarter, "12", "22.5")), quarter),
                    "10.000000", "2.000000", "52.000000")
+
+            csv_input = (f"scope,utc_ms,imported_kwh,apparent_kvah\n{SCOPE},{begin},10,20\n"
+                         f"{SCOPE},{quarter},12,22.5").encode("ascii")
+            write(policy_file, declaration)
+            csv.write_bytes(csv_input)
+            csv_args = ("--tariff", policy_file, "--intervals", csv, "--as-of-utc-ms", quarter)
+            csv_report = run(*csv_args, "--save-review", "apparent-csv.cmr")
+            totals(csv_report, "10.000000", "2.000000", "52.000000")
+            assert csv_input in (root / "apparent-csv.cmr").read_bytes()
+            csv.write_bytes(csv_input.replace(b",22.5", b",21"))
+            run(*csv_args, error="apparent register delta must be at least")
+            csv.write_bytes(csv_input.replace(b"apparent_kvah", b"exported_kwh"))
+            run(*csv_args, error="paired kWh/kVAh")
+            csv.unlink()
+            assert run("--open-review", "apparent-csv.cmr") == csv_report
 
             missing = "apparent demand needs whole-meter VA, an allowed power factor, or paired kWh/kVAh readings"
             review(declaration, modeled((begin, quarter, "0")), quarter, error=missing)

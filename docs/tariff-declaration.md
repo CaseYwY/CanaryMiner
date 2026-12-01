@@ -562,7 +562,9 @@ canary-miner meter-bill --roll-forward SEED.cmr --watch-every-seconds 60
 canary-miner meter-bill --cycle-history SEED.cmr
 ```
 
-Stage each finished cycle as `cycle-END.readings.json`. END is the UTC millisecond of the
+Stage each finished cycle as `cycle-END.readings.json` or, for cumulative registers,
+[`cycle-END.readings.csv`](#import-a-cumulative-register-csv). Stage one file per cycle.
+The watcher stops if both files are present. END is the UTC millisecond of the
 cycle close shown by the command. An optional `cycle-END.invoice.json` adds an invoice
 comparison when the archive is created. Each successful review saves `cycle-END.cmr`.
 The next run replays the archive chain before processing further readings. Each successor
@@ -570,7 +572,9 @@ must reproduce the verified opening from its predecessor and use the same meter 
 absolute register boundary as the direct review. Missing readings leave the next cycle pending.
 A gap, changed archive, invalid input or uncertain temporary output stops processing. Cycles
 already saved remain available. If the final check detects a change to the readings
-or invoice, the command leaves the inputs for a new review. Publish complete files by
+or invoice, the command leaves the inputs for a new review. The final check also requires
+the same file revisions before and after re-reading the staged inputs. It checks
+for the other readings file after those checks. Publish complete files by
 renaming them into place. To include an invoice in the initial review, publish it
 before the readings.
 
@@ -914,8 +918,8 @@ Estimation from submitted data and qualified live collection remain separate acc
 
 Use `canary-miner meter-bill --extend-review OLD.cmr --intervals NEW.json --save-review NEXT.cmr`.
 The new file supplies the complete prior meter coverage plus additional contiguous readings.
-Use the same reading type. For an import-only register, either JSON version 2
-or the [equivalent CSV](#import-a-cumulative-register-csv) can supply the same cumulative readings.
+Use the same reading type. A cumulative register can use its JSON version (2, 5 or 7)
+or the [equivalent CSV](#import-a-cumulative-register-csv) for the same readings.
 The command reopens the old archive at its saved cutoff, verifies the exact results, and uses its retained
 tariff and supplier rate snapshot. Register continuity includes the absolute first reading. Octopus bundle
 observations must advance or stay at their original time. The current review cutoff cannot precede the saved one.
@@ -1463,12 +1467,22 @@ Use Unix UTC milliseconds and decimal kWh with a period. Put double quotes
 around a field that contains a comma or a quote, and double any quote inside
 that field. The header stays unquoted. UTF-8 BOM, LF and CRLF are supported. The existing register rules apply
 to the opening time, cutoff, monotonic readings, exact numbers and limits.
-Paired apparent or export registers use the JSON formats. The read-only
-command can use the import-only CSV in `--next-cycle-review` as well.
-An import-only register review can switch between this CSV and JSON version 2
-when extending a review. The cumulative readings in the earlier prefix must
-still match. A saved review keeps the original CSV bytes and needs a build with CSV
-support to replay.
+For a paired register, add the applicable fourth column. Use one of these exact
+headers.
+
+```csv
+scope,utc_ms,imported_kwh,apparent_kvah
+scope,utc_ms,imported_kwh,exported_kwh
+```
+
+The apparent column stores cumulative kVAh for a kVA demand tariff. The export
+column stores cumulative exported kWh for an export-payment tariff. Each column
+uses the existing paired-register checks. Use CSV in `--next-cycle-review` or
+stage it for [declared-cycle roll-forward](#roll-forward-through-staged-declared-cycles).
+A review can switch between CSV and its corresponding JSON register version
+(2, 5 or 7) when extending. The cumulative readings in the earlier prefix must
+still match. A saved review keeps the original CSV bytes and needs a build with
+support for that CSV header to replay.
 
 ### Review prepaid purchases
 
