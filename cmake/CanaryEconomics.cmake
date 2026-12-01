@@ -3,6 +3,8 @@ option(CANARY_ENABLE_NAMED_TZDB "Enable reviewed app-private date-tz / IANA time
 add_library(canary_economics STATIC
   "${CMAKE_SOURCE_DIR}/src/product/civil_time.cpp"
   "${CMAKE_SOURCE_DIR}/src/product/electricity.cpp"
+  "${CMAKE_SOURCE_DIR}/src/product/wall_energy.cpp"
+  "${CMAKE_SOURCE_DIR}/src/product/wall_energy_cli.cpp"
   "${CMAKE_SOURCE_DIR}/src/product/tariff_declaration.cpp"
   "${CMAKE_SOURCE_DIR}/src/product/meter_bill.cpp"
   "${CMAKE_SOURCE_DIR}/src/product/meter_prepaid.cpp"
