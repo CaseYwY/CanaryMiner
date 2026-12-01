@@ -546,8 +546,28 @@ def main(cli, bundle=None, clock_fixture=None):
             renewal_stem = f"cycle-{mar15}"
             write(renewal_workspace / (renewal_stem + ".readings.json"), next_registers)
             staged_rates = renewal_workspace / (renewal_stem + ".declared-rates.json")
+            plan_args = ("--next-declared-plan", "seed.cmr", "--as-of-utc-ms", mar15)
+            rate_plan = json.loads(run(*plan_args, cwd=renewal_workspace))
+            assert rate_plan["status"] == "awaiting_rates" and rate_plan["rates_json"] == staged_rates.name
+            assert rate_plan["predecessor_sha256"] == hashlib.sha256(expired_bytes).hexdigest()
+            assert not (renewal_workspace / "meter-billing.lock").exists()
             write(staged_rates, update)
+            assert json.loads(run(*plan_args, cwd=renewal_workspace)) == {**rate_plan, "status": "ready"}
+            assert not (renewal_workspace / (renewal_stem + ".cmr")).exists()
             if clock_fixture:
+                successor = renewal_workspace / (renewal_stem + ".cmr")
+                held_successor = successor.with_suffix(".cmr.held")
+                candidate = (root / "priced-next.cmr").read_bytes()
+                held_successor.write_bytes(candidate)
+                publishing = dict(os.environ, LD_PRELOAD=str(clock_fixture),
+                                  CANARY_TEST_PUBLISH_ON_INVOICE_INPUT=str(staged_rates),
+                                  CANARY_TEST_PUBLISH_SUCCESSOR_ON_INVOICE=str(successor))
+                run(*plan_args, cwd=renewal_workspace, env=publishing,
+                    error="the recurring archive chain changed during planning")
+                assert successor.read_bytes() == candidate and not held_successor.exists()
+                assert not (renewal_workspace / "meter-billing.lock").exists()
+                assert not successor.with_suffix(".cmr.tmp").exists()
+                successor.unlink()
                 replacement = dict(update, revisions=[dict(new_rate, base_rate_per_kwh="5")])
                 held = staged_rates.with_suffix(".json.held")
                 write(held, replacement)
