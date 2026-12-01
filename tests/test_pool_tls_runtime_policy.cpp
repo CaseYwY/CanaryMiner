@@ -405,19 +405,38 @@ int main(){
             {"other-donor.invalid",fixtureApprovedPort}));
         CHECK(resolvePoolTlsRuntimePolicy(source,separate,true,true,&resolved,&error,{},fixtureApproval));
         CHECK(!resolved.tls&&resolved.donationTls&&resolved.donationTls->matches(DonationTlsRoute::host(),10443));
+        const auto checkTarget = [&](bool donation, const ProductConfig &candidate, const PoolSecurityPreferences &prefs,
+                                     DonationTlsCapability approval = qualifiedDonationTlsPeer) {
+            return resolvePoolTlsCheckTarget(candidate, prefs, donation, true, approval);
+        };
+        const auto checkFailure = [](const PoolTlsCheckTarget &target, std::string_view reason) {
+            return target.reason && target.reason == reason && !target.message.empty() &&
+                target.endpoint.host.empty() && !target.endpoint.port && !target.endpoint.tls;
+        };
+        const auto fixedTarget = checkTarget(true, source, separate, fixtureApproval);
+        CHECK(!fixedTarget.reason && fixedTarget.endpoint.host == DonationTlsRoute::host() &&
+              fixedTarget.endpoint.port == fixtureApprovedPort && fixedTarget.endpoint.tls);
+        CHECK(checkFailure(checkTarget(true, source, separate), "donation_unqualified"));
+        CHECK(checkFailure(checkTarget(true, source, separate, {"other-donor.invalid", fixtureApprovedPort}),
+                           "donation_unqualified"));
+        CHECK(checkFailure(checkTarget(true, source, {}, fixtureApproval), "strict_donation_required"));
+        CHECK(checkFailure(checkTarget(false, source, separate, fixtureApproval), "strict_tls_required"));
         CHECK(!resolvePoolTlsRuntimePolicy(source,separate,false,true,&resolved,&error,{},fixtureApproval));
         CHECK(!resolvePoolTlsRuntimePolicy(source,separate,true,false,&resolved,&error,{},fixtureApproval));
         auto disabled=source; disabled.donation=false;
         CHECK(!resolvePoolTlsRuntimePolicy(disabled,separate,true,true,&resolved,&error,{},fixtureApproval));
+        CHECK(checkFailure(checkTarget(true, disabled, separate, fixtureApproval), "donation_disabled"));
         CHECK(!resolvePoolTlsRuntimePolicy(source,{},true,true,&resolved,&error,separate.donation.tlsUrl));
         for(const std::string &url:std::vector<std::string>{"stratum+ssl://user-donation-tls-fixture.invalid:10443",
                                     std::string("stratum+ssl://")+DonationTlsRoute::host()+":10444"}){
             auto invalid=separate; invalid.donation.tlsUrl=url;
             CHECK(!resolvePoolTlsRuntimePolicy(source,invalid,true,true,&resolved,&error,{},fixtureApproval));
+            CHECK(checkFailure(checkTarget(true, source, invalid, fixtureApproval), "policy"));
         }
         auto preferDonation=separate;
         preferDonation.donation.mode=PoolSecurityMode::PreferTls;
         CHECK(!resolvePoolTlsRuntimePolicy(source,preferDonation,true,true,&resolved,&error,{},fixtureApproval));
+        CHECK(checkFailure(checkTarget(true, source, preferDonation, fixtureApproval), "policy"));
         separate.users[0].mode=PoolSecurityMode::PreferTls;
         separate.users[0].tlsUrl="stratum+ssl://user-donation-tls-fixture.invalid:8048";
         separate.users[0].plaintextUrl="stratum+tcp://user-donation-tls-fixture.invalid:7048";
@@ -425,6 +444,16 @@ int main(){
         CHECK(resolvePoolTlsRuntimePolicy(source,separate,true,true,&resolved,&error,{},fixtureApproval));
         CHECK(resolved.tls&&resolved.port==8048&&resolved.fallbackUrl==separate.users[0].plaintextUrl&&
             resolved.donationTls&&resolved.donationTls->port()==fixtureApprovedPort);
+        const auto independent = checkTarget(true, source, separate, fixtureApproval);
+        CHECK(!independent.reason && independent.endpoint.host == DonationTlsRoute::host() &&
+              independent.endpoint.port == fixtureApprovedPort && independent.endpoint.tls);
+        CHECK(checkFailure(checkTarget(false, source, separate, fixtureApproval), "strict_tls_required"));
+        auto strictUser = separate;
+        strictUser.users[0].mode = PoolSecurityMode::StrictTls;
+        strictUser.users[0].plaintextConsent = false;
+        const auto userCheck = checkTarget(false, source, strictUser, fixtureApproval);
+        CHECK(!userCheck.reason && userCheck.endpoint.host == source.pools[0].host &&
+              userCheck.endpoint.port == 8048 && userCheck.endpoint.tls);
         const auto combined=workerArgs({},seed,9000,7,resolved.frozenUrl,resolved.fallbackUrl,separate.donation.tlsUrl);
         CHECK(std::count(combined.begin(),combined.end(),"--worker-donation-tls")==1);
         CHECK(std::count(combined.begin(),combined.end(),"--no-donation")==0);

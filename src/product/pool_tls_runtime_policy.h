@@ -78,6 +78,37 @@ inline bool resolvePoolTlsRuntimePolicy(const ProductConfig &config,const PoolSe
     *out=std::move(policy);return true;
 }
 
+struct PoolTlsCheckTarget {
+    PoolSecurityEndpoint endpoint{};
+    const char *reason = nullptr;
+    std::string message;
+};
+
+// Both config preflight paths check the same policy as the next ordinary launch.
+inline PoolTlsCheckTarget resolvePoolTlsCheckTarget(const ProductConfig &config, const PoolSecurityPreferences &saved,
+                                                   bool donation, bool available,
+                                                   DonationTlsCapability approvedDonation = qualifiedDonationTlsPeer) {
+    if (donation) {
+        if (!config.donation)
+            return {{}, "donation_disabled", "donation is disabled in the selected config"};
+        if (!DonationTlsRoute::forQualifiedPeer(approvedDonation))
+            return {{}, "donation_unqualified", "this build has no qualified donation TLS peer"};
+    }
+    PoolTlsRuntimePolicy policy;
+    std::string error;
+    if (!resolvePoolTlsRuntimePolicy(config, saved, !config.tuning.requested(), available, &policy, &error, {},
+                                     approvedDonation))
+        return {{}, "policy", std::move(error)};
+    if (donation) {
+        if (!policy.donationTls)
+            return {{}, "strict_donation_required", "the donation peer requires its own saved strict TLS declaration"};
+        return {{DonationTlsRoute::host(), policy.donationTls->port(), true}, nullptr, {}};
+    }
+    if (!policy.tls || !policy.fallbackUrl.empty())
+        return {{}, "strict_tls_required", "the first user pool requires TLS without a plaintext fallback"};
+    return {{std::move(policy.host), policy.port, true}, nullptr, {}};
+}
+
 // A restarted worker may re-read its original config, but cannot switch the parent's secure peer or donation choice.
 inline bool applyFrozenPoolTlsEndpoint(const std::string &url,ProductConfig *config,const std::string &fallbackUrl={},
                                        bool frozenDonation=false){

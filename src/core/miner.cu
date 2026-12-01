@@ -161,9 +161,11 @@ int main(int argc, char **argv) {
             std::puts(poolTlsCheckHelp);
             return kExitOk;
         }
-        if (cli.poolTlsCheckJson &&
-            !nativeCliArguments(argc, argv, {{1, "pool-tls-check"}, {2, cli.configArg ? "--config" : "--pool"},
-                                              {argc - 1, "--json"}})) {
+        if ((cli.poolTlsCheckJson &&
+             !nativeCliArguments(argc, argv, {{1, "pool-tls-check"}, {2, cli.configArg ? "--config" : "--pool"},
+                                               {argc - 1, "--json"}})) ||
+            (cli.poolTlsCheckDonation &&
+             !nativeCliArguments(argc, argv, {{1, "pool-tls-check"}, {cli.configArg + 1, "--donation"}}))) {
             std::fputs("pool-tls-check: invalid command or option. See pool-tls-check --help\n", stderr);
             return kExitUsage;
         }
@@ -221,15 +223,11 @@ int main(int argc, char **argv) {
             if (!nativeProcessEpochCurrent(epoch)) return report(kExitFaultLatched, "cleanup_unconfirmed");
             if (inspected == PreRunPreferencesStatus::Stopped || g_stop) return report(130, "cancelled");
             if (inspected != PreRunPreferencesStatus::Ready) return report(kExitConfig, "preferences_unavailable");
-            PoolTlsRuntimePolicy policy;
-            if (!resolvePoolTlsRuntimePolicy(startup.config, saved.pool, !startup.config.tuning.requested(),
-                                             poolTlsRuntimeAvailable(), &policy, &configError)) {
-                return report(kExitConfig, "policy", ("pool-tls-check: " + configError + "\n").c_str());
-            }
-            if (!policy.tls || !policy.fallbackUrl.empty())
-                return report(kExitConfig, "strict_tls_required",
-                    "pool-tls-check: the first user pool requires TLS without a plaintext fallback\n");
-            endpoint = {std::move(policy.host), policy.port, true};
+            auto target = resolvePoolTlsCheckTarget(startup.config, saved.pool, cli.poolTlsCheckDonation,
+                                                    poolTlsRuntimeAvailable());
+            if (target.reason)
+                return report(kExitConfig, target.reason, ("pool-tls-check: " + target.message + "\n").c_str());
+            endpoint = std::move(target.endpoint);
         }
         const auto helper = poolTlsRuntimeWorkerPath();
         if (helper.empty())
