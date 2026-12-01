@@ -562,6 +562,31 @@ canary-miner meter-bill --roll-forward SEED.cmr --watch-every-seconds 60
 canary-miner meter-bill --cycle-history SEED.cmr
 ```
 
+#### Check the next declared cycle without saving
+
+From the seed's workspace, run `canary-miner meter-bill --next-declared-plan SEED.cmr`.
+The command replays the chain and returns one schema 1 JSON object for the first
+cycle without a saved successor. It gives the next UTC window and review cutoff,
+the predecessor archive's SHA-256, and the local basenames for the readings, rate
+update and successor. For cumulative readings it includes the CSV slot as well.
+The readings schema version comes from the verified predecessor.
+
+- `awaiting_close` means the next cycle ends after the review cutoff.
+- `awaiting_readings` means the cycle has closed and neither readings file is staged.
+- `awaiting_rates` means the staged readings match the predecessor and span the next
+  cycle. A reviewed rate update is needed before the cycle can be priced.
+- `ready` means the next cycle calculated successfully with the staged inputs and
+  any staged invoice at the reported cutoff.
+
+All four states return exit code 0. Invalid or conflicting inputs encountered
+during the check return code 3. Files needed in a later step may remain unchecked
+while the command is waiting.
+The check uses the initial local cutoff unless `--as-of-utc-ms` specifies an earlier
+one. It creates no lock, input, archive or temporary file. Treat the result as a
+snapshot. `--roll-forward` revalidates the files and publishes the next archive.
+
+#### Stage inputs for the declared-cycle watcher
+
 Stage each finished cycle as `cycle-END.readings.json` or, for cumulative registers,
 [`cycle-END.readings.csv`](#import-a-cumulative-register-csv). Stage one file per cycle.
 The watcher stops if both files are present. END is the UTC millisecond of the

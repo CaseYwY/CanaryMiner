@@ -1,4 +1,5 @@
 // Test-only clock and publication interleavings for recurring meter reviews.
+#include <atomic>
 #include <cerrno>
 #include <cstdarg>
 #include <cstdio>
@@ -15,6 +16,7 @@ namespace {
 bool watchClockLifted = false;
 bool watchClockLiftUsed = false;
 bool archiveFlushed = false;
+std::atomic_bool successorPublishedOnInput{false};
 
 void replaceStagedInput(const char *path) {
     const auto held = std::string(path) + ".held";
@@ -126,7 +128,7 @@ extern "C" int open(const char *path, int flags, ...) {
         if (std::rename(comparison, held.c_str()) != 0) std::abort();
     }
     const auto *invoice = std::getenv("CANARY_TEST_PUBLISH_ON_INVOICE_INPUT");
-    if (fd >= 0 && invoice && std::strcmp(path, invoice) == 0) {
+    if (fd >= 0 && invoice && std::strcmp(path, invoice) == 0 && !successorPublishedOnInput.exchange(true)) {
         const auto *target = std::getenv("CANARY_TEST_PUBLISH_SUCCESSOR_ON_INVOICE");
         if (!target) std::abort();
         const auto held = std::string(target) + ".held";

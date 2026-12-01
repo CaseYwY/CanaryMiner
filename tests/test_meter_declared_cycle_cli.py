@@ -136,12 +136,34 @@ def main(cli):
 
         following_stem = f"cycle-{following}"
         workspace = source.parent
+
+        def next_plan(cutoff=following):
+            return json.loads(invoke("--next-declared-plan", source.name, "--as-of-utc-ms", cutoff, cwd=workspace))
+
+        before_plan = {path.name: path.read_bytes() for path in workspace.iterdir()}
+        expected = dict(schema_version=1, status="awaiting_readings", begin_utc_ms=end, end_utc_ms=following,
+                        as_of_utc_ms=following, predecessor_sha256=digest, readings_schema_version=2,
+                        readings_json=following_stem + ".readings.json", readings_csv=following_stem + ".readings.csv",
+                        rates_json=following_stem + ".declared-rates.json", archive=following_stem + ".cmr")
+        assert next_plan(following - 1) == {**expected, "status": "awaiting_close", "as_of_utc_ms": following - 1}
+        assert next_plan() == expected
+        assert {path.name: path.read_bytes() for path in workspace.iterdir()} == before_plan
+        invoke("--next-declared-plan", source, error="run the readings plan in the seed archive's workspace")
         inputs = workspace / (following_stem + ".readings.json")
         staged = register([(end, "14"), (following, "17")])
+        write(inputs, register([(end, "13"), (following, "17")]))
+        invoke("--next-declared-plan", source.name, "--as-of-utc-ms", following, cwd=workspace,
+               error="opening registers differ")
         write(inputs, staged)
+        assert next_plan() == {**expected, "status": "ready"}
+        assert {path.name for path in workspace.iterdir()} == {*before_plan, inputs.name}
         assert "1 saved" in invoke("--roll-forward", source.name, "--as-of-utc-ms", following, cwd=workspace)
         successor = workspace / (following_stem + ".cmr")
         assert invoke("--open-review", successor, "--previous-cycle", source) == report
+        later = next_plan()
+        assert later["status"] == "awaiting_close" and later["begin_utc_ms"] == following
+        assert later["end_utc_ms"] == utc("2024-04-01T00:00:00")
+        assert later["predecessor_sha256"] == hashlib.sha256(successor.read_bytes()).hexdigest()
         assert "Estimated total 7.000000 USD" in invoke("--cycle-history", source.name, cwd=workspace)
         invoice = workspace / (following_stem + ".invoice.json")
         write(invoice, dict(schema_version=1, scope=SCOPE, currency="USD", decimal_places=2, rounding="half_even",
@@ -178,8 +200,12 @@ def main(cli):
         competing = watched / invoice.name
         watch_readings.write_bytes(watch_csv)
         watch_invoice.write_bytes(statement)
+        assert json.loads(invoke("--next-declared-plan", source.name, "--as-of-utc-ms", following, cwd=watched)) == {
+            **expected, "status": "ready"}
         competing.write_bytes(json_invoice)
         options = ("--roll-forward", source.name, "--as-of-utc-ms", following)
+        invoke("--next-declared-plan", source.name, "--as-of-utc-ms", following, cwd=watched,
+               error="both JSON and CSV invoices")
         invoke(*options, cwd=watched, error="both JSON and CSV invoices")
         competing.unlink()
         watch_invoice.write_bytes(json_invoice)
