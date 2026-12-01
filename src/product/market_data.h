@@ -19,6 +19,8 @@ bool marketIdentityMatches(PublicFeed feed, const std::string &body);
 struct JsonValue;
 namespace market_detail {
 MarketDataStatus krakenEnvelopeStatus(const JsonValue &payload);
+bool krakenHasForeignSeries(const JsonValue &result);
+MarketDataStatus krakenCandleRows(const JsonValue &payload, const JsonValue *&rows, uint64_t &cursor);
 uint64_t krakenThrottleUtc(const PublicJsonResponse &reply);
 }
 
