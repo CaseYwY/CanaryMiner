@@ -953,6 +953,40 @@ is still exiting, press Enter again when prompted. The session stop path revokes
 
 The comparison is an estimate from the saved declaration and entered watts. It has no observed usage or economic-mode permission.
 
+### Compare two whole-meter load profiles
+
+Use a separate interval file for each scenario when the household load or mining schedule varies during the cycle.
+For example, this offline command uses 2024-01-31 22:00 UTC as the decision time:
+
+```sh
+canary-miner meter-bill --tariff tariff.json --without-mining household.json --with-mining household-plus-miner.json --as-of-utc-ms 1706738400000
+```
+
+Both files must use the saved opening's meter scope and cover every instant from its
+`through_utc_ms` to `cycle_end_utc_ms`. Each row gives the average modeled power over its interval.
+The two files can have different row boundaries. Use version 1 for import watts, version 4 for
+apparent demand (including the required apparent-power evidence), and version 6 for signed net
+power with a separate export tariff. The input formats are illustrated in the meter file section below.
+
+The decision time pins the tariff information available to both scenarios. The declaration must
+already be confirmed at that time. A mid-cycle opening must also be known by then. A future cycle
+can start from a fresh opening with no carried credit, any required demand history already known,
+and any independent demand month starting at the same instant. The profiles can extend beyond
+the decision time up to the cycle end. Missing intervals, missing required rates or a register
+file in place of a modeled profile withhold all three amounts. Tariffs that require rounding
+metered half-hour kWh require actual interval quantities and cannot use this forecast.
+
+For example, suppose peak and off-peak hours each have an unused first 100 kWh at 1 USD/kWh and
+any excess costs 2 USD/kWh. With no other charges, a household using 60 kW in each of the last
+two hours owes 120 USD. Raising the peak hour to 120 kW costs 200 USD in total. The incremental
+charge is 80 USD. Reversing the two files gives −80 USD.
+
+The command subtracts the baseline from the mining scenario before rounding either figure for display
+(up to six decimal places). Ordinary amounts cover the remaining supply cycle and include any declared
+export payout. Restricted-credit tariffs show the full cash due at closing after eligible credits.
+The command reads local files, prints the estimate and leaves the economic-mode setting at its saved value.
+Economic mode defaults to off.
+
 ## Review a local meter file
 
 Run `canary-miner meter-bill --tariff tariff-declaration.json --intervals meter-intervals.json` with an explicitly chosen

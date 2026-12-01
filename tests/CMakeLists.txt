@@ -80,6 +80,8 @@ add_test(NAME meter_seasonal_cli COMMAND ${Python3_EXECUTABLE} -B ${R}/tests/tes
 set_tests_properties(meter_seasonal_cli PROPERTIES TIMEOUT 60)
 add_test(NAME meter_tier_registers_cli COMMAND ${Python3_EXECUTABLE} -B ${R}/tests/test_meter_tier_registers_cli.py $<TARGET_FILE:test_pearl_cuda_cli_host>)
 set_tests_properties(meter_tier_registers_cli PROPERTIES TIMEOUT 45)
+add_test(NAME meter_load_comparison_cli COMMAND ${Python3_EXECUTABLE} -B ${R}/tests/test_meter_load_comparison_cli.py $<TARGET_FILE:test_pearl_cuda_cli_host>)
+set_tests_properties(meter_load_comparison_cli PROPERTIES TIMEOUT 60)
 add_test(NAME meter_component_cli COMMAND ${Python3_EXECUTABLE} -B ${R}/tests/test_meter_component_cli.py $<TARGET_FILE:test_pearl_cuda_cli_host>)
 set_tests_properties(meter_component_cli PROPERTIES TIMEOUT 60)
 set(meter_cycle_clock_fixture)

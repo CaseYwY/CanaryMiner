@@ -1025,12 +1025,15 @@ ElectricityStatus addDailyFee(const TariffPlan &plan, const BillOpening &opening
 }
 
 ElectricityStatus validateTaxDailyFees(const TariffPlan &plan, const BillOpening &opening, int64_t decision,
-                                       DailyFeeAllocation allocation, const std::vector<TaxSlice> &taxSlices) {
+                                       DailyFeeAllocation allocation, const std::vector<TaxSlice> &taxSlices,
+                                       const std::atomic<bool> *cancel, const std::function<bool()> &stopped) {
     if (taxSlices.empty() || opening.throughUtcMs == opening.cycleBeginUtcMs) return ElectricityStatus::Ok;
     std::array<ExactDecimal, maxTaxPeriods> expected;
     size_t revision = 0, segment = 0;
     std::optional<CivilDate> previous;
     for (auto cursor = opening.cycleBeginUtcMs; cursor < opening.throughUtcMs;) {
+        if ((cancel && cancel->load(std::memory_order_relaxed)) || (stopped && stopped()))
+            return ElectricityStatus::Unavailable;
         const auto day = civilDayAt(plan.clock, cursor);
         if (day.status != CivilStatus::Ok) return ElectricityStatus::Unavailable;
         if (cursor < day.beginUtcMs || cursor >= day.endUtcMs || !civilDayIsContiguous(plan.clock, day) ||
@@ -1348,15 +1351,16 @@ void resetDemandPeak(const DemandChargeRule &rule, ElectricityAmount &peak, std:
     peak = {};
 }
 
-ElectricityStatus validateTariffOpening(const TariffPlan &p, const BillOpening &opening, DailyFeeAllocation allocation) {
+ElectricityStatus validateTariffOpening(const TariffPlan &p, const BillOpening &opening, DailyFeeAllocation allocation,
+                                        const std::function<bool()> &stopped) {
     std::vector<TaxSlice> taxSlices;
     const auto status = validatePlan(p,opening,opening.cycleEndUtcMs,lastUtcMs,false,&taxSlices);
     if (status != ElectricityStatus::Ok) return status;
     if (allocation != DailyFeeAllocation::WholeDay && allocation != DailyFeeAllocation::ProrateByCycleMinutes)
         return ElectricityStatus::Unsupported;
-    const auto dailyStatus = validateTaxDailyFees(p, opening, lastUtcMs, allocation, taxSlices);
+    const auto dailyStatus = validateTaxDailyFees(p, opening, lastUtcMs, allocation, taxSlices, nullptr, stopped);
     if (dailyStatus != ElectricityStatus::Ok) return dailyStatus;
-    return validateTaxEnergy(p, opening, lastUtcMs, taxSlices);
+    return validateTaxEnergy(p, opening, lastUtcMs, taxSlices, nullptr, stopped);
 }
 static bool accrueRestrictedCredit(BillOpening &state,int64_t end,const ExactDecimal &multiplier,
                                    BillRestrictedCreditAccrual &credit) {
@@ -1471,7 +1475,7 @@ static BillEstimate evaluateBillImpl(const TariffPlan &p,const BillOpening &open
         result.status = ElectricityStatus::Unsupported;
         return result;
     }
-    result.status = validateTaxDailyFees(p, opening, decision, dailyFeeAllocation, taxSlices);
+    result.status = validateTaxDailyFees(p, opening, decision, dailyFeeAllocation, taxSlices, cancel, stop);
     if (result.status != ElectricityStatus::Ok) return result;
     result.status = validateTaxEnergy(p, opening, decision, taxSlices, cancel, stop);
     if (result.status != ElectricityStatus::Ok) return result;
@@ -1742,8 +1746,9 @@ static BillEstimate evaluateBillImpl(const TariffPlan &p,const BillOpening &open
     return result;
 }
 BillEstimate evaluateBill(const TariffPlan &p,const BillOpening &opening,const PowerTrace &trace,
-                          int64_t end,int64_t decision,DailyFeeAllocation allocation,const std::atomic<bool> *cancel) {
-    return evaluateBillImpl(p,opening,trace,end,decision,false,cancel,{},allocation);
+                          int64_t end,int64_t decision,DailyFeeAllocation allocation,const std::atomic<bool> *cancel,
+                          const std::function<bool()> &stopped) {
+    return evaluateBillImpl(p,opening,trace,end,decision,false,cancel,stopped,allocation);
 }
 template<class Trace>
 static BillAccrual accrueBillImpl(const TariffPlan &p,const BillOpening &opening,const Trace &trace,int64_t end,int64_t observed,

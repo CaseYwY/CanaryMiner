@@ -42,7 +42,7 @@ struct MeterReadings {
 
 struct MeterBillPaths {
     std::filesystem::path tariff, intervals, archive, rates, invoice, prepaid, previousCycle, importPages;
-    std::filesystem::path declaredRates;
+    std::filesystem::path declaredRates, withoutMining, withMining;
 };
 
 std::optional<MeterBillPaths> meterBillPaths(const MeterBillOptions &options, int argc, const char *const *argv) {
@@ -51,6 +51,7 @@ std::optional<MeterBillPaths> meterBillPaths(const MeterBillOptions &options, in
         options.prepareCycleArg ? options.prepareCycleArg : options.archiveArg ? options.archiveArg :
         options.nextCycleArg ? options.nextCycleArg : options.extendArg;
     for (int index : {archiveIndex, options.tariffArg, options.intervalsArg, options.reviewCutoffArg,
+                      options.withoutMiningArg, options.withMiningArg,
                       options.saveArg, options.ratesArg, options.invoiceArg, options.prepaidArg, options.previousCycleArg,
                       options.saveTariffArg, options.saveRegisterArg, options.dnsServerArg, options.importPagesArg,
                       options.saveReadingsArg, options.watchArg, options.declaredRatesArg})
@@ -79,6 +80,7 @@ std::optional<MeterBillPaths> meterBillPaths(const MeterBillOptions &options, in
         options.recurringMode == RecurringMode::ScheduledReadings ? L"--scheduled-readings-plan" : L"--next-readings-plan";
     if (!matches(options.archiveArg, L"--open-review") || !matches(options.extendArg, L"--extend-review") ||
         !matches(options.tariffArg, L"--tariff") || !matches(options.intervalsArg, L"--intervals") ||
+        !matches(options.withoutMiningArg, L"--without-mining") || !matches(options.withMiningArg, L"--with-mining") ||
         !matches(options.invoiceArg, L"--invoice") || !matches(options.ratesArg, L"--octopus-rates") ||
         !matches(options.declaredRatesArg, L"--declared-rates") ||
         !matches(options.nextCycleArg, L"--next-cycle-review") || !matches(options.rollForwardArg, L"--roll-forward") ||
@@ -121,7 +123,8 @@ std::optional<MeterBillPaths> meterBillPaths(const MeterBillOptions &options, in
 #endif
     return MeterBillPaths{path(options.tariffArg), path(options.intervalsArg), path(archiveIndex),
                           path(options.ratesArg), path(options.invoiceArg), path(options.prepaidArg), path(options.previousCycleArg),
-                          path(options.importPagesArg), path(options.declaredRatesArg)};
+                          path(options.importPagesArg), path(options.declaredRatesArg),
+                          path(options.withoutMiningArg), path(options.withMiningArg)};
 }
 
 const char *decodeIntervals(const JsonValue &intervals, const BillOpening &opening, int64_t cutoff,
@@ -751,7 +754,8 @@ struct MeterReview {
     std::string report, exact;
 };
 
-const char *decodeMeterTariff(const std::string &bytes, TariffDeclaration &declaration, bool &namedTariff) {
+const char *decodeMeterTariff(const std::string &bytes, TariffDeclaration &declaration, bool &namedTariff,
+                            const std::function<bool()> &stopped = {}) {
     JsonValue root;
     if (!parseJsonStrict(bytes, &root, nullptr))
         return "saved tariff declaration unavailable or invalid";
@@ -764,7 +768,62 @@ const char *decodeMeterTariff(const std::string &bytes, TariffDeclaration &decla
           usesNamedClock(demandReset ? demandReset->find("clock") : nullptr))));
     if (namedTariff && configureBundledCivilTimeData() != CivilStatus::Ok)
         return "reviewed tariff time database unavailable or invalid";
-    if (!decodeTariffDeclaration(root, &declaration)) return "saved tariff declaration unavailable or invalid";
+    if (!decodeTariffDeclaration(root, &declaration, nullptr, stopped)) return "saved tariff declaration unavailable or invalid";
+    return nullptr;
+}
+
+const char *loadForecastProfile(const std::filesystem::path &path, const TariffDeclaration &declaration,
+                                const std::function<bool()> &stopped, PowerTrace &profile) {
+    if (stopped()) return "forecast comparison cancelled";
+    std::string bytes;
+    if (!readLocalReviewInput(path, maxMeterFileBytes, bytes)) return "forecast file unavailable or invalid";
+    MeterReadings readings;
+    const auto &opening = declaration.opening;
+    if (const auto *problem = decodeMeterReadings(bytes, declaration, opening, opening.cycleEndUtcMs,
+            "forecast extends past the end of the supply cycle", readings, stopped)) return problem;
+    auto *intervals = std::get_if<std::vector<PowerInterval>>(&readings.series);
+    if (!intervals) return "forecast requires modeled power intervals";
+    if (intervals->empty() || intervals->back().endUtcMs != opening.cycleEndUtcMs)
+        return "forecast must cover the complete remainder of the supply cycle";
+    profile = {opening.evidence, std::move(*intervals)};
+    return nullptr;
+}
+
+const char *prepareLoadComparison(const MeterBillPaths &paths, int64_t decision, int64_t now,
+                                  const std::function<bool()> &stopped, std::string &report) {
+    if (now < 1 || now > meterBillMaxUtcMs || decision > now) return "invalid decision time or local clock";
+    std::string bytes;
+    TariffDeclaration declaration;
+    bool namedTariff = false;
+    if (!readLocalReviewInput(paths.tariff, tariffDeclarationMaxBytes, bytes))
+        return "saved tariff declaration unavailable or invalid";
+    if (const auto *problem = decodeMeterTariff(bytes, declaration, namedTariff, stopped)) return problem;
+    PowerTrace without, with;
+    if (const auto *problem = loadForecastProfile(paths.withoutMining, declaration, stopped, without)) return problem;
+    if (const auto *problem = loadForecastProfile(paths.withMining, declaration, stopped, with)) return problem;
+    const auto result = compareTariffProfiles(declaration, without, with, decision, stopped);
+    if (result.status == ElectricityStatus::NotYetKnown)
+        return "tariff declaration, opening or rate was not known at the decision time";
+    if (result.status != ElectricityStatus::Ok) return electricityStatusName(result.status);
+    report = "Declared whole-meter load comparison (forecast)\nDecision time: " + std::to_string(decision) +
+        " UTC ms\nRemaining supply cycle (UTC ms): [" + std::to_string(declaration.opening.throughUtcMs) +
+        ", " + std::to_string(declaration.opening.cycleEndUtcMs) + ")\n";
+    if (namedTariff) report += std::string("Reviewed IANA time database ") + tariffTzdbVersion + "\n";
+    if (declaration.plan.restrictedCreditAtClose)
+        report += "Both scenario amounts show the full cash due at cycle close after eligible credits.\n";
+    else if (declaration.plan.exportPayment)
+        report += "Both scenario amounts cover the remaining cycle after export payments.\n";
+    else report += "Both scenario amounts cover the remaining cycle.\n";
+    const auto append = [&](const char *label, const ElectricityAmount &amount) {
+        std::string value;
+        if (!amount.format(6, &value)) return false;
+        value.erase(value.find_last_not_of('0') + 1);
+        if (value.back() == '.') value.pop_back();
+        report += std::string(label) + value + " " + declaration.plan.currency + "\n";
+        return true;
+    };
+    if (!append("Without mining: ", result.withoutMining) || !append("With mining: ", result.withMining) ||
+        !append("Incremental charge: ", result.difference)) return "forecast amount exceeds the display range";
     return nullptr;
 }
 
@@ -3242,6 +3301,7 @@ int commandMeterBill(const MeterBillOptions &options, int argc, const char *cons
     if (options.help) {
         std::puts("canary-miner meter-bill --tariff FILE --intervals FILE [--octopus-rates FILE] [--as-of-utc-ms MS]\n"
                   "    [--invoice FILE] [--prepaid FILE] [--save-review NAME.cmr]\n"
+                  "canary-miner meter-bill --tariff FILE --without-mining FILE --with-mining FILE --as-of-utc-ms MS\n"
                   "canary-miner meter-bill --open-review FILE [--invoice FILE [--save-review NAME.cmr]] [--previous-cycle ARCHIVE]\n"
                   "canary-miner meter-bill --prepare-next-cycle ARCHIVE (--save-tariff NAME.json | --save-register NAME.json)\n"
                   "canary-miner meter-bill --next-cycle-review ARCHIVE --intervals FILE --save-review NAME.cmr\n"
@@ -3265,6 +3325,8 @@ int commandMeterBill(const MeterBillOptions &options, int argc, const char *cons
                   "    [--as-of-utc-ms MS] [--invoice FILE] [--prepaid FILE]\n"
                   "Review a saved combined tariff against contiguous whole-meter intervals.\n"
                   "Accepts average-watt intervals or cumulative whole-meter import readings. Prints an estimate to stdout.\n"
+                  "Compare two whole-meter profiles for the same period to estimate the added electricity cost of mining.\n"
+                  "Both profiles use the same tariff and cutoff. The comparison reads local files and prints to stdout.\n"
                   "For a saved kVA tariff, include apparent VA, a permitted power factor, or paired kWh/kVAh registers.\n"
                   "For export payment, supply signed average net watts or paired import/export registers.\n"
                   "Also accepts local Octopus electricity import bundles in schema version 3.\n"
@@ -3290,6 +3352,8 @@ int commandMeterBill(const MeterBillOptions &options, int argc, const char *cons
                   "With electricity import confirmed, use cycle-END.pages if the readings file is absent.\n"
                   "Page directories contain observation.json and page-1.json, page-2.json, and so on.\n"
                   "Use --as-of-utc-ms to require readings and published rates available by that UTC instant.\n"
+                  "For --without-mining and --with-mining, this instant pins the tariff decision; both modeled power files\n"
+                  "cover the entire remaining cycle from the same saved opening, including future intervals.\n"
                   "Use --invoice with JSON or a CSV of independent supply and export statements. Interim annual charges require JSON.\n"
                   "Save optionally writes the private inputs and exact results to a new archive in the current folder.\n"
                   "Open rechecks the saved inputs and results at their original cutoff.\n"
@@ -3307,6 +3371,10 @@ int commandMeterBill(const MeterBillOptions &options, int argc, const char *cons
         return market_detail::marketSampleStopped(stop) || (captureLifetime.bound() && !captureLifetime.permitted());
     };
     const auto stopResult = [&]() {
+        if (options.withoutMiningArg) {
+            std::fputs("meter-bill: forecast comparison cancelled\n", stderr);
+            return 130;
+        }
         if (!options.saveArg && !options.archiveArg && !options.invoiceArg && !options.prepareCycleArg &&
             !options.rollForwardArg && !options.importPagesArg && !options.recurringModeArg) return 0;
         std::fputs(options.importPagesArg ? "meter-bill: Octopus page import stopped before publication\n" :
@@ -3336,6 +3404,13 @@ int commandMeterBill(const MeterBillOptions &options, int argc, const char *cons
         const auto paths = meterBillPaths(options, argc, argv);
         if (!paths) return fail(options.reviewCutoffArg ? "invalid review cutoff or input file arguments" :
                                                          "could not resolve input file arguments");
+        if (options.withoutMiningArg) {
+            std::string report;
+            if (const auto *problem = prepareLoadComparison(*paths, options.reviewCutoffUtcMs, now, stopped, report))
+                return fail(problem);
+            if (stopped()) return stopResult();
+            return std::fwrite(report.data(), 1, report.size(), stdout) == report.size() && std::fflush(stdout) == 0 ? 0 : 1;
+        }
         if (live && !publicRates) return fail("public HTTPS unavailable in this build");
         if (live && (!publicRates->fetch || publicRates->module.empty()))
             return fail("installed helper path unavailable");

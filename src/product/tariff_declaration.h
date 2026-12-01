@@ -64,6 +64,9 @@ struct TariffCycleComparison {
     bool splitsChargedDay = false;
     ElectricityAmount withoutMining, withMining, difference;
 };
+// Both declared whole-meter profiles must cover the saved opening through the end of its supply cycle.
+TariffCycleComparison compareTariffProfiles(const TariffDeclaration &d, const PowerTrace &withoutMining,
+    const PowerTrace &withMining, int64_t decisionUtcMs, const std::function<bool()> &stopped = {});
 // The first cycle uses the saved opening. Subsequent complete cycles start at the declared monthly or annual reset.
 std::optional<int64_t> tariffComparisonEnd(const TariffDeclaration &d, unsigned cycles);
 TariffCycleComparison compareTariffCycles(const TariffDeclaration &d, const std::array<ExactDecimal, 2> &watts,
@@ -85,7 +88,8 @@ JsonValue tariffDeclarationTemplate();
 JsonValue tariffRowTemplate(const std::string &collection,bool componentMultiplier=false,bool apparentDemand=false);
 std::string tariffJson(const JsonValue &value);
 // Transactional output; validates every key/type/rule and binds an explicit fixed clock.
-bool decodeTariffDeclaration(const JsonValue &root,TariffDeclaration *out,TariffProblem *problem=nullptr);
+bool decodeTariffDeclaration(const JsonValue &root,TariffDeclaration *out,TariffProblem *problem=nullptr,
+                            const std::function<bool()> &stopped = {});
 // Checks the rule and through-time independently of unfinished rates and opening amounts.
 bool deriveTariffRecurringCycle(const JsonValue &policy,const JsonValue &through,TariffCycleBounds &bounds,TariffProblem *problem=nullptr);
 // Decode the same reviewed civil-clock shape used by a tariff and derive a typed monthly reset.

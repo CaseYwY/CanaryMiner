@@ -287,7 +287,8 @@ struct BillEstimate {
 enum class DailyFeeAllocation { WholeDay, ProrateByCycleMinutes };
 // Structural/opening/time-data validation only; does not promise dynamic-price or trace coverage.
 ElectricityStatus validateTariffOpening(const TariffPlan &plan, const BillOpening &opening,
-                                        DailyFeeAllocation allocation=DailyFeeAllocation::WholeDay);
+                                        DailyFeeAllocation allocation=DailyFeeAllocation::WholeDay,
+                                        const std::function<bool()> &stopped = {});
 // Check import-rate selection over a structurally validated plan without assuming any meter usage.
 ElectricityStatus validateTariffImportWindow(const TariffPlan &plan, int64_t beginUtcMs, int64_t endUtcMs,
                                              int64_t decisionUtcMs, const std::function<bool()> &stopped);
@@ -296,7 +297,7 @@ ElectricityStatus validateTariffImportWindow(const TariffPlan &plan, int64_t beg
 BillEstimate evaluateBill(const TariffPlan &plan, const BillOpening &opening, const PowerTrace &trace,
                           int64_t endUtcMs, int64_t decisionUtcMs,
                           DailyFeeAllocation allocation=DailyFeeAllocation::WholeDay,
-                          const std::atomic<bool> *cancel=nullptr);
+                          const std::atomic<bool> *cancel=nullptr, const std::function<bool()> &stopped={});
 // Exact contiguous-prefix arithmetic. Provisional totals are NOT a payable utility bill or an incremental mining cost.
 // All-units reprices the accumulated register; minimum-cycle floors apply only at the explicit cycle end.
 struct BillExportAccrual {
