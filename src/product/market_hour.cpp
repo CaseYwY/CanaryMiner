@@ -154,16 +154,6 @@ bool readCoinbaseMinute(const JsonValue &row, ReviewMinute &minute) {
         readPrices(row.find("open"), row.find("high"), row.find("low"), row.find("close"), row.find("volume"), minute);
 }
 
-const JsonValue *krakenHourRows(const JsonValue &payload) {
-    const auto *error = payload.find("error"), *result = payload.find("result");
-    uint64_t cursor = 0;
-    if (!payload.isObject() || payload.members.size() != 2 || !error || !error->isArray() ||
-        !error->items.empty() || !result || !result->isObject() || result->members.size() != 2 ||
-        !integer(*result, "last", cursor))
-        return nullptr;
-    return result->find("USDTZUSD");
-}
-
 bool readKrakenMinute(const JsonValue &row, ReviewMinute &minute) {
     if (!row.isArray() || row.items.size() != 8) return false;
     const auto &v = row.items;
@@ -176,52 +166,57 @@ bool readKrakenMinute(const JsonValue &row, ReviewMinute &minute) {
 
 }  // namespace
 
-bool market_detail::readMarketHourPayload(const JsonValue &payload, HourFeed feed, uint64_t start, uint64_t end,
-                                          uint64_t observedUtc, std::vector<ReviewMinute> &minutes) {
-    if (minuteWindowBounds(start, end).expected != marketHourMinutes || observedUtc < end ||
-        observedUtc > marketUtcLimit) return false;
+MarketDataStatus market_detail::readMarketHourPayload(const JsonValue &payload, HourFeed feed, uint64_t start, uint64_t end,
+                                                      uint64_t observedUtc, std::vector<ReviewMinute> &minutes) {
     const bool kraken = feed == HourFeed::KrakenFx;
+    const auto *rows = &payload;
+    if (kraken) {
+        uint64_t cursor = 0;
+        const auto status = krakenCandleRows(payload, rows, cursor);
+        if (status != MarketDataStatus::Ok) return status;
+        if (payload.members.size() != 2) return MarketDataStatus::Schema;
+    }
+    if (minuteWindowBounds(start, end).expected != marketHourMinutes || observedUtc < end ||
+        observedUtc > marketUtcLimit) return MarketDataStatus::Schema;
     unsigned maxRows = 500;
     auto readMinute = readMexcMinute;
-    const auto *rows = &payload;
     if (feed == HourFeed::CoinbaseFx) {
         // Coinbase's payload is an object containing exactly one candles array.
-        if (!rows->isObject() || rows->members.size() != 1) return false;
+        if (!rows->isObject() || rows->members.size() != 1) return MarketDataStatus::Schema;
         rows = rows->find("candles");
         maxRows = 350;
         readMinute = readCoinbaseMinute;
     } else if (kraken) {
-        rows = krakenHourRows(payload);
         maxRows = 720;
         readMinute = readKrakenMinute;
     }
     if (!rows || !rows->isArray() || rows->items.size() > maxRows || (kraken && rows->items.empty()))
-        return false;
+        return MarketDataStatus::Schema;
     std::vector<ReviewMinute> parsed;
     parsed.reserve(rows->items.size());
     for (const auto &row : rows->items) {
         ReviewMinute minute;
         if (!readMinute(row, minute) || minute.startUtc > observedUtc ||
             (kraken && !parsed.empty() && parsed.back().startUtc >= minute.startUtc))
-            return false;
+            return MarketDataStatus::Schema;
         parsed.push_back(std::move(minute));
     }
     if (kraken) {
         // Kraken defines its terminal row as current. Require its timestamp to match
         // the current UTC minute start at receipt before interpreting any row that way.
-        if (parsed.back().startUtc != observedUtc - observedUtc % 60) return false;
+        if (parsed.back().startUtc != observedUtc - observedUtc % 60) return MarketDataStatus::Schema;
         parsed.pop_back();
     } else {
         std::sort(parsed.begin(), parsed.end(), [](const auto &a, const auto &b) { return a.startUtc < b.startUtc; });
         if (std::adjacent_find(parsed.begin(), parsed.end(), [](const auto &a, const auto &b) {
                 return a.startUtc == b.startUtc;
-            }) != parsed.end()) return false;
+            }) != parsed.end()) return MarketDataStatus::Schema;
     }
     parsed.erase(std::remove_if(parsed.begin(), parsed.end(), [&](const auto &minute) {
         return minute.startUtc < start || minute.startUtc >= end;
     }), parsed.end());
     minutes = std::move(parsed);
-    return true;
+    return MarketDataStatus::Ok;
 }
 
 namespace {
@@ -230,7 +225,7 @@ bool readCandleSeries(const JsonValue &object, const char *identity, HourFeed fe
                       uint64_t start, uint64_t end, uint64_t now, LocalSeries &series) {
     const auto *payload = object.find("candles");
     return declaredSeries(object, identity, end, now, series) && payload &&
-        market_detail::readMarketHourPayload(*payload, feed, start, end, series.observedUtc, series.minutes);
+        market_detail::readMarketHourPayload(*payload, feed, start, end, series.observedUtc, series.minutes) == MarketDataStatus::Ok;
 }
 
 const char *checkDeclaredMexcPair(const JsonValue &record, uint64_t candleUtc, uint64_t &pairUtc) {

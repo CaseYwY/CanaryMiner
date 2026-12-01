@@ -180,6 +180,19 @@ MarketDataStatus market_detail::krakenEnvelopeStatus(const JsonValue &payload) {
     return status;
 }
 
+MarketDataStatus market_detail::krakenCandleRows(const JsonValue &payload, const JsonValue *&rows, uint64_t &cursor) {
+    MarketDataStatus status;
+    const auto *result = krakenResult(payload, &status);
+    if (!result) return status;
+    for (const auto &member : result->members) {
+        if (member.first != "USDTZUSD" && member.first != "last") return MarketDataStatus::Identity;
+    }
+    const auto *last = result->find("last");
+    if (!last || !last->asUint64(&cursor)) return MarketDataStatus::Schema;
+    rows = result->find("USDTZUSD");
+    return rows ? MarketDataStatus::Ok : MarketDataStatus::Identity;
+}
+
 uint64_t market_detail::krakenThrottleUtc(const PublicJsonResponse &reply) {
     JsonValue payload;
     if (!parseJsonStrict(reply.body, &payload, nullptr)) return 0;
@@ -239,13 +252,10 @@ MarketDataResult<MarketCandles> parseMarketCandles(const PublicJsonResponse &r, 
     const bool gate = c.request.feed == PublicFeed::GatePearlCandles;
     const JsonValue *rows = &root;
     if (!gate) {
-        MarketDataStatus error;
-        const auto *result = krakenResult(root, &error);
-        if (!result) return failure<MarketCandles>(error);
         uint64_t cursor = 0;
-        if (!result || !result->find("last") || !result->find("last")->asUint64(&cursor)) return failure<MarketCandles>(MarketDataStatus::Schema);
-        if (result->members.size() != 2 || !result->find("USDTZUSD")) return failure<MarketCandles>(MarketDataStatus::Identity);
-        candles.committedCursor = cursor; rows = result->find("USDTZUSD");
+        const auto candleStatus = market_detail::krakenCandleRows(root, rows, cursor);
+        if (candleStatus != MarketDataStatus::Ok) return failure<MarketCandles>(candleStatus);
+        candles.committedCursor = cursor;
     }
     if (!rows->isArray() || rows->items.size() > (gate ? 1000u : 720u) || (!gate && rows->items.empty())) return failure<MarketCandles>(MarketDataStatus::Schema);
     std::set<uint64_t> seen;
