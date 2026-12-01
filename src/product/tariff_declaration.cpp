@@ -603,7 +603,8 @@ bool resetOpening(BillOpening &opening,const TariffCycleBounds &window,const Tar
     const auto validHistory=[](const DemandChargeRule &rule,const std::vector<ElectricityAmount> &history){
         return rule.ratchet ? !history.empty() && history.size()==rule.ratchet->lookbackMonths : history.empty();
     };
-    if(plan.demandCharges.size()!=opening.demandOpenings.size())return false;
+    if(plan.demandCharges.size()!=opening.demandOpenings.size() ||
+       plan.tierRegisters.size()!=opening.tierRegisterKwh.size())return false;
     if(plan.demandCharge ? !plan.demandCharges.empty() :
         opening.peakDemand.has_value()||opening.apparentDemand||!opening.demandHistory.empty())return false;
     if(plan.demandCharge&&(!opening.peakDemand||opening.apparentDemand!=plan.demandCharge->apparent()||
@@ -625,6 +626,7 @@ bool resetOpening(BillOpening &opening,const TariffCycleBounds &window,const Tar
     opening.cycleBeginUtcMs=opening.throughUtcMs=window.beginUtcMs;
     opening.cycleEndUtcMs=window.endUtcMs;
     opening.importedKwh={};
+    std::fill(opening.tierRegisterKwh.begin(),opening.tierRegisterKwh.end(),ElectricityAmount{});
     opening.accruedSubtotal={};
     if(opening.exports)opening.exports=BillExportOpening{};
     if(opening.restrictedCredit)opening.restrictedCredit->accruedImportSubtotal={};
@@ -869,6 +871,9 @@ bool decodeTariffDeclaration(const JsonValue &root,TariffDeclaration *out,Tariff
              restrictedCredit?Fields{"restricted_credit"}:Fields{},
              demandReset?Fields{"demand_reset_policy"}:Fields{});
         const auto version=integer(*root.find("schema_version"),"schema_version",tariffDeclarationLatestVersion);
+        const bool separateRegisters=version==21;
+        if(separateRegisters && (allowance || demandField))
+            bad("schema_version","Separate tier registers cannot use seasonal allowances or demand rules.",TariffProblemKind::SchemaVersion);
         const bool contractVersion=version==19;
         const bool independentDemand=version==20;
         if(independentDemand!=static_cast<bool>(demandReset)||(independentDemand&&!demandField))
@@ -942,7 +947,20 @@ bool decodeTariffDeclaration(const JsonValue &root,TariffDeclaration *out,Tariff
         p.restrictedCreditAtClose=restrictedCredit!=nullptr;
         keys(plan,"plan",{"key","territory","supplier","product","currency","clock","tiers","rounding","cycle_charge","minimum_cycle_subtotal","subtotal_multiplier","revisions"},
              exportRule?Fields{"export_payment"}:Fields{},
-             segmentedTaxes?Fields{"tax_periods","tax_allocation"}:orderedTaxes?Fields{"tax_periods"}:Fields{});
+             segmentedTaxes?Fields{"tax_periods","tax_allocation"}:orderedTaxes?Fields{"tax_periods"}:Fields{},
+             separateRegisters?Fields{"tier_registers"}:Fields{});
+        if(separateRegisters){
+            const auto &registers=*plan.find("tier_registers");
+            boundedArray(registers,"plan.tier_registers",maxTierRegisters,total);
+            if(registers.items.size()<2)
+                bad("plan.tier_registers","Specify at least two independent tier registers.",TariffProblemKind::Collection);
+            for(const auto &item:registers.items){
+                if(!item.isString() || !validTierRegisterKey(item.text) ||
+                   std::find(p.tierRegisters.begin(),p.tierRegisters.end(),item.text)!=p.tierRegisters.end())
+                    bad("plan.tier_registers","Use distinct register IDs of 1..64 letters, digits, underscores or hyphens.",TariffProblemKind::Label);
+                p.tierRegisters.push_back(item.text);
+            }
+        }
         if(taxPeriods)p.taxPeriods=decodeTaxPeriods(*taxPeriods,confirmedMs,total);
         if(segmentedTaxes){
             choice(*plan.find("tax_allocation"),"plan.tax_allocation",{"service_and_cycle_close"});
@@ -999,7 +1017,8 @@ bool decodeTariffDeclaration(const JsonValue &root,TariffDeclaration *out,Tariff
             if(components&&!allowsComponents)
                 bad(at+".component_multiplier","Component multipliers require version 8.",TariffProblemKind::SchemaVersion);
             keys(row,at,{"key","begin_utc_ms","end_utc_ms","published_utc_ms","time_mode","base_rate_per_kwh","charge_per_civil_day","calendar","dynamic","bands"},
-                 components?Fields{"component_multiplier"}:Fields{});
+                 components?Fields{"component_multiplier"}:Fields{},separateRegisters?Fields{"base_tier_register"}:Fields{});
+            if(separateRegisters)r.baseTierRegister=label(*row.find("base_tier_register"),child(at,"base_tier_register"));
             const Fields multiplierField={"multiplier"};
             const auto factorFields=components?multiplierField:Fields{};
             r.key=label(*row.find("key"),child(at,"key"));r.beginUtcMs=integer(*row.find("begin_utc_ms"),child(at,"begin_utc_ms"));r.endUtcMs=integer(*row.find("end_utc_ms"),child(at,"end_utc_ms"));r.publishedUtcMs=integer(*row.find("published_utc_ms"),child(at,"published_utc_ms"));
@@ -1022,7 +1041,9 @@ bool decodeTariffDeclaration(const JsonValue &root,TariffDeclaration *out,Tariff
             boundedArray(*row.find("calendar"),child(at,"calendar"),32,total);
             for(const auto &c:row.find("calendar")->items){
                 const auto path=at+".calendar["+std::to_string(n++)+"]";CalendarRate rate;
-                keys(c,path,{"key","begin_minute","end_minute","weekday_mask","month_mask","priority","date","published_utc_ms","rate_per_kwh"},factorFields);
+                keys(c,path,{"key","begin_minute","end_minute","weekday_mask","month_mask","priority","date","published_utc_ms","rate_per_kwh"},
+                     factorFields,separateRegisters?Fields{"tier_register"}:Fields{});
+                if(separateRegisters)rate.tierRegister=label(*c.find("tier_register"),child(path,"tier_register"));
                 rate.key=label(*c.find("key"),child(path,"key"));rate.beginMinute=static_cast<unsigned>(integer(*c.find("begin_minute"),child(path,"begin_minute"),1440));rate.endMinute=static_cast<unsigned>(integer(*c.find("end_minute"),child(path,"end_minute"),1440));
                 rate.weekdayMask=static_cast<unsigned>(integer(*c.find("weekday_mask"),child(path,"weekday_mask"),127));rate.monthMask=static_cast<unsigned>(integer(*c.find("month_mask"),child(path,"month_mask"),4095));rate.priority=static_cast<unsigned>(integer(*c.find("priority"),child(path,"priority"),1000));
                 rate.date=optionalDate(*c.find("date"),child(path,"date"));
@@ -1052,7 +1073,7 @@ bool decodeTariffDeclaration(const JsonValue &root,TariffDeclaration *out,Tariff
                         (ratchet?Fields{openingPeak,"demand_history"}:concurrentDemand?Fields{"demand_peaks"}:
                          demand?Fields{openingPeak}:Fields{}),
              segmentedTaxes?Fields{"tax_segments"}:orderedTaxes?Fields{"tax_bases"}:Fields{},
-             independentDemand?Fields{"demand_billing"}:Fields{});
+             independentDemand?Fields{"demand_billing"}:separateRegisters?Fields{"tier_register_kwh"}:Fields{});
         choice(*opening.find("basis"),"opening.basis",{"whole_meter_import"});choice(*opening.find("origin"),"opening.origin",{"declared_forecast"});
         s.declared=true;s.planKey=p.key;s.evidence={PowerBasis::WholeMeterImport,PowerOrigin::DeclaredForecast,label(*opening.find("scope"),"opening.scope"),label(*opening.find("adapter"),"opening.adapter")};
         d.openingKey=label(*opening.find("key"),"opening.key");
@@ -1101,6 +1122,19 @@ bool decodeTariffDeclaration(const JsonValue &root,TariffDeclaration *out,Tariff
         if(version==4&&!namedRate&&!namedReset)
             bad("schema_version","Version 4 requires an explicitly named tariff or reset clock.",TariffProblemKind::SchemaVersion);
         auto quantity=electricityKwh(decimal(*opening.find("imported_kwh"),"opening.imported_kwh"));if(!quantity)bad("opening.imported_kwh","Nonnegative whole-meter quantity required.",TariffProblemKind::OpeningQuantity);s.importedKwh=*quantity;
+        if(separateRegisters){
+            const auto &balances=*opening.find("tier_register_kwh");
+            const std::string path="opening.tier_register_kwh";
+            if(!balances.isObject() || balances.members.size()!=p.tierRegisters.size())
+                bad(path,"Specify the opening kWh balance for each declared register.",TariffProblemKind::MissingFields);
+            for(const auto &key:p.tierRegisters){
+                const auto *value=balances.find(key);
+                if(!value)bad(path,"Missing opening balance for a declared register.",TariffProblemKind::MissingFields);
+                const auto balance=electricityKwh(decimal(*value,child(path,key)));
+                if(!balance)bad(child(path,key),"Enter nonnegative register kWh.",TariffProblemKind::OpeningQuantity);
+                s.tierRegisterKwh.push_back(*balance);
+            }
+        }
         ExactDecimal denominator;ExactDecimal::parse("3600000000",&denominator);
         if(!decimal(*opening.find("accrued_subtotal"),"opening.accrued_subtotal").multiply(denominator,&s.accruedSubtotal.numerator))bad("opening.accrued_subtotal","Arithmetic capacity exceeded.",TariffProblemKind::ArithmeticCapacity);
         if(segmentedTaxes)s.taxSegments=decodeTaxSegments(*opening.find("tax_segments"),denominator,total);

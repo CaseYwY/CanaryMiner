@@ -11,8 +11,77 @@ void delta(const CounterfactualBill &b, const std::string &amount) {
     CHECK(b.incrementalCharge && display(*b.incrementalCharge) == amount);
 }
 int64_t dateUtc(CivilDate date) { return civilResolve({},date,0).utcMs.value(); }
+
+void timeOfUseTierRegisters() {
+    const auto mid = T + hour, end = mid + hour;
+    auto p = plan(T,end);
+    auto start = opening(T,end);
+    tier(p,TierMode::Progressive);
+    auto &revision = p.revisions.front();
+    revision.timeMode = TimeRateMode::Calendar;
+    CalendarRate peak;
+    peak.key = "fixture.peak";
+    peak.beginMinute = 60;
+    peak.endMinute = 120;
+    revision.calendar = {peak};
+    const auto power = load("60000",T,end);
+    charge(evaluateBill(p,start,power,end,T), "140.000000");
+
+    p.tierRegisters = {"offpeak","peak"};
+    start.tierRegisterKwh.resize(2);
+    revision.baseTierRegister = "offpeak";
+    revision.calendar.front().tierRegister = "peak";
+    const auto full = evaluateBill(p,start,power,end,T);
+    charge(full, "120.000000");
+    if (!full.ending) return;
+    CHECK(display(full.ending->importedKwh) == "120.000000");
+    CHECK(display(full.ending->tierRegisterKwh.at(0)) == "60.000000");
+    CHECK(display(full.ending->tierRegisterKwh.at(1)) == "60.000000");
+
+    const auto prefix = evaluateBill(p,start,load("99000",T,mid),mid,T);
+    charge(prefix, "99.000000");
+    if (!prefix.ending) return;
+    auto state = *prefix.ending;
+    charge(evaluateBill(p,state,load("2000",mid,end),end,T), "2.000000");
+    revision.calendar.front().tierRegister = "offpeak";
+    charge(evaluateBill(p,state,load("2000",mid,end),end,T), "3.000000");
+    state.tierRegisterKwh.at(0) = kwh("98");
+    CHECK(evaluateBill(p,state,load("2000",mid,end),end,T).status == ElectricityStatus::Invalid);
+
+    MeterImportTrace meter{evidence(),{{T,end,kwh("120")}}};
+    CHECK(accrueMeterImport(p,start,meter,end,end).status == ElectricityStatus::Ok);
+    revision.calendar.front().tierRegister = "peak";
+    CHECK(accrueMeterImport(p,start,meter,end,end).status == ElectricityStatus::TierRegisterBoundary);
+    meter.intervals = {{T,end,kwh("0")}};
+    CHECK(accrueMeterImport(p,start,meter,end,end).status == ElectricityStatus::Ok);
+    meter.intervals = {{T,mid,kwh("60")},{mid,end,kwh("60")}};
+    auto observed = accrueMeterImport(p,start,meter,end,end);
+    CHECK(observed.settledTotal && display(*observed.settledTotal) == "120.000000");
+
+    auto event = revision.calendar.front();
+    event.key = "fixture.event";
+    event.tierRegister = "offpeak";
+    event.priority = 1;
+    event.publishedUtcMs = T+1;
+    revision.calendar.push_back(event);
+    charge(evaluateBill(p,start,power,end,T), "120.000000");
+    charge(evaluateBill(p,start,power,end,T+1), "140.000000");
+    revision.calendar.back().priority = 0;
+    CHECK(evaluateBill(p,start,power,end,T+1).status == ElectricityStatus::Conflict);
+    revision.calendar.pop_back();
+    revision.calendar.front().tierRegister = "unknown";
+    CHECK(evaluateBill(p,start,power,end,T).status == ElectricityStatus::Invalid);
+    revision.calendar.front().tierRegister = "peak";
+    p.taxByServiceTime = true;
+    CHECK(evaluateBill(p,start,power,end,T).status == ElectricityStatus::Unsupported);
+    p.taxByServiceTime = false;
+    p.tierRegisters.clear();
+    start.tierRegisterKwh.clear();
+    CHECK(evaluateBill(p,start,power,end,T).status == ElectricityStatus::Invalid);
+}
 }
 int main(int argc, char **argv) {
+    timeOfUseTierRegisters();
     // Exact W*ms, not nominal polling duration, kW/kWh guessing, extrapolated last sample or float money.
     auto e = evidence(); e.basis = PowerBasis::GpuBoard;
     auto energy = sampleHoldEnergy(e,{{T,100,d("2000")},{T+1800000,1800100,d("2000")}},T,T+1800000,1800000);

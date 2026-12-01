@@ -23,6 +23,18 @@ int main(int argc,char **argv){
     auto completed=created.reply->revision;const auto empty=bytes(side(p.context.file,".billing-recovery"));
     CHECK(client.transact(p,"",cancel,10000).reply->status==S::Conflict&&bytes(side(p.context.file,".billing-recovery"))==empty);
     p.chunk=billing_fixture::chunk();p.prior=created.confirmed;
+    {
+        auto incompatible=p;
+        incompatible.prior->committed.opening.tierRegisterKwh.push_back(*electricityKwh(d("1")));
+        BillingInputManifest manifest;
+        std::string payload;
+        CHECK(!prepareBillingInput(incompatible,&manifest,&payload)&&payload.empty());
+        auto binding=p.context.binding;
+        binding.plan.tierRegisters={"peak","off_peak"};
+        CHECK(billing_detail::validateBinding(binding,p.context.limits,at)==S::Unsupported);
+        BillingSnapshot parsed;
+        CHECK(!billing_detail::parseState(billing_detail::stateText(p.prior->committed),binding,p.context.limits,at,parsed));
+    }
     const auto committed=client.transact(p,completed,cancel,10000);CHECK(committed.confirmed&&committed.confirmed->state==R::Confirmed&&committed.confirmed->committed.sequence==1&&committed.commitIssued);
     if(!committed.confirmed||!committed.reply)return 4;
     completed=committed.reply->revision;

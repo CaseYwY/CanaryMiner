@@ -8,7 +8,7 @@
 namespace om {
 constexpr size_t tariffDeclarationMaxBytes=65536;
 constexpr size_t tariffDeclarationMaxRevisions = 16;
-constexpr uint64_t tariffDeclarationLatestVersion=20;
+constexpr uint64_t tariffDeclarationLatestVersion=21;
 inline constexpr char finalDisplayRounding[] = "final_display_only";
 inline constexpr char meterHalfHourRounding[] = "meter_import_half_hour_kwh_half_even_2";
 enum class TariffResetCadence { Monthly, Annual, Bimonthly };

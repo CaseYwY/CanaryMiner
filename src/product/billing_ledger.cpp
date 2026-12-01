@@ -89,14 +89,16 @@ bool parseChunk(const std::string &s,const PowerEvidence &e,BillingChunk &out){
     if(!boundedChunk(b)||chunkText(b)!=s)return false;
     out=std::move(b);return true;
 }
-std::string stateText(const BillingSnapshot &s){return "["+n(static_cast<int64_t>(s.sequence))+","+n(static_cast<int64_t>(s.intervals))+","+jsonQuote(s.batchId)+","+n(s.observedUtcMs)+","+n(s.opening.throughUtcMs)+","+
+std::string stateText(const BillingSnapshot &s){
+    if(!s.opening.tierRegisterKwh.empty())return {};  // CMBL1/2 carry one shared import balance.
+    return "["+n(static_cast<int64_t>(s.sequence))+","+n(static_cast<int64_t>(s.intervals))+","+jsonQuote(s.batchId)+","+n(s.observedUtcMs)+","+n(s.opening.throughUtcMs)+","+
     jsonQuote(s.opening.timeDatabaseVersion)+","+decimal(s.opening.importedKwh.numerator)+","+decimal(s.opening.accruedSubtotal.numerator)+","+
     (s.provisionalTotal?decimal(s.provisionalTotal->numerator):"null")+","+(s.settledTotal?decimal(s.settledTotal->numerator):"null")+","+n(s.settlementDependent)+
     (s.source?",["+n(static_cast<int64_t>(s.source->checkpoint.sequence))+","+jsonQuote(s.source->checkpoint.digest)+","+n(s.source->queriedUtcMs)+"]":"")+"]";}
 BillingStatus validateBinding(const BillingBinding &b,const BillingLimits &limits,int64_t now){
     using S=BillingStatus;
     if(b.evidence.origin!=PowerOrigin::SyntheticFixture||b.plan.origin!=TariffOrigin::SyntheticFixture||
-       b.plan.rounding==TariffRounding::MeterHalfHourKwhHalfEven2||b.plan.hasDemand())return S::Unsupported;
+       b.plan.rounding==TariffRounding::MeterHalfHourKwhHalfEven2||b.plan.hasDemand()||!b.plan.tierRegisters.empty())return S::Unsupported;
     if(!key(b.cycleKey)||b.cycleKey.rfind("fixture.",0)!=0||!key(b.evidence.scope)||!key(b.evidence.adapter)||!boundedPlan(b.plan)||!validLimits(limits)||
         !instant(now)||!instant(b.cycleBeginUtcMs)||b.cycleBeginUtcMs>now)return S::Invalid;
     if(validateTariffOpening(b.plan,initial(b))!=ElectricityStatus::Ok)return S::Calculation;
@@ -257,7 +259,7 @@ BillingStatus BillingLedger::apply(const BillingChunk &chunk,int64_t now){
     try{
         const auto replay=s.verify(chunk);if(replay!=S::SequenceGap)return replay;
         auto next=s.current;const auto status=advance(s.binding,s.limits,chunk,next);if(status!=S::Ok)return status;
-        const auto body=chunkText(chunk),state=stateText(next);if(body.empty())return S::Invalid;if(body.size()>chunkLimit)return S::Capacity;
+        const auto body=chunkText(chunk),state=stateText(next);if(body.empty()||state.empty())return S::Invalid;if(body.size()>chunkLimit)return S::Capacity;
         next.digest=sha256Hex(s.current.digest+"|"+body+"|"+state);
         if(!s.exec("BEGIN IMMEDIATE;"))return s.fail(s.lastCode);
         if(!s.write("INSERT INTO events VALUES(?,?,?,?,?)",{static_cast<int64_t>(chunk.sequence),chunk.id,body,next.digest,state})||
