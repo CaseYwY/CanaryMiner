@@ -104,7 +104,7 @@ class RuntimeSettingsPanel {
                 message.clear();
             }
         } else if (section_ == RuntimeSettingsSection::MarketRefresh || isEconomicTiming() || isPublicReward()) {
-            const unsigned fieldCount = section_ == RuntimeSettingsSection::MarketRefresh ? 3 : 2;
+            const unsigned fieldCount = section_ == RuntimeSettingsSection::MarketRefresh ? 4 : 2;
             if (key == kKeyUp || key == kKeyBackTab) field = (field + fieldCount - 1) % fieldCount;
             else if (key == kKeyDown || key == '\t') field = (field + 1) % fieldCount;
             else if (key == ' ' || key == '\r' || key == '\n') {
@@ -162,7 +162,7 @@ class RuntimeSettingsPanel {
             line(reward ? rewardRefreshField() : economicTiming ? economicTimingField(field) : marketRefreshField(field, narrowRefresh));
             line(i18n::runtimePanelEnglishInput(input));
             const auto prompt = economicTiming || reward ? timingRange() :
-                field == 2 ? TickerKey::RefreshAttemptsPrompt : TickerKey::RefreshPrompt;
+                field == 2 ? TickerKey::RefreshAttemptsPrompt : field == 3 ? TickerKey::ObservationAgePrompt : TickerKey::RefreshPrompt;
             line(marketTickerSettingsEnglish(prompt));
             line(i18n::runtimePanelEnglish(PanelKey::EditKeys));
         } else if (page == RuntimeSettingsPage::Leave) {
@@ -233,19 +233,30 @@ class RuntimeSettingsPanel {
                 if (configured.maxAttempts != active.marketRefresh.maxAttempts)
                     line(marketTickerSettingsEnglish(narrowRefresh ? TickerKey::RefreshCompactAttemptsChange : TickerKey::RefreshAttemptsChange,
                         {{"before",std::to_string(active.marketRefresh.maxAttempts)},{"after",std::to_string(configured.maxAttempts)}}));
+                if (configured.maxObservationAgeSeconds != active.marketRefresh.maxObservationAgeSeconds)
+                    line(marketTickerSettingsEnglish(narrowRefresh ? TickerKey::CompactObservationAgeChange : TickerKey::ObservationAgeChange,
+                        {{"before",std::to_string(active.marketRefresh.maxObservationAgeSeconds)},{"after",std::to_string(configured.maxObservationAgeSeconds)}}));
             }else{
-                for (unsigned index = 0; index < 3; ++index)
+                for (unsigned index = 0; index < 4; ++index)
                     line(std::string(field == index ? "> " : "  ") + marketRefreshField(index, narrowRefresh));
-                if(context.running){
-                    const auto &current=context.effective.marketRefresh;
-                    line(marketTickerSettingsEnglish(narrowRefresh?TickerKey::RefreshCompactSession:TickerKey::RefreshSession,
-                        {{"latest",std::to_string(current.latestSeconds)},{"hour",std::to_string(current.hourSeconds)}}));
-                    line(marketTickerSettingsEnglish(narrowRefresh ? TickerKey::RefreshCompactSessionAttempts : TickerKey::RefreshSessionAttempts,
-                        {{"attempts",std::to_string(current.maxAttempts)}}));
-                }
             }
-            if(context.cliNoMarket)line(marketTickerSettingsEnglish(width<50?TickerKey::CompactCliBlocked:TickerKey::CliBlocked));
-            line(marketTickerSettingsEnglish(width<50?TickerKey::CompactNextStart:TickerKey::NextStart));
+            if(context.cliNoMarket)line(marketTickerSettingsEnglish(narrowRefresh?TickerKey::CompactCliBlocked:TickerKey::CliBlocked));
+            line(marketTickerSettingsEnglish(narrowRefresh?TickerKey::CompactNextStart:TickerKey::NextStart));
+            if(page==RuntimeSettingsPage::Browse && context.running){
+                const auto &current=context.effective.marketRefresh;
+                const auto intervals=marketTickerSettingsEnglish(narrowRefresh?TickerKey::RefreshCompactSession:TickerKey::RefreshSession,
+                    {{"latest",std::to_string(current.latestSeconds)},{"hour",std::to_string(current.hourSeconds)}});
+                const auto attempts=marketTickerSettingsEnglish(narrowRefresh?TickerKey::RefreshCompactSessionAttempts:TickerKey::RefreshSessionAttempts,
+                    {{"attempts",std::to_string(current.maxAttempts)}});
+                const auto age=marketTickerSettingsEnglish(narrowRefresh?TickerKey::CompactRunObservationAge:TickerKey::RunObservationAge,
+                    {{"seconds",std::to_string(current.maxObservationAgeSeconds)}});
+                // Short terminals clip the last rows. Show the focused field's session value first.
+                if(field==2) line(attempts);
+                if(field==3) line(age);
+                line(intervals);
+                if(field!=2) line(attempts);
+                if(field!=3) line(age);
+            }
         } else if (publicTickers) {
             if (page == RuntimeSettingsPage::Review) {
                 if(!narrowTickers)line(i18n::runtimePanelEnglish(PanelKey::ReviewHeading));
@@ -341,6 +352,7 @@ class RuntimeSettingsPanel {
         if (isPublicReward()) return draft.rewardRefreshSeconds;
         if(isEconomicTiming())return field==0?draft.economicMarketTiming.refreshSeconds:draft.economicMarketTiming.lookbackMinutes;
         if (field == 2) return draft.marketRefresh.maxAttempts;
+        if (field == 3) return draft.marketRefresh.maxObservationAgeSeconds;
         return field==0?draft.marketRefresh.latestSeconds:draft.marketRefresh.hourSeconds;
     }
     i18n::MarketTickerSettingsKey timingRange() const {
@@ -351,6 +363,9 @@ class RuntimeSettingsPanel {
     }
     std::string marketRefreshField(unsigned index, bool narrow) const {
         using Key = i18n::MarketTickerSettingsKey;
+        if (index == 3)
+            return i18n::marketTickerSettingsEnglish(narrow ? Key::CompactObservationAge : Key::ObservationAge,
+                {{"seconds", std::to_string(draft.marketRefresh.maxObservationAgeSeconds)}});
         if (index == 2)
             return i18n::marketTickerSettingsEnglish(narrow ? Key::RefreshCompactAttempts : Key::RefreshAttempts,
                 {{"attempts", std::to_string(draft.marketRefresh.maxAttempts)}});
@@ -372,6 +387,7 @@ class RuntimeSettingsPanel {
         if (parsed.ec != std::errc{} || parsed.ptr != end || text.size() > 5) return false;
         if (isPublicReward()) return validRewardRefreshSeconds(number);
         if (!isEconomicTiming() && field == 2) return validMarketAttempts(number);
+        if (!isEconomicTiming() && field == 3) return number >= minMarketObservationAgeSeconds && number <= maxMarketObservationAgeSeconds;
         const auto minimum=isEconomicTiming()&&field==0?minEconomicMarketRefreshSeconds:minMarketRefreshSeconds;
         const auto maximum=isEconomicTiming()&&field==1?maxPublicWindowMinutes:maxMarketRefreshSeconds;
         return number>=minimum&&number<=maximum;

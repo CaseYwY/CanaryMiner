@@ -153,6 +153,14 @@ void tradeOwner(){
               text.find("Receipt UTC ms "+std::to_string(epoch*1000+1000))!=text.npos);
         CHECK(joined(marketDashboardView(*original,policy,epoch+121,121000)).find(
             "PRL/USD trade reference: N/A")!=text.npos);
+        auto agePolicy=policy;
+        agePolicy.freshness.maxObservationAgeMs=3000;
+        const auto tradeAt=[&](uint64_t utc,uint64_t ms) { return joined(marketDashboardView(*original,agePolicy,utc,ms)); };
+        CHECK(tradeAt(epoch+4,4000).find("PRL/USD trade reference: 2.45")!=text.npos);
+        CHECK(tradeAt(epoch+5,4000).find("PRL/USD trade reference: N/A")!=text.npos);
+        CHECK(tradeAt(epoch+4,4001).find("PRL/USD trade reference: N/A")!=text.npos);
+        agePolicy.freshness.maxObservationAgeMs=86400000;
+        CHECK(tradeAt(epoch+121,121000).find("PRL/USD trade reference: N/A")!=text.npos);
         const auto rolledBack=joined(marketDashboardView(*original,policy,epoch+116,120000));
         CHECK(rolledBack.find("Gate PEARL_USDT trade: N/A")!=text.npos &&
               rolledBack.find("PRL/USD trade reference: N/A")!=text.npos);
@@ -172,6 +180,19 @@ void tradeOwner(){
         CHECK(stopped.find("PRL/USD trade reference: N/A")!=stopped.npos && stopped.find("Event UTC ")==stopped.npos);
     }
 
+    PublicJsonResponse delayed;
+    delayed.status=PublicHttpsStatus::Ok;
+    delayed.httpStatus=200;
+    delayed.observedUtc=epoch;
+    delayed.body="[{\"id\":\"1\",\"create_time_ms\":\""+std::to_string(epoch*1000)+
+                 "\",\"currency_pair\":\"PEARL_USDT\",\"price\":\"2.50\"}]";
+    const auto received=(epoch+6)*1000;
+    const auto earlier=parsePublicTrade(delayed,PublicFeed::GatePearlTrades,epoch*1000,received,6000);
+    CHECK(earlier.value.has_value());
+    if (earlier.value) {
+        CHECK(publicTradeReference(&*earlier.value,nullptr,received,6000).pearlFresh);
+        CHECK(!publicTradeReference(&*earlier.value,nullptr,received,6000,TradeEventAge::WallAndMonotonic,3000).pearlFresh);
+    }
     std::atomic<bool> receiptJump{false};
     MarketDataOwner jumped([&](const PublicJsonRequest &,const std::atomic<bool> &,PublicHttpsLimits){
         PublicJsonResponse r;r.status=PublicHttpsStatus::Ok;r.httpStatus=200;r.observedUtc=epoch+1;
@@ -408,7 +429,7 @@ int installedPath(const std::filesystem::path &fixture){
         std::ofstream(directory / "ticker-scenario") << (latestFast ? "full" : "limited");
         RuntimePreferences configured;
         const auto document=latestFast?
-            R"({"schema_version":1,"public_quote_refresh_seconds":1,"public_hour_refresh_seconds":86400})":
+            R"({"schema_version":1,"public_quote_refresh_seconds":1,"public_hour_refresh_seconds":86400,"public_market_max_observation_age_seconds":11})":
             R"({"schema_version":1,"public_quote_refresh_seconds":86400,"public_hour_refresh_seconds":1,"public_market_max_attempts":1})";
         CHECK(parseRuntimePreferences(document,&configured,nullptr));
         PublicTickerLaunch timed{true,true,true,true,false,true};
@@ -427,7 +448,17 @@ int installedPath(const std::filesystem::path &fixture){
         if(!started)continue;
         CHECK(waitUntil([&]{return latest()>=(latestFast?2u:1u)&&hour()>=(latestFast?1u:2u);},
                         std::chrono::seconds(8)));
-        if(!latestFast){
+        if(latestFast){
+            CHECK(waitUntil([&]{
+                const auto current=view(*timedRuntime);
+                return current.find("Latest PRL/USD reference: 2.45")!=std::string::npos &&
+                    current.find("3.000000 USDT/PRL | 3.500000 USD/PRL")!=std::string::npos;
+            }));
+            const auto t=now();
+            const auto expired=joined(timedRuntime->view(t.first+20,t.second+20000));
+            CHECK(expired.find("Latest PRL/USD reference: N/A")!=std::string::npos);
+            CHECK(expired.find("1h mean of minute closes: N/A")!=std::string::npos);
+        }else{
             // After the ordinary five-second retry deadline, let the worker finish another healthy hour poll.
             std::this_thread::sleep_for(std::chrono::seconds(5));
             const auto completedHours = hour();

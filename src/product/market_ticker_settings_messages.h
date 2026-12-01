@@ -17,7 +17,8 @@ enum class MarketTickerSettingsKey {
     RefreshAttempts, RefreshCompactAttempts, RefreshAttemptsChange, RefreshCompactAttemptsChange,
     RefreshSessionAttempts, RefreshCompactSessionAttempts, RefreshAttemptsPrompt, RefreshAttemptsRange,
     RewardEntry, RewardTitle, RewardCompactTitle, RewardRequest, RewardChange, RewardSaved,
-    RewardPermission, RewardBlocked, RewardRefreshChange, Count
+    RewardPermission, RewardBlocked, RewardRefreshChange, ObservationAge, CompactObservationAge, ObservationAgeChange, CompactObservationAgeChange,
+    RunObservationAge, CompactRunObservationAge, ObservationAgePrompt, Count
 };
 
 inline LocalizedMessage marketTickerSettingsMessage(std::string_view locale, MarketTickerSettingsKey key) {
@@ -42,7 +43,7 @@ inline LocalizedMessage marketTickerSettingsMessage(std::string_view locale, Mar
         "Enter 1 to 86400 whole seconds.", "Enter 1 to 86400 s.",
         "[Arrows] Field [Enter] Edit [V/F2] Review [Esc] Back [Q] Stop",
         "Market refresh", "Review refresh", "Latest {before}>{after}s", "1h {before}>{after}s",
-        "Run {latest}/{hour}s", "Arrows Enter V Esc Q",
+        "Run {latest}/{hour}s", "Tab Enter V Esc Q",
         "Economic market timing [Enter]", "CanaryMiner / Economic market timing", "Economic timing",
         "Review econ timing", "Timing saved.", "Refresh {seconds} s", "Lookback {minutes} min",
         "Economic refresh {before} -> {after} s", "Economic lookback {before} -> {after} min",
@@ -58,7 +59,11 @@ inline LocalizedMessage marketTickerSettingsMessage(std::string_view locale, Mar
         "Pearl block subsidy [Enter]", "CanaryMiner / Pearl block subsidy", "Pearl subsidy",
         "Request [{request}]", "Request {before} -> {after}", "Subsidy saved.",
         "Next run requires --allow-public-reward.", "--no-market blocks subsidy polling.",
-        "Refresh {before} -> {after} s"
+        "Refresh {before} -> {after} s",
+        "Maximum observation age {seconds} s", "Max age {seconds}s",
+        "Maximum observation age {before} -> {after} s", "Age {before}>{after}s",
+        "Session maximum observation age {seconds} s", "Run age {seconds}s",
+        "1 to 86400 seconds since observation. Trade event and hourly window limits still apply."
     }};
     const auto index=static_cast<size_t>(key);
     if(index>=messages.size())return {};

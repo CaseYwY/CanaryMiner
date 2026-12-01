@@ -1,6 +1,7 @@
 // Typed public-data adapters and exact reference calculations. No network, wallets, credit ledger or policy actions.
 #pragma once
 #include "exact_decimal.h"
+#include "market_refresh.h"
 #include "public_https.h"
 #include <optional>
 #include <vector>
@@ -75,7 +76,7 @@ MarketWindow marketWindow(const MarketCandles &pearl, const MarketCandles *fx, u
 
 enum class MarketFreshness { Available, Missing, Stale, InvalidClock, WrongIdentity, EventTimeUnavailable, Skew };
 struct MarketFreshnessPolicy {
-    uint64_t maxObservationAgeMs = 120000, maxCrossFeedSkewMs = 30000;
+    uint64_t maxObservationAgeMs = defaultMarketObservationAgeSeconds * uint64_t{1000}, maxCrossFeedSkewMs = 30000;
     bool requireEventTime = false;
 };
 inline constexpr MarketFreshnessPolicy declaredTickerV1Policy{120000,30000,false};

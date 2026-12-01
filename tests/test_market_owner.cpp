@@ -185,6 +185,18 @@ void krakenHourPairChange() {
     CHECK(joined(marketDashboardView(*first, policy, E + 11, 1000).lines).find(
         "2.000000 USD/PRL (Kraken fallback)") != std::string::npos);
 
+    auto shortAge = policy;
+    shortAge.freshness.maxObservationAgeMs = 2000;
+    const auto hourAt = [&](uint64_t utc, uint64_t mono, const MarketPollingPolicy &rules) {
+        return joined(marketDashboardView(*first, rules, utc, mono).lines);
+    };
+    CHECK(hourAt(E+12,2000,shortAge).find("2.000000 USD/PRL (Kraken fallback)") != std::string::npos);
+    CHECK(hourAt(E+13,2000,shortAge).find("2.000000 USD/PRL (Kraken fallback)") == std::string::npos);
+    CHECK(hourAt(E+12,2001,shortAge).find("2.000000 USD/PRL (Kraken fallback)") == std::string::npos);
+    auto longAge = policy;
+    longAge.freshness.maxObservationAgeMs = 86400000;
+    CHECK(hourAt(E+190,180000,longAge).find("2.000000 USD/PRL (Kraken fallback)") == std::string::npos);
+
     elapsed = 61000;
     constexpr auto lane = static_cast<unsigned>(PublicFeed::KrakenUsdtCandles);
     CHECK(waitUntil([&] { return owner.snapshot()->health[lane].latched; }));
@@ -603,12 +615,23 @@ int main() {
     CHECK(text.find("Latest PRL/USD reference: 2.45") != std::string::npos);
     CHECK(text.find("trade-event time NOT SUPPLIED") != std::string::npos);
     CHECK(text.find("N/A (time convention unqualified/unavailable)") != std::string::npos);
+    auto longAge = policy;
+    longAge.freshness.maxObservationAgeMs = 180000;
+    const auto latestAt = [&](const MarketSnapshot &snapshot, uint64_t utc, uint64_t mono, const MarketPollingPolicy &rules) {
+        return joined(marketDashboardView(snapshot, rules, utc, mono).lines);
+    };
+    CHECK(latestAt(*first,E+190,180000,longAge).find("Latest PRL/USD reference: 2.45") != std::string::npos);
+    CHECK(latestAt(*first,E+191,180000,longAge).find("Latest PRL/USD reference: N/A") != std::string::npos);
+    CHECK(latestAt(*first,E+190,180001,longAge).find("Latest PRL/USD reference: N/A") != std::string::npos);
     ms = 60000;
     CHECK(waitUntil([&] { return owner.snapshot()->health[0].transport == PublicHttpsStatus::Network; }));
     const auto afterNetworkFailure = owner.snapshot();
     CHECK(afterNetworkFailure->pearlQuote &&
         afterNetworkFailure->pearlQuote->last.text() == "2.5" &&
         afterNetworkFailure->pearlQuote->observation.observedUtc == E + 10);
+    auto shortAge = policy;
+    shortAge.freshness.maxObservationAgeMs = 30000;
+    CHECK(latestAt(*afterNetworkFailure,E+70,60000,shortAge).find("Latest PRL/USD reference: N/A") != std::string::npos);
     ms = 120001;
     CHECK(waitUntil([&] { return owner.snapshot()->health[0].latched; }));
     const auto later = owner.snapshot();

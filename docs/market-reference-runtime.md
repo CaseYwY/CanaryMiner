@@ -98,13 +98,18 @@ the policy frozen at startup. Saved changes apply on the next explicit
 Dashboard launch with the existing public feed permissions. One-shot market
 commands keep their own request limits.
 
-The intervals govern request timing. They preserve the 60-minute averaging
-window, the existing quote and hour expiry checks, provider pacing, backoff,
-and the separate launch permission for hourly data. With an interval longer
-than the freshness limit, a reference can expire before the next update.
+**Maximum observation age** sets how long the Dashboard can use public ticker,
+trade and hourly candle observations, including Kraken fallback. It accepts
+1 to 86,400 whole seconds and defaults to 120. Age starts at the original
+observation and also accounts for elapsed monotonic time since receipt. A
+failed request cannot extend it. A longer refresh interval can leave a reference
+unavailable until another successful request. A longer age preserves the
+trade-event, cross-source skew, hourly window and coverage requirements.
+Manual prices, block subsidy and offline archive reviews retain their own expiry rules.
 The optional fields in `runtime-preferences.json` are
-`public_quote_refresh_seconds`, `public_hour_refresh_seconds` and
-`public_market_max_attempts`. Existing files that omit the attempt limit use 3.
+`public_quote_refresh_seconds`, `public_hour_refresh_seconds`, `public_market_max_attempts`
+and `public_market_max_observation_age_seconds`. Existing files use 120 seconds
+when the maximum age is absent, and 3 when the attempt limit is absent.
 To open the file with an older strict decoder, restore any unsupported fields
 to their defaults and save. This removes them from the file.
 The market refresh screen does not request permission or turn on economic
@@ -139,7 +144,7 @@ During a session, earlier trade times cannot move a source's cached event
 backward or renew its receipt. Conflicting prices for a cached or newer event
 withhold that source. A receipt clock fault stops the owner and withholds the
 current values. Cached prices expire as either their event or receipt age
-exceeds two minutes. `--no-market`, active manual source conflict,
+exceeds two minutes, or the saved maximum observation age expires earlier. `--no-market`, active manual source conflict,
 missing launch permission and stop follow the same admission rules as tickers.
 
 The launch can also include `--allow-public-candles` for the same separate

@@ -103,7 +103,21 @@ static void storeTests(const std::filesystem::path &directory) {
           !value.economicModeRequested && !value.publicTickersRequested && value.marketRefresh == MarketRefresh{} &&
           value.economicMarketTiming == EconomicMarketTiming{} && !value.publicMarketCloudflareDoh &&
           !value.publicRewardRequested && value.rewardRefreshSeconds == 300);
-    CHECK(value.marketRefresh.maxAttempts == 3);
+    CHECK(value.marketRefresh.maxAttempts == 3 && value.marketRefresh.maxObservationAgeSeconds == 120);
+    for (unsigned age : {1u, 120u, 86400u}) {
+        const auto json = "{\"schema_version\":1,\"public_market_max_observation_age_seconds\":" + std::to_string(age) + "}";
+        CHECK(parseRuntimePreferences(json, &value, &error) && value.marketRefresh.maxObservationAgeSeconds == age);
+        const auto saved = runtimePreferencesJson(value);
+        CHECK((saved.find("public_market_max_observation_age_seconds") != std::string::npos) == (age != 120));
+        RuntimePreferences restored;
+        CHECK(parseRuntimePreferences(saved, &restored, &error) && restored == value);
+    }
+    for (const auto invalid : {"0", "86401", "-1", "1.5", "true", "\"120\"", "null", "18446744073709551615",
+                               "1,\"public_market_max_observation_age_seconds\":120"}) {
+        const auto prior = value;
+        const auto json = std::string("{\"schema_version\":1,\"public_market_max_observation_age_seconds\":") + invalid + "}";
+        CHECK(!parseRuntimePreferences(json, &value, &error) && value == prior);
+    }
     for (unsigned attempts = 1; attempts <= 5; ++attempts) {
         const auto json = "{\"schema_version\":1,\"public_market_max_attempts\":" + std::to_string(attempts) + "}";
         CHECK(parseRuntimePreferences(json, &value, &error) && value.marketRefresh.maxAttempts == attempts);
@@ -176,12 +190,34 @@ static void storeTests(const std::filesystem::path &directory) {
     value.rewardRefreshSeconds = 86400;
     value.marketRefresh = {1, 86400, 5};
     value.economicMarketTiming = {60, 719};
+    const auto legacyPath = directory / "read-only-v1-runtime.json";
+    const std::string legacy = R"({
+  "history_enabled":false, "work_wait_ms":345, "schema_version":1, "economic_mode_requested":true,
+  "public_tickers_requested":true, "public_market_cloudflare_doh":true, "public_reward_requested":true,
+  "public_reward_refresh_seconds":86400, "public_quote_refresh_seconds":1, "public_hour_refresh_seconds":86400,
+  "public_market_max_attempts":5, "economic_market_refresh_seconds":60, "economic_market_lookback_minutes":719
+})";
+    std::ofstream(legacyPath, std::ios::binary) << legacy;
+    std::filesystem::permissions(legacyPath, std::filesystem::perms::owner_read);
+    RuntimePreferencesStore legacyStore(legacyPath);
+    RuntimePreferences migrated;
+    CHECK(legacyStore.load(&migrated, &error) && migrated == value && migrated.marketRefresh.maxObservationAgeSeconds == 120);
+    {
+        std::ifstream original(legacyPath, std::ios::binary);
+        CHECK(std::string(std::istreambuf_iterator<char>(original), {}) == legacy);
+    }
+    CHECK(!std::filesystem::exists(directory / "read-only-v1-runtime.json.lock"));
+    std::filesystem::permissions(legacyPath, std::filesystem::perms::owner_write, std::filesystem::perm_options::add);
+    value.marketRefresh.maxObservationAgeSeconds = 86400;
     CHECK(store.save(value, &error));
     auto invalidRefresh = value;
     invalidRefresh.marketRefresh.hourSeconds = 0;
     CHECK(!store.save(invalidRefresh, &error));
     invalidRefresh = value;
     invalidRefresh.marketRefresh.maxAttempts = 6;
+    CHECK(!store.save(invalidRefresh, &error));
+    invalidRefresh = value;
+    invalidRefresh.marketRefresh.maxObservationAgeSeconds = 0;
     CHECK(!store.save(invalidRefresh, &error));
     auto invalidTiming = value;
     invalidTiming.rewardRefreshSeconds = 59;
@@ -300,6 +336,7 @@ static void marketRefreshTests(const std::filesystem::path &directory) {
     context.running=true;
     context.cliNoMarket=true;
     context.effective.marketRefresh.maxAttempts=2;
+    context.effective.marketRefresh.maxObservationAgeSeconds=99;
     const auto path=directory/"market-refresh-runtime.json";
     RuntimePreferencesStore store(path);
     openRuntimeControls(&root,&store,context);
@@ -328,6 +365,21 @@ static void marketRefreshTests(const std::filesystem::path &directory) {
         panel.key('\r',save);
     };
     panel.key(kKeyBackTab,save);
+    for (const int columns : {60,80}) {
+        const auto shortBrowse=panel.render(columns,12,ColorLevel::None);
+        CHECK(shortBrowse.find("> Maximum observation age 120 s")!=std::string::npos);
+        CHECK(shortBrowse.find("This launch: --no-market withholds both sources.")!=std::string::npos);
+        CHECK(shortBrowse.find("Applies to the next explicit mining session.")!=std::string::npos);
+        CHECK(shortBrowse.find("Session maximum observation age 99 s")!=std::string::npos);
+    }
+    const auto ageBrowse=panel.render(20,12,ColorLevel::None);
+    CHECK(ageBrowse.find("> Max age 120s")!=std::string::npos && ageBrowse.find("Run age 99s")!=std::string::npos);
+    for (const auto invalid : {"0","86401","1.5","-1"}) {
+        enter(invalid);
+        CHECK(panel.page==RuntimeSettingsPage::EditRefresh && !panel.dirty());
+        panel.key(27,save);
+    }
+    panel.key(kKeyBackTab,save);
     const auto attemptsBrowse=panel.render(80,16,ColorLevel::None);
     CHECK(attemptsBrowse.find("> Attempts per cycle 3")!=std::string::npos &&
           attemptsBrowse.find("Session attempts per cycle 2")!=std::string::npos);
@@ -342,6 +394,8 @@ static void marketRefreshTests(const std::filesystem::path &directory) {
         CHECK(panel.page==RuntimeSettingsPage::EditRefresh && panel.message=="Enter 1 to 5." && !panel.dirty());
         panel.key(27,save);
     }
+    panel.key('\t',save);
+    enter("17");
     panel.key('\t',save);
     enter("37");
     panel.key('\t',save);
@@ -361,7 +415,8 @@ static void marketRefreshTests(const std::filesystem::path &directory) {
     CHECK(review.find("--no-market")!=std::string::npos && saves==0 && !std::filesystem::exists(path));
     const auto narrowReview=panel.render(20,12,ColorLevel::None);
     CHECK(narrowReview.find("Latest 60>37s")!=std::string::npos && narrowReview.find("1h 60>86400s")!=std::string::npos);
-    CHECK(narrowReview.find("Attempts 3>5")!=std::string::npos);
+    CHECK(narrowReview.find("Attempts 3>5")!=std::string::npos && narrowReview.find("Age 120>17s")!=std::string::npos);
+    CHECK(review.find("Maximum observation age 120 -> 17 s")!=std::string::npos);
     CHECK(narrowReview.find("Next explicit run")!=std::string::npos && narrowReview.find("Arrows Enter Esc Q")!=std::string::npos);
     CHECK(std::count(narrowReview.begin(),narrowReview.end(),'\n')<12);
     panel.key('\r',save);
@@ -375,6 +430,7 @@ static void marketRefreshTests(const std::filesystem::path &directory) {
     RuntimePreferences reloaded;
     CHECK(store.load(&reloaded,nullptr) && reloaded==panel.active);
     CHECK(reloaded.marketRefresh.latestSeconds==37 && reloaded.marketRefresh.hourSeconds==86400 && reloaded.marketRefresh.maxAttempts==5);
+    CHECK(reloaded.marketRefresh.maxObservationAgeSeconds==17);
     CHECK(!reloaded.economicModeRequested && !reloaded.publicTickersRequested);
     CHECK(effectiveRuntimePreferences(reloaded,context).marketRefresh==reloaded.marketRefresh);
     enter("1");
