@@ -1,4 +1,5 @@
 """Exercise recurring declared supply cycles through the installed meter-bill command."""
+import copy
 import hashlib
 import json
 from pathlib import Path
@@ -18,6 +19,8 @@ def main(cli):
         root = Path(folder)
         tariff = root / "private schedule.json"
         meter = root / "private registers.json"
+        csv = root / "private \u8868.csv"
+        quoted_scope = 'synthetic, "section"'
 
         def write(path, data):
             path.write_text(json.dumps(data), encoding="ascii")
@@ -26,7 +29,7 @@ def main(cli):
             result = subprocess.run([cli, "meter-bill", *map(str, args)], cwd=cwd,
                                     capture_output=True, text=True, timeout=15)
             assert all(value not in result.stdout + result.stderr for value in
-                       (str(root), tariff.name, meter.name, SCOPE, "FORBIDDEN_DEVICE_SETUP")), result
+                       (str(root), tariff.name, meter.name, csv.name, SCOPE, quoted_scope, "FORBIDDEN_DEVICE_SETUP")), result
             if error:
                 assert result.returncode == 3 and not result.stdout and error in result.stderr, result
             else:
@@ -50,6 +53,66 @@ def main(cli):
         declaration["schema_version"] = 2
         source, baseline = seed(root / "monthly", declaration, register([(begin, "10"), (end, "14")]), end)
         assert "Cycle estimate at closing 4.000000 USD" in baseline
+        header = "scope,utc_ms,imported_kwh"
+
+        def csv_rows(*points, newline="\n"):
+            return newline.join((header, *(f"{SCOPE},{at},{quantity}" for at, quantity in points)))
+
+        initial_csv = ("\ufeff" + csv_rows((begin, "10"), (end, "14"), newline="\r\n") + "\r\n").encode("utf-8")
+        csv.write_bytes(initial_csv)
+        csv_report = invoke("--tariff", tariff, "--intervals", csv, "--as-of-utc-ms", end,
+                            "--save-review", "csv-seed.cmr")
+        assert csv_report == baseline and csv.read_bytes() == initial_csv
+        csv_seed = root / "csv-seed.cmr"
+        assert initial_csv in csv_seed.read_bytes()
+        for malformed, error in (
+            (csv_rows((begin, "10"), (end, "14")).replace(f"{SCOPE},{end}", f"foreign,{end}"),
+             "meter scope differs"),
+            (csv_rows((begin + 1, "10"), (end, "14")), "saved opening time"),
+            (csv_rows((begin, "10"), (begin, "14")), "strictly increase"),
+            (csv_rows((begin, "10"), (end, "9.75")), "register decreased"),
+            (csv_rows((begin, "10"), (end, "14.00")), "invalid meter register reading"),
+            (csv_rows((begin, "10"), (end, "14,extra")), "invalid meter register CSV"),
+            (csv_rows((begin, "10"), (end, "14")) + "\n\n", "invalid meter register CSV"),
+            (csv_rows((begin, "10"), (end + 1, "14")), "after the review cutoff"),
+        ):
+            raw = malformed.encode("utf-8")
+            csv.write_bytes(raw)
+            invoke("--tariff", tariff, "--intervals", csv, "--as-of-utc-ms", end,
+                   "--save-review", "invalid-csv.cmr", error=error)
+            assert not (root / "invalid-csv.cmr").exists() and csv.read_bytes() == raw
+
+        quoted = copy.deepcopy(declaration)
+        quoted["opening"]["scope"] = quoted_scope
+        write(tariff, quoted)
+        quoted_rows = header + f'\n"synthetic, ""section""","{begin}","10"\n"synthetic, ""section""",{end},14'
+        csv.write_text(quoted_rows, encoding="utf-8")
+        assert invoke("--tariff", tariff, "--intervals", csv, "--as-of-utc-ms", end) == baseline
+        csv.write_text(quoted_rows.replace('""section""', '"section"'), encoding="utf-8")
+        invoke("--tariff", tariff, "--intervals", csv, "--as-of-utc-ms", end, error="invalid meter register CSV")
+        write(tariff, declaration)
+
+        csv.write_bytes(csv_rows((begin, "10"), (begin + HOUR, "11")).encode("utf-8"))
+        invoke("--tariff", tariff, "--intervals", csv, "--as-of-utc-ms", begin + HOUR,
+               "--save-review", "csv-prefix.cmr")
+        write(meter, register([(begin, "10"), (begin + HOUR, "11"), (end, "14")]))
+        extension = invoke("--extend-review", "csv-prefix.cmr", "--intervals", meter, "--as-of-utc-ms", end,
+                           "--save-review", "json-extension.cmr")
+        assert "Cycle estimate at closing 4.000000 USD" in extension
+        assert invoke("--open-review", "json-extension.cmr") == extension
+
+        csv.write_bytes(csv_rows((end, "13"), (following, "17")).encode("utf-8"))
+        invoke("--next-cycle-review", csv_seed, "--intervals", csv, "--as-of-utc-ms", following,
+               "--save-review", "wrong-csv-opening.cmr", error="opening registers differ")
+        assert not (root / "wrong-csv-opening.cmr").exists()
+        csv.write_bytes(csv_rows((end, "14"), (following, "17.12525")).encode("utf-8"))
+        csv_next = invoke("--next-cycle-review", csv_seed, "--intervals", csv, "--as-of-utc-ms", following,
+                          "--save-review", "csv-next.cmr")
+        assert "Cycle estimate at closing 3.125250 USD" in csv_next
+        csv.unlink()
+        assert invoke("--open-review", csv_seed) == csv_report
+        assert invoke("--open-review", "csv-next.cmr", "--previous-cycle", csv_seed) == csv_next
+
         original = source.read_bytes()
         digest = hashlib.sha256(original).hexdigest()
         invoke("--prepare-next-cycle", source, "--save-register", "opening.json")
