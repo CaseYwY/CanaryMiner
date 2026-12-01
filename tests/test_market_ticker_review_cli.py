@@ -97,9 +97,73 @@ def run_suite(cli):
         bad = review(mismatch, 3)
         assert "provider rate limit envelope" in bad.stdout and "EAPI:" not in bad.stdout
 
+        asset = {"currency": "PEARL", "name": "Pearl", "chain": "PEARL", "delisted": False,
+                 "trade_disabled": False, "chains": [{"name": "PEARL", "addr": ""}]}
+        metadata = {"observed_utc": CUTOFF - 120, "response_json": json.dumps(asset)}
+        qualified = {**deepcopy(document), "schema_version": 2, "gate_asset": metadata}
+
+        def prices(record, token, fx_rate, reference):
+            report = review(record, 3 if reference == "N/A" else 0)
+            assert not report.stderr, report
+            assert f"PRL/USDT: {token}" in report.stdout, report
+            assert f"USDT/USD: {fx_rate}" in report.stdout, report
+            assert f"PRL/USD reference at cutoff: {reference}" in report.stdout, report
+            return report.stdout
+
+        # Both Gate observations at the oldest permitted second, and FX exactly 30 s later.
+        verified = prices(qualified, "2.5", "0.98", "2.45")
+        assert f"Declared Gate asset identity: checked | declared metadata observation UTC {CUTOFF - 120}" in verified
+        at_size_limit = {**metadata, "response_json": metadata["response_json"].ljust(16 * 1024)}
+        prices({**qualified, "gate_asset": at_size_limit}, "2.5", "0.98", "2.45")
+        recent = deepcopy(qualified)
+        recent["gate"]["observed_utc"] = CUTOFF
+        recent["kraken"]["observed_utc"] = CUTOFF
+        # The metadata can be 120 s older than both quotes. Only quote times govern FX skew.
+        prices(recent, "2.5", "0.98", "2.45")
+        prices({**recent, "gate_asset": {**metadata, "observed_utc": CUTOFF}}, "2.5", "0.98", "2.45")
+        prices({**recent, "kraken": {**recent["kraken"], "observed_utc": CUTOFF - 31}},
+               "2.5", "0.98", "N/A")
+        prices({**recent, "kraken": {**recent["kraken"], "observed_utc": CUTOFF - 121}},
+               "2.5", "N/A", "N/A")
+        prices({k: v for k, v in qualified.items() if k != "kraken"}, "2.5", "N/A", "N/A")
+        prices({k: v for k, v in qualified.items() if k not in ("gate", "gate_asset")},
+               "N/A", "0.98", "N/A")
+        prices({k: v for k, v in qualified.items() if k != "gate_asset"}, "N/A", "0.98", "N/A")
+        prices({**qualified, "gate": {**qualified["gate"], "response_json": "[]"}}, "N/A", "0.98", "N/A")
+
+        for invalid_metadata in (
+            None,
+            {**metadata, "observed_utc": CUTOFF - 121},
+            {**metadata, "observed_utc": CUTOFF - 119},  # after Gate quote, before cutoff
+            {**metadata, "observed_utc": CUTOFF + 1},
+            {**metadata, "response_json": "private-sentinel"},
+            {**metadata, "response_json": at_size_limit["response_json"] + " "},
+            {**metadata, "response_json": json.dumps({**asset, "extra": "x" * 4097})},
+            {**metadata, "response_json": json.dumps({**asset, "chain": "SOL"})},
+            {**metadata, "response_json": json.dumps({**asset, "chains": [{"name": "PEARL", "addr": "private"}]})},
+            {**metadata, "response_json": json.dumps({**asset, "delisted": True})},
+            {**metadata, "response_json": json.dumps({**asset, "trade_disabled": True})},
+            {"observed_utc": CUTOFF - 120, "response_json": []},
+            {**metadata, "secret": "private-sentinel"},
+            {**metadata, **dict.fromkeys("abcdef", 0)},
+        ):
+            refused = prices({**qualified, "gate_asset": invalid_metadata}, "N/A", "0.98", "N/A")
+            assert "Declared Gate asset identity: N/A" in refused
+
+        invalid_utf8 = {**metadata, "response_json": json.dumps({**asset, "extra": "BAD_BYTE"})}
+        path.write_bytes(json.dumps({**qualified, "gate_asset": invalid_utf8}).encode("ascii")
+                         .replace(b"BAD_BYTE", b"\xff"))
+        refused = call(3, "--file", path)
+        assert "Declared Gate asset identity: N/A" in refused.stdout
+        assert "Declared Kraken USDT/USD: 0.98" in refused.stdout
+        assert "Declared PRL/USD reference at cutoff: N/A" in refused.stdout
+
         for record in (
             {**document, "secret": "private-sentinel"},
-            {**document, "schema_version": 2},
+            {**document, "schema_version": 3},
+            {**document, "gate_asset": metadata},
+            {**qualified, "secret": "private-sentinel"},
+            {k: v for k, v in qualified.items() if k != "gate"},
             {"schema_version": 1, "as_of_utc": CUTOFF},
             {**document, "as_of_utc": 253402300799},
             {**document, "gate": {"observed_utc": CUTOFF + 1, "response_json": "[]"}},
