@@ -1,4 +1,5 @@
 #include "meter_bill.h"
+#include "meter_archive_worker.h"
 #include "meter_bill_archive.h"
 #include "meter_bill_input.h"
 #include "local_store_lease.h"
@@ -346,7 +347,7 @@ const char *decodeMeterReadings(const std::string &text, const TariffDeclaration
 
 bool appendPeriod(std::string &report, unsigned period, const TariffDeclaration &declaration,
                   const BillOpening &opening, const BillAccrual &accrual, std::string &exact,
-                  const std::optional<SeasonalCycleTariff> &seasonal) {
+                  const std::optional<SeasonalCycleTariff> &seasonal, std::string *cycleSummary) {
     ElectricityAmount usage;
     std::string usageText, change, total;
     if (!accrual.ending->importedKwh.numerator.subtract(opening.importedKwh.numerator, &usage.numerator) ||
@@ -354,11 +355,16 @@ bool appendPeriod(std::string &report, unsigned period, const TariffDeclaration 
         !accrual.provisionalTotal->format(6, &total)) return false;
 
     const auto &currency = declaration.plan.currency;
-    report += "Cycle " + std::to_string(period) + " [" + std::to_string(opening.cycleBeginUtcMs) + ", " +
-              std::to_string(opening.cycleEndUtcMs) + ") UTC ms\n";
-    report += "  Reviewed interval range [" + std::to_string(opening.throughUtcMs) + ", " +
-              std::to_string(accrual.ending->throughUtcMs) + ") UTC ms\n";
-    report += "  Imported usage " + usageText + " kWh\n";
+    // Only calculated amounts, validated currency and UTC bounds go to the native summary.
+    auto addSummary = [&](const std::string &line) {
+        report += line;
+        if (cycleSummary) *cycleSummary += line;
+    };
+    addSummary("Cycle " + std::to_string(period) + " [" + std::to_string(opening.cycleBeginUtcMs) + ", " +
+               std::to_string(opening.cycleEndUtcMs) + ") UTC ms\n");
+    addSummary("  Reviewed interval range [" + std::to_string(opening.throughUtcMs) + ", " +
+               std::to_string(accrual.ending->throughUtcMs) + ") UTC ms\n");
+    addSummary("  Imported usage " + usageText + " kWh\n");
     if (declaration.resetSchedule && declaration.resetSchedule->bimonthlyStartMonth) {
         report += "  Rate basis is monthly average across the two-month cycle.\n";
         if (accrual.settledTotal) {
@@ -445,14 +451,13 @@ bool appendPeriod(std::string &report, unsigned period, const TariffDeclaration 
     if (accrual.billedKwh) {
         std::string billed;
         if (!accrual.billedKwh->format(6, &billed)) return false;
-        report += "  Billed usage " + billed + " kWh (rounded per half hour)\n";
+        addSummary("  Billed usage " + billed + " kWh (rounded per half hour)\n");
     }
-    report += "  Change from imported readings " + change + " " + currency + "\n";
-    report += accrual.settledTotal ? "  Cycle estimate at closing " : "  Provisional cycle estimate ";
-    report += total + " " + currency;
-    if (opening.throughUtcMs != opening.cycleBeginUtcMs) report += " (includes declared opening)";
-    report += '\n';
-    if (accrual.settlementDependent) report += "  Closing charges depend on full-cycle usage.\n";
+    addSummary("  Change from imported readings " + change + " " + currency + "\n");
+    const bool hasOpening = opening.throughUtcMs != opening.cycleBeginUtcMs;
+    addSummary(std::string(accrual.settledTotal ? "  Cycle estimate at closing " : "  Provisional cycle estimate ") +
+               total + " " + currency + (hasOpening ? " (includes declared opening)\n" : "\n"));
+    if (accrual.settlementDependent) addSummary("  Closing charges depend on full-cycle usage.\n");
     std::string taxDigest;
     if (const auto &tax = accrual.tax) {
         std::string subtotal, minimum, added;
@@ -515,26 +520,26 @@ bool appendPeriod(std::string &report, unsigned period, const TariffDeclaration 
         if (!exported->newKwh.format(6,&quantity) || !exported->paymentChange.format(6,&payment) ||
             !exported->paymentTotal.format(6,&cyclePayment) || !exported->netChange.format(6,&netChange) ||
             !exported->netTotal.format(6,&netTotal)) return false;
-        report += "  Exported usage " + quantity + " kWh\n";
-        report += "  Export payment from new readings " + payment + " " + currency + "\n";
-        report += "  Export payment to date " + cyclePayment + " " + currency + "\n";
-        report += "  Net change after export payment " + netChange + " " + currency + "\n";
-        report += std::string(accrual.settledTotal ? "  Net electricity cost at closing " : "  Provisional net electricity cost ") +
-                  netTotal + " " + currency + "\n";
+        addSummary("  Exported usage " + quantity + " kWh\n");
+        addSummary("  Export payment from new readings " + payment + " " + currency + "\n");
+        addSummary("  Export payment to date " + cyclePayment + " " + currency + "\n");
+        addSummary("  Net change after export payment " + netChange + " " + currency + "\n");
+        addSummary(std::string(accrual.settledTotal ? "  Net electricity cost at closing " : "  Provisional net electricity cost ") +
+                   netTotal + " " + currency + "\n");
     }
     if (const auto &credit=accrual.restrictedCredit) {
         std::string eligible, applied, expired, remaining;
         if (!credit->eligible.format(6,&eligible) || !credit->applied.format(6,&applied) ||
             !credit->expired.format(6,&expired) || !credit->remaining.format(6,&remaining)) return false;
-        report += "  Eligible import energy charges to date " + eligible + " " + currency + "\n";
-        report += "  Restricted credit applied " + applied + " " + currency + "\n";
-        report += "  Restricted credit expired " + expired + " " + currency + "\n";
-        report += "  Restricted credit remaining " + remaining + " " + currency + "\n";
+        addSummary("  Eligible import energy charges to date " + eligible + " " + currency + "\n");
+        addSummary("  Restricted credit applied " + applied + " " + currency + "\n");
+        addSummary("  Restricted credit expired " + expired + " " + currency + "\n");
+        addSummary("  Restricted credit remaining " + remaining + " " + currency + "\n");
         if (credit->cashDue) {
             std::string cash;
             if (!credit->cashDue->format(6,&cash)) return false;
-            report += "  Cash due after restricted credit " + cash + " " + currency + "\n";
-        } else report += "  Eligible charges are provisional. Restricted credit is applied only at closing.\n";
+            addSummary("  Cash due after restricted credit " + cash + " " + currency + "\n");
+        } else addSummary("  Eligible charges are provisional. Restricted credit is applied only at closing.\n");
     }
     exact += "[" + std::to_string(opening.cycleBeginUtcMs) + "," + std::to_string(opening.cycleEndUtcMs) +
               "," + std::to_string(opening.throughUtcMs) + "," + std::to_string(ending.throughUtcMs) +
@@ -614,7 +619,7 @@ const char *reviewReadings(const std::vector<Interval> &readings, const TariffDe
                            std::string *meterOnlyExact = nullptr,
                            std::vector<CompletedSupplyCycle> *completedSupply = nullptr,
                            InvoiceReviewDetails *invoiceDetails = nullptr,
-                           std::optional<BillOpening> *ending = nullptr) {
+                           std::optional<BillOpening> *ending = nullptr, std::string *cycleSummary = nullptr) {
     constexpr bool isRegister = std::is_same_v<Interval, MeterImportInterval>;
     using Trace = std::conditional_t<isRegister, MeterImportTrace, PowerTrace>;
     auto opening = declaration.opening;
@@ -650,7 +655,7 @@ const char *reviewReadings(const std::vector<Interval> &readings, const TariffDe
         if (stopped()) return "review cancelled";
         if (accrual.status != ElectricityStatus::Ok) return electricityStatusName(accrual.status);
         const auto exactStart = exactResults.size();
-        if (!appendPeriod(report, cycle, declaration, opening, accrual, exactResults, seasonal))
+        if (!appendPeriod(report, cycle, declaration, opening, accrual, exactResults, seasonal, cycleSummary))
             return "amount exceeds the display range";
         if (meterOnlyExact) meterOnlyExact->append(exactResults, exactStart);
         if (completedSupply && accrual.settledTotal && opening.throughUtcMs == opening.cycleBeginUtcMs)
@@ -663,6 +668,7 @@ const char *reviewReadings(const std::vector<Interval> &readings, const TariffDe
                                                               invoiceDetails ? &invoiceDetails->exported : nullptr))
                 return problem;
             if (invoiceDetails) invoiceDetails->report.append(report, start);
+            if (cycleSummary) cycleSummary->append(report, start);
         }
         if (next < readings.size()) {
             opening = std::move(*accrual.ending);
@@ -757,6 +763,7 @@ struct MeterReview {
     std::optional<OctopusRateImport> supplier;
     std::optional<BillOpening> ending;
     std::string report, exact;
+    std::optional<std::string> cycleSummary;
 };
 
 const char *decodeMeterTariff(const std::string &bytes, TariffDeclaration &declaration, bool &namedTariff,
@@ -958,6 +965,7 @@ const char *calculateMeterReview(const ReviewOriginal &original, bool includeInv
             review.report += std::to_string(invoice->places) + " decimal places with ties ";
             review.report += invoice->ties == DecimalTies::ToEven ? "rounded to even.\n" : "rounded away from zero.\n";
             if (invoiceDetails) invoiceDetails->report += "  " + review.report.substr(start);
+            if (review.cycleSummary) review.cycleSummary->append(review.report, start);
         }
     }
     return std::visit([&](const auto &series) {
@@ -967,13 +975,15 @@ const char *calculateMeterReview(const ReviewOriginal &original, bool includeInv
         auto *exactInvoice = includeInvoiceInExact ? &review.exact : nullptr;
         const auto *problem=reviewReadings(series, review.declaration, original.cutoff, stopped, review.report, review.exact,
                                            invoice && !independent ? &*invoice : nullptr, exactInvoice, meterOnlyExact,
-                                           completed, invoiceDetails, &review.ending);
+                                           completed, invoiceDetails, &review.ending,
+                                           review.cycleSummary ? &*review.cycleSummary : nullptr);
         if (problem) return problem;
         if (independent) {
             const auto start = review.report.size();
             if (const auto *invoiceProblem = reviewIndependentInvoice(*independent, *completed, series, review.declaration,
                     original.cutoff, stopped, review.report, exactInvoice, invoiceDetails)) return invoiceProblem;
             if (invoiceDetails) invoiceDetails->report.append(review.report, start);
+            if (review.cycleSummary) review.cycleSummary->append(review.report, start);
         }
         if (!review.prepaid) return static_cast<const char *>(nullptr);
         const auto start=review.exact.size();
@@ -3327,6 +3337,32 @@ int refuse(const char *reason) {
 }
 
 }  // namespace
+
+bool readSelectedMeterArchive(const std::filesystem::path &path, std::string &report) {
+    std::string bytes;
+    meter_bill_detail::ReviewOriginal original;
+    if (!readLocalReviewInput(path, meter_bill_detail::maxArchiveBytes, bytes) ||
+        !meter_bill_detail::decodeReviewOriginal(bytes, original))
+        return false;
+
+    MeterReview review;
+    review.cycleSummary.emplace();
+    const auto now = static_cast<int64_t>(market_detail::marketUtcClockMs());
+    // The parent's LocalTaskProcess owns cancellation and termination of this one-shot child.
+    if (replaySavedReview(original, now, "interval ends after the review cutoff", [] { return false; }, review))
+        return false;
+
+    std::string summary = "Whole-meter electricity estimate summary\nReview cutoff " +
+                          std::to_string(original.cutoff) + " UTC ms\n";
+    summary += *review.cycleSummary;
+    summary += original.invoice.empty() ? "This archive has no invoice comparison.\n" :
+                                         "The archived invoice comparison was replayed.\n";
+    if (review.prepaid) summary += "The separate prepaid purchase calculation was replayed.\n";
+    if (original.previous || original.previousCycle || original.previousDeclaredCycle)
+        summary += "The selected record contains a link to an earlier archive. The earlier file was not opened or verified.\n";
+    report = std::move(summary);
+    return true;
+}
 
 int commandMeterBill(const MeterBillOptions &options, int argc, const char *const *argv,
                      const volatile sig_atomic_t *stop, const OctopusRateCaptureSource *publicRates) {

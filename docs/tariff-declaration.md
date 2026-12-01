@@ -2003,6 +2003,22 @@ The archive keeps both input files byte for byte, the effective review cutoff, a
 Saving uses an exclusive, synced sibling file and publishes a complete archive without replacing an existing file. A save cancelled before publication or an interrupted verification returns exit status 130. A process interruption can leave a `.cmr.tmp` sibling. Its presence blocks a new save under that name. Reopen the archive to verify its outcome and choose a new name for another save. On Linux the local filesystem must support hard links. File sync can fail or stall, and this path has no physical power-loss certification. Opening without --save-review is read-only. The archive preserves an estimate from imported readings and a declared tariff. Runtime billing, observed-source admission and economic-mode activation have separate requirements.
 
 
+### Open a saved meter bill in Settings
+
+In standalone Settings or the running Dashboard's Settings, choose **Electricity → Open saved meter bill**. Press Enter and type the path to a local file ending in `.cmr`. The editor accepts ASCII, including spaces. It hides the path as you type. F2 toggles its visibility and Esc discards the entry. For a Unicode filename, preselect the archive when opening Settings:
+
+```text
+canary-miner settings --meter-review "季度账单.cmr"
+```
+
+The command-line form can expose the filename through shell history or the process list. The interactive editor keeps it off the command line.
+
+Press Enter to verify the file. Settings checks the archive checksum and replays the saved tariff and meter readings at the original cutoff. Press **I** to show or hide the verified report. It gives the reviewed range, imported usage and closing or provisional estimate for each cycle. An ordinary supply invoice shows its stated charge, the calculated amount at invoice precision and their signed difference. For annual, export or independent statements, the available comparisons depend on the declared amounts and matching periods. Use the arrows or Page Up/Down to scroll. **O** opens another file and **Esc** returns to Electricity. Each new report starts hidden. Rejected files produce a generic message.
+
+Opening an archive is read-only. Its checksum does not authenticate the source. The selected archive supplies all personal billing inputs. Named time zones use the bundled time-zone database. For a linked closing, verify the predecessor as well with `meter-bill --open-review NEXT.cmr --previous-cycle OLD.cmr`. Bill review does not activate economic mode.
+
+The Settings acceptance test uses a published residential bill as an external check. For 19 January through 18 April 2023, Momentum Energy shows 100 kWh at AUD 0.292380/kWh and 90 days at AUD 1.10/day, both including GST. The charges sum to AUD 128.238 before rounding. The sample prints AUD 128.24 due. The fixture supplies its own interval boundaries because the sample gives meter-read dates without times. This example checks the final bill to the cent. [Momentum Energy sample bill, page 2](https://www.momentumenergy.com.au/docs/default-source/default-document-library/bill-explainer-nsw-sa-qld.pdf#page=2)
+
 ## Persistence, privacy and rollback
 
 The file is limited to **64 KiB**, 16 revisions, 32 calendar rules/bands per revision, 256 dynamic rows per revision and 512 total rows: narrower than the pure API. All nested keys/types/bounds are strict. Invalid/newer/unknown/nonregular files are preserved; failed loads disable Save. Missing files return a blank draft without creating data.

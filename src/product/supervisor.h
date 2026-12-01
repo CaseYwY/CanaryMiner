@@ -161,6 +161,7 @@ struct SupervisorOptions {
     EnergyRuntimeFactory energyRuntimeFactory; // explicit development capability; owns both controls and fenced capture
     ForecastSinkFactory forecastFactory; // empty until a source-qualified caller supplies read/scenario ownership
     BillingReviewAccess billingReviewAccess; // default empty; borrowed owner must outlive this supervisor
+    MeterArchiveRead meterArchiveRead;
     bool noEnergy = false;
     std::optional<unsigned> resolvedWorkWait;  // frozen for this session, including child restarts
     std::string resolvedPoolTlsUrl; // frozen user peer; no saved preference reload in workers
@@ -390,6 +391,7 @@ class Supervisor {
    public:
     explicit Supervisor(SupervisorOptions opt) : opt_(std::move(opt)) {
         settings_.billingAccess=opt_.billingReviewAccess;
+        settings_.meterArchive.read=std::move(opt_.meterArchiveRead);
         for (const std::string &s : opt_.secrets) redactor_.addSecret(s);
     }
     Supervisor(const Supervisor &) = delete;
@@ -565,6 +567,7 @@ class Supervisor {
                 pending = pending || w.restartPending;
             }
             latchNativeFault();
+            settings_.meterArchive.poll();
             if(energyCapture_&&intent_.permits(sessionToken_)){
                 const auto utc=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
                 // A single ordered batch must be consumed before advancing the capture delivery clock.
