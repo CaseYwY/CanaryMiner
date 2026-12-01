@@ -128,8 +128,9 @@ class ElectricitySettingsPanel {
         }else if(page==ElectricitySettingsPage::Leave){body.push_back(i18n::electricityPanelEnglish(PanelKey::LeaveTitle));body.push_back(i18n::electricityPanelEnglish(PanelKey::LeaveKeys));}
         else{
             body.push_back(i18n::electricityContextEnglish(ContextKey::FieldPosition,{{"position",std::to_string(field+1)}}));
+            body.push_back("> "+fieldValue(draft,field));
             if(!draft.sessionTariffKey.empty())body.push_back(i18n::electricityContextEnglish(ContextKey::PlanBrowse,{{"plan",draft.sessionTariffKey}}));
-            for(unsigned i=field;i<17&&i<field+7;++i)body.push_back(std::string(i==field?"> ":"  ")+fieldValue(draft,i));
+            for(unsigned i=field+1;i<17&&i<field+7;++i)body.push_back("  "+fieldValue(draft,i));
             body.push_back(i18n::electricityContextEnglish(context.cliNoEnergy?ContextKey::CollectionCli:context.running&&context.effective.collectEnergy?ContextKey::CollectionOn:ContextKey::CollectionOff));
             body.push_back(currentTariff());
             body.push_back(i18n::electricityPanelEnglish(PanelKey::NoInference));

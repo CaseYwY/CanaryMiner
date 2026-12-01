@@ -89,6 +89,11 @@ void scheduledTariff(){
     CHECK(settings.draft.sessionTariffKey==longKey&&settings.render(240,60,ColorLevel::None).find(longKey)!=std::string::npos);
     settings.key('\r',[&](ElectricityPreferences &p,std::string *e){return store.save(p,e);},T/1000);
     CHECK(store.load(&prefs,&error)&&prefs.sessionTariffKey==longKey);
+    prefs.sessionTariffKey=std::string(39,'a')+" "+std::string(45,'b')+" "+std::string(42,'c');
+    settings.open(prefs,{});
+    CHECK(settings.render(60,12,ColorLevel::None).find("> Collect session board energy: on")!=std::string::npos);
+    settings.key('\t',{},T/1000);
+    CHECK(settings.render(60,12,ColorLevel::None).find("> Show energy section: on")!=std::string::npos);
     std::filesystem::remove_all(path.parent_path());
 }
 }
