@@ -1911,7 +1911,7 @@ set_tests_properties(market_ticker_review_cli PROPERTIES TIMEOUT 45)
 add_test(NAME market_trade_review_cli COMMAND ${Python3_EXECUTABLE} -B ${R}/tests/test_market_trade_review_cli.py
     $<TARGET_FILE:test_pearl_cuda_cli_host> $<TARGET_FILE:market_tickers_cli_fixture> $<BOOL:${CANARY_ENABLE_PUBLIC_HTTPS}>)
 set_tests_properties(market_trade_review_cli PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77)
-add_test(NAME public_market_hour_cli COMMAND ${Python3_EXECUTABLE} -B ${R}/tests/test_public_market_hour_cli.py $<TARGET_FILE:test_pearl_cuda_cli_host> $<TARGET_FILE:market_tickers_cli_fixture> $<BOOL:${CANARY_ENABLE_PUBLIC_HTTPS}>)
+add_test(NAME public_market_hour_cli COMMAND ${Python3_EXECUTABLE} -B ${R}/tests/test_public_market_hour_cli.py $<TARGET_FILE:test_pearl_cuda_cli_host> $<TARGET_FILE:market_tickers_cli_fixture> $<BOOL:${CANARY_ENABLE_PUBLIC_HTTPS}> --host-stub)
 set_tests_properties(public_market_hour_cli PROPERTIES TIMEOUT 160 SKIP_RETURN_CODE 77)
 if(CANARY_ENABLE_PUBLIC_HTTPS)
   add_test(NAME economic_market_process COMMAND ${Python3_EXECUTABLE} -B ${R}/tests/test_economic_market_process.py

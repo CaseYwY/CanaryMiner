@@ -112,6 +112,31 @@ The same 64 KiB document limit applies. Request only the needed history when obt
 payloads. These are local declarations. The review makes no provider requests and preserves all
 three original payloads when saving.
 
+### Check the MEXC pair in a declared hour
+
+Version 4 accepts the same candle payloads and adds a required top-level `mexc_pair` object. Its `response_json` field is the original MEXC `exchangeInfo?symbol=PEARLUSDT` response text, stored as a JSON string of at most 16 KiB. The response must contain exactly one entry in `symbols`. That entry must have `symbol` set to `"PEARLUSDT"`, `baseAsset` to `"PEARL"`, `quoteAsset` to `"USDT"`, `status` to the string `"1"` and `isSpotTradingAllowed` to the boolean `true`.
+
+Set `mexc_pair.observed_utc` to the positive Unix second when you obtained the pair response. It must fall at or before `pearl.observed_utc`, within 120 seconds. A gap of exactly 120 seconds qualifies. You can review a historical file years later because this check uses the two declared observation times.
+
+For example, suppose `hour-v2.json` has `pearl.observed_utc` equal to `1760000400`, and you obtained the response in `exchangeInfo.json` at `1760000280`. This Python snippet creates a version 4 file from those local inputs and escapes the response text for JSON.
+
+```python
+import json
+from pathlib import Path
+
+hour = json.loads(Path("hour-v2.json").read_text(encoding="utf-8"))
+hour["schema_version"] = 4
+hour["mexc_pair"] = {
+    "observed_utc": 1760000280,
+    "response_json": Path("exchangeInfo.json").read_bytes().decode("utf-8"),
+}
+Path("hour-v4.json").write_text(json.dumps(hour, separators=(",", ":")), encoding="utf-8")
+```
+
+Run `canary-miner market-hour --file hour-v4.json`. Missing, malformed or mismatched pair data, or a pair observation outside the allowed interval, stops the review before it prints a report or saves an archive. Coinbase `fx` is optional. If you include `kraken_fallback`, you must also include a valid Coinbase series with fewer than 60 in-window minutes. Kraken must independently cover all 60 aligned minutes to supply the USD mean.
+
+The check compares the supplied pair fields and timestamps offline. The caller still declares the response's origin, the source of the unlabeled candle rows and the on-chain asset identity. Reviewing the file makes no network request and supplies no input to economic mode. Versions 1–3 retain their original input and replay rules.
+
 ### Save and reopen a local hour review
 
 ```sh
@@ -119,6 +144,6 @@ canary-miner market-hour --file candles.json --save-review hour.cmh
 canary-miner market-hour --open-review hour.cmh
 ```
 
-All three input versions can be saved. Run the save command in a trusted private local folder. It creates a new archive with a simple ASCII `.cmh` name and preserves any existing file or temporary sibling. The archive contains the exact input bytes, original review UTC second, calculated report and SHA-256 checksum. It contains financial input in readable form, protected by the folder's access controls.
+All four input versions can be saved. Run the save command in a trusted private local folder. It creates a new archive with a simple ASCII `.cmh` name and preserves any existing file or temporary sibling. The archive contains the exact input bytes, original review UTC second, calculated report and SHA-256 checksum. It contains financial input in readable form, protected by the folder's access controls.
 
 Opening reads the archive without writing files. It verifies the checksum and recalculates the report at the saved UTC second, including the ages and exact means. The saved report must match the calculation before anything is printed. Version 1 archives bind the report format as well as the values. A renamed or removed source document has no effect on replay. The checksum detects corruption, while the source and its observation time remain user declarations. The archive supplies a historical offline review. Settings, Dashboard polling and economic mode keep their existing inputs.
