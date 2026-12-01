@@ -573,8 +573,8 @@ absolute register boundary as the direct review. Missing readings leave the next
 A gap, changed archive, invalid input or uncertain temporary output stops processing. Cycles
 already saved remain available. If the final check detects a change to the readings
 or invoice, the command leaves the inputs for a new review. The final check also requires
-the same readings filename and checks for the other file after re-reading the selected
-input. Publish complete files by
+the same file revisions before and after re-reading the staged inputs. It checks
+for the other readings file after those checks. Publish complete files by
 renaming them into place. To include an invoice in the initial review, publish it
 before the readings.
 

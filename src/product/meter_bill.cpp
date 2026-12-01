@@ -10,6 +10,7 @@
 #include "public_https.h"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstdio>
 #include <map>
@@ -1778,6 +1779,44 @@ const char *readDeclaredReadingsSlot(const std::string &stem, std::string &out, 
     return nullptr;
 }
 
+using StagedFileRevision = std::array<uint64_t, 7>;
+
+// A staged path can be renamed while a read handle still refers to the old file.
+bool stagedFileRevision(const std::string &name, std::optional<StagedFileRevision> &revision) {
+    const auto path = localReviewPath(name);
+    if (!path) return false;
+    revision.reset();
+#if defined(_WIN32)
+    const auto file = CreateFileW(path->c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ, nullptr,
+                                  OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        const auto error = GetLastError();
+        return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND;
+    }
+    BY_HANDLE_FILE_INFORMATION info{};
+    const bool regular = GetFileType(file) == FILE_TYPE_DISK && GetFileInformationByHandle(file, &info) &&
+        !(info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT));
+    CloseHandle(file);
+    if (!regular) return false;
+    revision = StagedFileRevision{info.dwVolumeSerialNumber, info.nFileIndexHigh, info.nFileIndexLow,
+        info.nFileSizeHigh, info.nFileSizeLow, info.ftLastWriteTime.dwHighDateTime, info.ftLastWriteTime.dwLowDateTime};
+#else
+    struct stat info{};
+    if (::lstat(path->c_str(), &info) != 0) return errno == ENOENT;
+    if (!S_ISREG(info.st_mode) || info.st_size < 0) return false;
+    revision = StagedFileRevision{static_cast<uint64_t>(info.st_dev), static_cast<uint64_t>(info.st_ino),
+        static_cast<uint64_t>(info.st_size), static_cast<uint64_t>(info.st_mtime),
+        static_cast<uint64_t>(info.st_ctime),
+#if defined(__linux__)
+        static_cast<uint64_t>(info.st_mtim.tv_nsec), static_cast<uint64_t>(info.st_ctim.tv_nsec)
+#else
+        0, 0
+#endif
+    };
+#endif
+    return true;
+}
+
 bool appendConsumptionUtc(int64_t utcMs, std::string &bundle) {
     constexpr int64_t secondsPerDay = 86400;
     const auto seconds = utcMs / 1000;
@@ -2427,9 +2466,19 @@ const char *rollDeclaredCycles(const std::filesystem::path &seed, const std::fil
                 std::string staged;
                 const bool selectedCsv = selectedReadings == DeclaredReadingsSlot::Csv;
                 const auto selected = stem + (selectedCsv ? ".readings.csv" : ".readings.json");
+                const auto invoiceName = stem + ".invoice.json";
+                const std::array<const std::string *, 3> inputs{{&selected, &invoiceName, &ratesName}};
+                const std::array<const char *, 3> changed{{
+                    "staged meter readings changed before archive publication",
+                    "staged invoice changed before archive publication",
+                    "staged declared rates changed before archive publication",
+                }};
+                std::array<std::optional<StagedFileRevision>, 3> revisions;
+                for (size_t i = 0; i < inputs.size(); ++i)
+                    if (!stagedFileRevision(*inputs[i], revisions[i])) return changed[i];
                 if (readCycleSlot(selected, maxMeterFileBytes, staged) != LocalFileRead::Ok || staged != next.intervals)
-                    return "staged meter readings changed before archive publication";
-                const auto invoice = readCycleSlot(stem + ".invoice.json", maxInvoiceBytes, staged);
+                    return changed[0];
+                const auto invoice = readCycleSlot(invoiceName, maxInvoiceBytes, staged);
                 if (next.invoice.empty() ? invoice != LocalFileRead::Missing :
                                            invoice != LocalFileRead::Ok || staged != next.invoice)
                     return "staged invoice changed before archive publication";
@@ -2437,10 +2486,13 @@ const char *rollDeclaredCycles(const std::filesystem::path &seed, const std::fil
                 if (stagedRates.empty() ? rates != LocalFileRead::Missing :
                                           rates != LocalFileRead::Ok || staged != stagedRates)
                     return "staged declared rates changed before archive publication";
-                // Check the alternate after opening the selected file and verifying its dependent inputs.
+                for (size_t i = 0; i < inputs.size(); ++i) {
+                    std::optional<StagedFileRevision> current;
+                    if (!stagedFileRevision(*inputs[i], current) || current != revisions[i]) return changed[i];
+                }
                 const auto alternate = stem + (selectedCsv ? ".readings.json" : ".readings.csv");
-                if (readCycleSlot(alternate, maxMeterFileBytes, staged) != LocalFileRead::Missing)
-                    return "staged meter readings changed before archive publication";
+                std::optional<StagedFileRevision> alternateRevision;
+                if (!stagedFileRevision(alternate, alternateRevision) || alternateRevision) return changed[0];
                 return nullptr;
             };
             const auto beforePublish = [&] {
