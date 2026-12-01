@@ -331,6 +331,40 @@ identifies the figures as declared and historical. The saved file supplies no
 authenticated source, trade-event time, credentials or permission to activate
 Dashboard or economic mode.
 
+For a review that also checks the declared Gate asset identity, set
+`schema_version` to `2` and add a `gate_asset` observation alongside `gate`.
+This complete example produces a declared PRL/USD reference of 2.45.
+
+```json
+{
+  "schema_version": 2,
+  "as_of_utc": 1760000060,
+  "gate_asset": {
+    "observed_utc": 1760000057,
+    "response_json": "{\"currency\":\"PEARL\",\"name\":\"Pearl\",\"chain\":\"PEARL\",\"delisted\":false,\"trade_disabled\":false,\"chains\":[{\"name\":\"PEARL\",\"addr\":\"\"}]}"
+  },
+  "gate": {
+    "observed_utc": 1760000058,
+    "response_json": "[{\"currency_pair\":\"PEARL_USDT\",\"last\":\"2.5\"}]"
+  },
+  "kraken": {
+    "observed_utc": 1760000060,
+    "response_json": "{\"error\":[],\"result\":{\"USDTZUSD\":{\"c\":[\"0.98\",\"1\"]}}}"
+  }
+}
+```
+
+The review uses the same Gate native-chain identity check as the public ticker
+path. Its original JSON response is limited to 16 KiB. The metadata observation
+must be at or before the Gate quote observation
+and within 120 seconds of the cutoff. Missing or unusable metadata withholds
+the Gate price and the combined USD reference. The Kraken FX observation is
+evaluated independently. A Kraken-only file omits both Gate fields.
+An invalid quote envelope or a document with more than 64 members in any JSON
+object is rejected before prices are calculated.
+All timestamps and original responses in this format are supplied by the
+file's author. Version 1 retains its original symbol-based review.
+
 ### Check a public hour without mining
 
 Run `canary-miner market-hour --allow-public-candles` from a public-HTTPS-enabled installation. The permission applies to this invocation. Use the approved helper installed beside the miner in a protected directory. The helper requests one minute series per fixed market, MEXC `PEARLUSDT` and Coinbase `USDT-USD`, for the same 60-minute window. The exclusive end is a UTC minute boundary at least five seconds before the initial local time. Each request has a 15-second budget and a 64 KiB response-body limit. The command makes no retries. [MEXC candle format](https://www.mexc.com/api-docs/spot-v3/market-data-endpoints/klinecandlestick-data) · [Coinbase candle format](https://docs.cdp.coinbase.com/api-reference/advanced-trade-api/rest-api/public/get-public-product-candles)

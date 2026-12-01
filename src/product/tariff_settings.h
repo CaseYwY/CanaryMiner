@@ -47,6 +47,27 @@ class TariffSettingsPanel {
                 const auto name=selectedName();
                 const auto location=path();
                 const bool changed=v->text!=input;
+                if(location=="plan.tier_registers"){
+                    if(renameTierRegister(*v))page=TariffSettingsPage::Browse;
+                    return TariffSettingsResult::None;
+                }
+                if(location=="opening.tier_register_kwh"){
+                    v->text=input;
+                    page=TariffSettingsPage::Browse;
+                    message=changed&&clearMidcycleSubtotal()
+                        ?"Opening register changed. Re-enter the subtotal and verify total imported kWh."
+                        :"Review the opening register balances and their sum against imported kWh.";
+                    return TariffSettingsResult::None;
+                }
+                if(separateTiers() && (name=="base_tier_register" || name=="tier_register") && !knownTierRegister(input)){
+                    message="Choose an ID from plan.tier_registers.";
+                    return TariffSettingsResult::None;
+                }
+                if(separateTiers() && ((location=="plan" && name=="tiers" && input!="progressive") ||
+                    (revision() && name=="time_mode" && input!="calendar"))){
+                    message="Independent registers require progressive tiers and calendar rates.";
+                    return TariffSettingsResult::None;
+                }
                 const bool changedChargeKey=changed&&name=="key"&&!v->text.empty()&&route.size()==2&&
                     location.rfind("demand_charges[",0)==0;
                 const bool changedPeakKey=changed&&name=="key"&&route.size()==3&&location.rfind("opening.demand_peaks[",0)==0;
@@ -141,6 +162,10 @@ class TariffSettingsPanel {
                         message+=" Re-enter the accrued export payment in the new currency.";
                     }
                 }
+                if(changed && separateTiers() && openingChanged && name=="imported_kwh" && clearMidcycleSubtotal())
+                    message="Import changed. Check each register balance and re-enter the opening subtotal.";
+                if(changed && separateTiers() && (changedRateClock || tierAssignmentField(location,name)))
+                    reviewTierGrouping();
             }else if(key==8||key==127){if(replaceInput)input.clear();else if(!input.empty())input.pop_back();replaceInput=false;inputRejected=false;}
             else if(key>=32&&key<=126){if(replaceInput){input.clear();inputRejected=false;}replaceInput=false;if(input.size()<128)input+=static_cast<char>(key);else{inputRejected=true;message=i18n::tariffNoticeEnglish(NoticeKey::TooLong);}}
             else if(key>=128&&key<=255){inputRejected=true;message=i18n::tariffNoticeEnglish(NoticeKey::AsciiOnly);}
@@ -153,6 +178,10 @@ class TariffSettingsPanel {
                 auto *v=node();
                 const bool rateRows=requiresPricedOpeningReview()&&(revision()||path()=="plan.revisions");
                 if(v->isArray()&&field<v->items.size()){
+                    if(path()=="plan.tier_registers" && !removeTierBalance(v->items[field].text)){
+                        page=TariffSettingsPage::Browse;
+                        return TariffSettingsResult::None;
+                    }
                     v->items.erase(v->items.begin()+field);
                     if(field&&field==v->items.size())--field;
                 }
@@ -166,6 +195,7 @@ class TariffSettingsPanel {
                 if(rateRows){
                     refreshClockContract();
                     reviewChangedComponents();
+                    if(separateTiers()&&(collectionName()=="calendar"||collectionName()=="revisions"))reviewTierGrouping();
                 }
             }
         }else if(page==TariffSettingsPage::Leave){
@@ -192,6 +222,9 @@ class TariffSettingsPanel {
             else{visible=false;return TariffSettingsResult::Close;}
         }else if(key=='v'||key=='V'||key==kKeyF2)beginReview();
         else if(key=='p'||key=='P')comparison_.open(active);
+        else if((key=='i'||key=='I')&&onTierToggle())toggleTierRegisters();
+        else if(separateTiers()&&incompatibleTierShortcut(key))
+            message="Switch to shared tiers before adding this billing rule.";
         else if((key=='m'||key=='M')&&onCyclePolicy())toggleCyclePolicy(TariffResetCadence::Monthly);
         else if((key=='y'||key=='Y')&&onCyclePolicy())toggleCyclePolicy(TariffResetCadence::Annual);
         else if((key=='b'||key=='B')&&onCyclePolicy())toggleCyclePolicy(TariffResetCadence::Bimonthly);
@@ -216,6 +249,7 @@ class TariffSettingsPanel {
         else if(key==kKeyUp||key==kKeyBackTab){const auto n=count();if(n)field=(field+n-1)%n;}
         else if((key=='a'||key=='A')&&node()->isArray()){
             const auto collection=collectionName();
+            if(collection=="tier_registers"){addTierRegister();return TariffSettingsResult::None;}
             const size_t bound=collection=="lots"?maxRestrictedCreditLots:collection=="demand_history"||collection=="history"?12:
                 collection=="demand_charges"||collection=="demand_peaks"?maxDemandCharges:
                 collection=="tax_periods"||collection=="tax_segments"?maxTaxPeriods:collection=="rules"||collection=="prior_taxes"?maxTaxRules:
@@ -227,6 +261,11 @@ class TariffSettingsPanel {
                 auto value=tariffRowTemplate(collection,componentRevision(),
                     collection=="history"?namedHistoryUsesKva():apparentDemand());
                 if(value.isObject()||value.isString()){
+                    if(separateTiers() && (collection=="calendar" || collection=="revisions")){
+                        const auto &id=draft.find("plan")->find("tier_registers")->items.front();
+                        if(collection=="revisions")member(value,"time_mode")->text="calendar";
+                        value.members.emplace_back(collection=="calendar"?"tier_register":"base_tier_register",id);
+                    }
                     node()->items.push_back(std::move(value));
                     field=count()-1;
                     message=i18n::tariffNoticeEnglish(NoticeKey::AddedBlank);
@@ -234,6 +273,7 @@ class TariffSettingsPanel {
                     if(collection=="eligible_periods")reviewChangedDemandPeriods();
                     if(collection=="demand_charges")clearDemandTaxBase();
                     if(requiresPricedOpeningReview()&&(revision()||collection=="revisions"))reviewChangedComponents();
+                    if(separateTiers()&&(collection=="calendar"||collection=="revisions"))reviewTierGrouping();
                 }
             }
         }else if((key=='x'||key=='X')&&node()->isArray()&&count())page=TariffSettingsPage::Remove;
@@ -260,6 +300,7 @@ class TariffSettingsPanel {
         std::string shortcuts;
         if(page==TariffSettingsPage::Browse){
             using Key=i18n::TariffMonthlyMessageKey;
+            if(onTierToggle())shortcuts+="[I] Shared/independent tier registers ";
             if(onCyclePolicy()){
                 shortcuts+=i18n::tariffMonthlyEnglish(Key::Toggle)+" "+i18n::tariffMonthlyEnglish(Key::AnnualToggle)+" "+
                     i18n::tariffMonthlyEnglish(Key::BimonthlyToggle)+" ";
@@ -324,6 +365,8 @@ class TariffSettingsPanel {
     std::string selectedName()const{if(field>=count())return "";const auto *v=node();return v->isObject()?v->members[field].first:i18n::tariffContextEnglish(i18n::TariffContextMessageKey::RowName,{{"position",std::to_string(field)}});}
     std::string collectionName()const{const auto s=path();const auto at=s.rfind('.');return at==std::string::npos?s:s.substr(at+1);}
     bool recurring()const{const auto *policy=draft.find("reset_policy");return policy&&policy->isObject();}
+    bool onTierToggle()const{return path()=="plan"&&selectedName()=="tiers";}
+    bool separateTiers()const{return draft.find("plan")&&draft.find("plan")->find("tier_registers");}
     TariffResetCadence cadence()const{
         const auto *policy=draft.find("reset_policy");
         if(policy&&policy->find("bimonthly_start_month"))return TariffResetCadence::Bimonthly;
@@ -403,7 +446,8 @@ class TariffSettingsPanel {
         (selectedName()=="demand_charge"||selectedName()=="demand_charges"||selectedName()=="demand_reset_policy"))||
         path()=="demand_reset_policy";}
     bool requiresPricedOpeningReview()const{
-        return demand()||hasDemand(active)||hasComponents(active)||hasComponents(draft)||exports(active)||exports(draft)||
+        return separateTiers()||(active.find("plan")&&active.find("plan")->find("tier_registers"))||
+            demand()||hasDemand(active)||hasComponents(active)||hasComponents(draft)||exports(active)||exports(draft)||
             restrictedCredit(active)||restrictedCredit(draft)||hasTaxes(active)||hasTaxes(draft);
     }
     const JsonValue *revision()const{
@@ -428,6 +472,7 @@ class TariffSettingsPanel {
         return kind&&kind->text=="named_iana";
     }
     bool readOnly(const std::string &s)const{
+        if(path()=="opening.tier_register_kwh")return false;
         if(s=="kind"&&named(node()))return true;
         if(s=="rounding")return path()!="plan";
         if(s=="cycle_begin_utc_ms"||s=="cycle_end_utc_ms")return path()=="opening"&&recurring();
@@ -440,6 +485,124 @@ class TariffSettingsPanel {
     static void eraseField(JsonValue &object,const char *name){
         object.members.erase(std::remove_if(object.members.begin(),object.members.end(),
             [&](const auto &entry){return entry.first==name;}),object.members.end());
+    }
+    static JsonValue registerText(std::string value){
+        JsonValue result;
+        result.type=JsonValue::Type::String;
+        result.text=std::move(value);
+        return result;
+    }
+    JsonValue &tierBalances(){return *member(*member(draft,"opening"),"tier_register_kwh");}
+    bool knownTierRegister(const std::string &id)const{
+        const auto &ids=draft.find("plan")->find("tier_registers")->items;
+        return std::any_of(ids.begin(),ids.end(),[&](const auto &item){return item.text==id;});
+    }
+    bool incompatibleTierShortcut(int key)const{
+        switch(key){
+        case 'A': case 'a': return onSeasonalToggle();
+        case 'B': case 'b': return onCyclePolicy();
+        case 'D': case 'd': return onDemandToggle();
+        case 'N': case 'n': return onConcurrentDemandToggle();
+        case 'T': case 't': return onTaxToggle();
+        case 'E': case 'e': return onExportToggle();
+        case 'U': case 'u': return onRestrictedCreditToggle();
+        default: return false;
+        }
+    }
+    bool tierAssignmentField(const std::string &location,const std::string &name)const{
+        if(!revision())return false;
+        if(name=="base_tier_register"||name=="tier_register")return true;
+        if(route.size()==3)return name=="begin_utc_ms"||name=="end_utc_ms"||name=="published_utc_ms";
+        return location.find(".calendar[")!=std::string::npos && name!="key" && name!="rate_per_kwh" && name!="multiplier";
+    }
+    void reviewTierGrouping(){
+        if(!clearMidcycleSubtotal())return;
+        for(auto &entry:tierBalances().members)entry.second.text.clear();
+        message="Tier grouping changed. Re-enter each opening register balance and the subtotal.";
+    }
+    template<class Callback> void visitTierBindings(Callback visit){
+        for(auto &revision:member(*member(draft,"plan"),"revisions")->items){
+            visit(*member(revision,"base_tier_register"));
+            for(auto &period:member(revision,"calendar")->items)visit(*member(period,"tier_register"));
+        }
+    }
+    bool renameTierRegister(JsonValue &id){
+        if(id.text==input){message="Register ID retained.";return true;}
+        if(!validTierRegisterKey(input)||knownTierRegister(input)){
+            message="Use a distinct ID of 1 to 64 letters, digits, underscores or hyphens.";
+            return false;
+        }
+        visitTierBindings([&](JsonValue &binding){if(binding.text==id.text)binding.text=input;});
+        for(auto &entry:tierBalances().members)if(entry.first==id.text)entry.first=input;
+        id.text=input;
+        message="Register renamed in its opening balance and all tariff periods.";
+        return true;
+    }
+    void addTierRegister(){
+        if(count()>=maxTierRegisters||tariffJson(draft).size()>tariffDeclarationMaxBytes-1024){
+            message=i18n::tariffNoticeEnglish(i18n::TariffNoticeMessageKey::Capacity);return;
+        }
+        size_t n=1;
+        std::string id;
+        do{id="register-"+std::to_string(n++);}while(knownTierRegister(id));
+        node()->items.push_back(registerText(id));
+        tierBalances().members.emplace_back(id,registerText("0"));
+        field=count()-1;
+        message="Register added with zero opening kWh. Enter its ID and assign its tariff periods.";
+    }
+    static bool blankOrZeroBalance(const JsonValue &value){
+        ExactDecimal balance;
+        return value.text.empty()||(ExactDecimal::parse(value.text,&balance)&&balance.zero());
+    }
+    bool removeTierBalance(const std::string &id){
+        if(count()<=2){message="Keep at least two independent registers.";return false;}
+        bool bound=false;
+        visitTierBindings([&](const JsonValue &binding){if(binding.text==id)bound=true;});
+        if(bound){message="Reassign the periods and fallback that use this register before removal.";return false;}
+        if(!blankOrZeroBalance(*tierBalances().find(id))){message="Clear the register's opening balance before removal.";return false;}
+        eraseField(tierBalances(),id.c_str());
+        return true;
+    }
+    void toggleTierRegisters(){
+        auto &plan=*member(draft,"plan"), &opening=*member(draft,"opening");
+        auto &revisions=member(plan,"revisions")->items;
+        if(separateTiers()){
+            for(const auto &entry:tierBalances().members)if(!blankOrZeroBalance(entry.second)){
+                message="Clear nonzero opening register balances before switching to shared tiers.";return;
+            }
+            for(auto &revision:revisions){
+                eraseField(revision,"base_tier_register");
+                for(auto &period:member(revision,"calendar")->items)eraseField(period,"tier_register");
+            }
+            eraseField(opening,"tier_register_kwh");
+            eraseField(plan,"tier_registers");
+            message=clearMidcycleSubtotal()?"Shared tiers. Re-enter the opening subtotal.":"Shared progressive tiers.";
+        }else{
+            if(plan.find("tiers")->text!="progressive" || plan.find("rounding")->text!=finalDisplayRounding ||
+               bimonthly()||seasonal()||demand()||exports(draft)||restrictedCredit(draft)||hasTaxes(draft)||
+               revisions.empty()||std::any_of(revisions.begin(),revisions.end(),[](const auto &row){
+                   return row.find("time_mode")->text!="calendar";
+               })){
+                message="Use progressive calendar rates and final-display rounding without averaging, allowances, demand, taxes or credits.";return;
+            }
+            for(auto &revision:revisions){
+                revision.members.emplace_back("base_tier_register",registerText("base"));
+                for(auto &period:member(revision,"calendar")->items)
+                    period.members.emplace_back("tier_register",registerText("period"));
+            }
+            JsonValue ids,balances;
+            ids.type=JsonValue::Type::Array;
+            balances.type=JsonValue::Type::Object;
+            for(const std::string id:{"base","period"}){
+                ids.items.push_back(registerText(id));
+                balances.members.emplace_back(id,registerText("0"));
+            }
+            plan.members.emplace_back("tier_registers",std::move(ids));
+            opening.members.emplace_back("tier_register_kwh",std::move(balances));
+            message="Independent tiers. Review the base and calendar register assignments.";
+            reviewTierGrouping();
+        }
+        refreshClockContract();
     }
     JsonValue *namedDemandOpening(const std::string &key){
         auto *peaks=member(*member(draft,"opening"),"demand_peaks");
@@ -485,7 +648,7 @@ class TariffSettingsPanel {
         const bool namedRate=named(plan->find("clock"));
         const bool namedReset=named(policy->find("clock"));
         const auto *payment=exportRule(draft);
-        schema->text=independentDemand()?"20":anyDemandRule("contracted_capacity")?"19":concurrentDemand()?"18":scheduledDemand()?"17":hasSegmentedTaxes(draft)?"16":hasTaxes(draft)?"15":restrictedCredit(draft)?"13":payment?(payment->find("dynamic")?"14":"12"):apparentDemand()?"11":ratchet()?"10":demand()?"9":hasComponents(draft)?"8":seasonal()?"7":bimonthly()?"6":annual()?"5":namedRate||namedReset?"4":!recurring()?"1":
+        schema->text=separateTiers()?"21":independentDemand()?"20":anyDemandRule("contracted_capacity")?"19":concurrentDemand()?"18":scheduledDemand()?"17":hasSegmentedTaxes(draft)?"16":hasTaxes(draft)?"15":restrictedCredit(draft)?"13":payment?(payment->find("dynamic")?"14":"12"):apparentDemand()?"11":ratchet()?"10":demand()?"9":hasComponents(draft)?"8":seasonal()?"7":bimonthly()?"6":annual()?"5":namedRate||namedReset?"4":!recurring()?"1":
             policy->find("daily_fee_allocation")?"3":"2";
         if(auto *version=member(*opening,"time_database_version"))
             version->text=namedRate?tariffTzdbVersion:"explicit-fixed-clock";
@@ -520,6 +683,7 @@ class TariffSettingsPanel {
             message=rate?"Draft rate clock changed. Review the zone and opening.":"Draft reset clock changed. Derive and review the billing cycle.";
         }
         if(rate&&(scheduledDemand()||concurrentDemand()))reviewChangedDemandPeriods();
+        if(rate&&separateTiers())reviewTierGrouping();
     }
     void toggleCyclePolicy(TariffResetCadence selectedCadence){
         using Key=i18n::TariffMonthlyMessageKey;
@@ -1094,6 +1258,8 @@ class TariffSettingsPanel {
     }
     void clearDraftOpeningAmounts(){
         if(auto *opening=member(draft,"opening")){
+            if(auto *registers=member(*opening,"tier_register_kwh"))
+                for(auto &entry:registers->members)entry.second.text.clear();
             for(const auto *amount:{"imported_kwh","accrued_subtotal","exported_kwh","accrued_export_payment",openingPeakField()})
                 if(auto *value=member(*opening,amount))value->text.clear();
             if(auto *peaks=member(*opening,"demand_peaks"))
@@ -1136,6 +1302,7 @@ class TariffSettingsPanel {
         return true;
     }
     void toggleMeterRounding(JsonValue &rounding){
+        if(separateTiers()){message="Independent registers require final-display rounding.";return;}
         rounding.text=rounding.text==meterHalfHourRounding?finalDisplayRounding:meterHalfHourRounding;
         if(clearMidcycleSubtotal()){
             focus("opening.accrued_subtotal");
@@ -1158,6 +1325,9 @@ class TariffSettingsPanel {
         auto *end=member(*opening,"cycle_end_utc_ms");
         const auto *through=opening->find("through_utc_ms");
         const auto *quantity=opening->find("imported_kwh");
+        const auto *registers=opening->find("tier_register_kwh");
+        const bool retainedRegisters=registers&&std::any_of(registers->members.begin(),registers->members.end(),
+            [](const auto &entry){return !entry.second.text.empty();});
         const auto *subtotal=opening->find("accrued_subtotal");
         const auto *peak=opening->find(openingPeakField());
         const auto *peaks=opening->find("demand_peaks");
@@ -1185,17 +1355,19 @@ class TariffSettingsPanel {
         if(begin->text!=beginText&&(!quantity->text.empty()||!subtotal->text.empty()||(peak&&!peak->text.empty())||retainedPeaks||
                                   (exported&&!exported->text.empty())||
                                   (exportPayment&&!exportPayment->text.empty())||
-                                  (creditSubtotal&&!creditSubtotal->text.empty())||retainedTax||retainedDemandFees)){
+                                  (creditSubtotal&&!creditSubtotal->text.empty())||retainedTax||retainedDemandFees||retainedRegisters)){
             if(!quantity->text.empty())focus("opening.imported_kwh");
             else if(!subtotal->text.empty())focus("opening.accrued_subtotal");
             else if(exported&&!exported->text.empty())focus("opening.exported_kwh");
             else if(exportPayment&&!exportPayment->text.empty())focus("opening.accrued_export_payment");
             else if(creditSubtotal&&!creditSubtotal->text.empty())focus("restricted_credit.accrued_import_subtotal");
+            else if(retainedRegisters)focus("opening.tier_register_kwh");
             else if(retainedTax)focus(segments?"opening.tax_segments":"opening.tax_bases");
             else if(retainedPeaks)focus("opening.demand_peaks");
             else if(retainedDemandFees)focus("opening.demand_billing.posted_subtotal");
             else focus(std::string("opening.")+openingPeakField());
-            message=tax||segments?"Clear the opening amounts and tax bases before changing the cycle start.":
+            message=retainedRegisters?"Clear the opening amounts and each register balance before changing the cycle start.":
+                tax||segments?"Clear the opening amounts and tax bases before changing the cycle start.":
                 credit?"Clear the opening amounts, including the import energy subtotal, before changing the cycle start.":
                 exported?"Clear the opening amounts, including accrued export, before changing the cycle start.":
                 peak||retainedPeaks||retainedDemandFees?"Clear the opening import, subtotal, demand peaks and any posted demand fees before changing the cycle start.":
@@ -1224,6 +1396,9 @@ class TariffSettingsPanel {
             i18n::tariffMonthlyEnglish(Key::Derived);
     }
     std::string hint(const std::string &s)const{
+        if(path()=="opening.tier_register_kwh")return "Enter nonnegative opening kWh for this register. All balances must sum to imported kWh.";
+        if(path()=="plan.tier_registers")return "Rename this ID to update its opening balance key and every tariff period that uses it.";
+        if(s=="base_tier_register"||s=="tier_register")return "Enter a register ID from plan.tier_registers.";
         using HintKey=i18n::TariffHintMessageKey;
         using Key=i18n::TariffMonthlyMessageKey;
         if(s=="monthly_day"||s=="annual_day"||s=="bimonthly_day")return i18n::tariffMonthlyEnglish(Key::Day);
@@ -1348,6 +1523,8 @@ class TariffSettingsPanel {
             "Peak demand is charged once per cycle. The opening subtotal excludes it. Review the plan and opening keys.");
         if(contracted&&!separateDemand)review.insert(review.begin()+4,
             "Contracted capacity is charged for the whole cycle. The demand rate applies to billable demand above capacity. The opening subtotal excludes these charges.");
+        if(separateTiers())review.insert(review.begin()+4,
+            "Progressive bands accumulate independently for each assigned register. Their opening kWh sum to the meter's imported kWh.");
         if(separateDemand)review.insert(review.begin()+4,
             "Demand charges post at each demand month close. The opening subtotal excludes them. Open peaks carry across a supply reset.");
         if(separateDemand&&contracted)review.insert(review.begin()+4,

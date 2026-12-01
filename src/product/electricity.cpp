@@ -1,9 +1,17 @@
 #include "electricity.h"
 #include <algorithm>
 #include <set>
+#include <string_view>
 #include <type_traits>
 
 namespace om {
+bool validTierRegisterKey(const std::string &key) {
+    return !key.empty() && key.size() <= 64 && std::all_of(key.begin(), key.end(), [](char c) {
+        return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+               c == '_' || c == '-';
+    });
+}
+
 bool sameTariffBandThresholds(const std::vector<TariffBand> &left, const std::vector<TariffBand> &right) {
     return std::equal(left.begin(), left.end(), right.begin(), right.end(), [](const auto &a, const auto &b) {
         return a.throughKwh.has_value() == b.throughKwh.has_value() &&
@@ -772,6 +780,23 @@ bool calculateTaxes(const TariffPlan &p, const std::vector<TaxSlice> &slices, co
     return state.accruedSubtotal.numerator.add(result.added.numerator, &result.total.numerator);
 }
 
+ElectricityStatus validateTierRegisters(const TariffPlan &plan, const BillOpening &opening) {
+    const auto &keys = plan.tierRegisters;
+    if (keys.size() > maxTierRegisters) return ElectricityStatus::Capacity;
+    if (keys.size() != opening.tierRegisterKwh.size() || keys.size() == 1) return ElectricityStatus::Invalid;
+    if (keys.empty()) return ElectricityStatus::Ok;
+    if (plan.tiers != TierMode::Progressive || plan.taxByServiceTime) return ElectricityStatus::Unsupported;
+    std::set<std::string> distinct;
+    ExactDecimal sum;
+    for (size_t i = 0; i < keys.size(); ++i) {
+        const auto &balance = opening.tierRegisterKwh[i].numerator;
+        if (!validTierRegisterKey(keys[i]) || !distinct.insert(keys[i]).second || balance.negative())
+            return ElectricityStatus::Invalid;
+        if (!accumulate(sum, balance)) return ElectricityStatus::Capacity;
+    }
+    return sum.compare(opening.importedKwh.numerator) == 0 ? ElectricityStatus::Ok : ElectricityStatus::Invalid;
+}
+
 ElectricityStatus validatePlan(const TariffPlan &p, const BillOpening &s, int64_t end, int64_t decision,bool accrual=false,
                               std::vector<TaxSlice> *taxSlices=nullptr, DemandWindows *demand=nullptr) {
     if (!p.declared || !s.declared) return ElectricityStatus::Unavailable;
@@ -788,6 +813,8 @@ ElectricityStatus validatePlan(const TariffPlan &p, const BillOpening &s, int64_
                        s.throughUtcMs % meterHalfHourMs || end % meterHalfHourMs))
         return ElectricityStatus::MeterRoundingBoundary;
     if (s.throughUtcMs == s.cycleBeginUtcMs && (!s.importedKwh.numerator.zero() || !s.accruedSubtotal.numerator.zero())) return ElectricityStatus::Invalid;
+    const auto registerStatus = validateTierRegisters(p, s);
+    if (registerStatus != ElectricityStatus::Ok) return registerStatus;
     if (p.restrictedCreditAtClose!=s.restrictedCredit.has_value()) return ElectricityStatus::Invalid;
     if (s.restrictedCredit) {
         if (s.evidence.basis!=PowerBasis::WholeMeterImport || p.exportPayment || p.apparentDemandRule())
@@ -833,16 +860,22 @@ ElectricityStatus validatePlan(const TariffPlan &p, const BillOpening &s, int64_
     if (!accrual && (p.tiers == TierMode::AllUnits || p.minimumCycleSubtotal) && end != s.cycleEndUtcMs) return ElectricityStatus::Unsupported;
     if (p.tiers == TierMode::AllUnits && p.revisions.size() != 1) return ElectricityStatus::Unsupported;
     std::set<std::string> keys;
+    const auto registerBound = [&](const std::string &name) {
+        return p.tierRegisters.empty() ? name.empty() :
+            std::find(p.tierRegisters.begin(), p.tierRegisters.end(), name) != p.tierRegisters.end();
+    };
     int64_t previousEnd = p.revisions.front().beginUtcMs;
     for (const auto &r : p.revisions) {
         if (!textKey(r.key) || !keys.insert(r.key).second || !instant(r.beginUtcMs) || !instant(r.endUtcMs) || r.endUtcMs <= r.beginUtcMs || r.beginUtcMs != previousEnd || !instant(r.publishedUtcMs)) return ElectricityStatus::Invalid;
         previousEnd = r.endUtcMs;
         if (r.calendar.size() > 64 || r.dynamic.size() > 20000 || r.bands.size() > 64) return ElectricityStatus::Capacity;
         if (r.timeMode != TimeRateMode::Constant && r.timeMode != TimeRateMode::Calendar && r.timeMode != TimeRateMode::Dynamic) return ElectricityStatus::Unsupported;
+        if (!p.tierRegisters.empty() && r.timeMode != TimeRateMode::Calendar) return ElectricityStatus::Unsupported;
+        if (!registerBound(r.baseTierRegister)) return ElectricityStatus::Invalid;
         if ((r.timeMode != TimeRateMode::Calendar && !r.calendar.empty()) || (r.timeMode != TimeRateMode::Dynamic && !r.dynamic.empty()) || (r.timeMode == TimeRateMode::Dynamic && !r.baseRatePerKwh.zero())) return ElectricityStatus::Invalid;
         std::set<std::string> calendars;
         for (const auto &c : r.calendar)
-            if (!textKey(c.key) || !calendars.insert(c.key).second || c.beginMinute >= c.endMinute || c.endMinute > 1440 || !c.weekdayMask || c.weekdayMask > 127 || !c.monthMask || c.monthMask > 4095 || c.priority > 1000 || (c.date && !validCivilDate(*c.date)) || !instant(c.publishedUtcMs)) return ElectricityStatus::Invalid;
+            if (!textKey(c.key) || !calendars.insert(c.key).second || !registerBound(c.tierRegister) || c.beginMinute >= c.endMinute || c.endMinute > 1440 || !c.weekdayMask || c.weekdayMask > 127 || !c.monthMask || c.monthMask > 4095 || c.priority > 1000 || (c.date && !validCivilDate(*c.date)) || !instant(c.publishedUtcMs)) return ElectricityStatus::Invalid;
         int64_t dynamicEnd = -1;
         for (const auto &d : r.dynamic) {
             if (!instant(d.beginUtcMs) || !instant(d.endUtcMs) || d.endUtcMs <= d.beginUtcMs || !instant(d.publishedUtcMs)) return ElectricityStatus::Invalid;
@@ -889,6 +922,19 @@ bool tierCost(const std::vector<TariffBand> &bands, TierMode mode, const ExactDe
     }
     *cost = sum; return true;
 }
+bool accrueProgressiveTier(const TariffPlan &plan, const TariffRevision &revision, BillOpening &state,
+                          std::string_view tierRegister, const ExactDecimal &energy,
+                          const ExactDecimal &wholeBefore, const ExactDecimal &wholeAfter, ExactDecimal &delta) {
+    if (tierRegister.empty()) return progressiveTierChange(revision.bands, wholeBefore, wholeAfter, delta);
+    // Validation bound every calendar row and fallback to a declared register.
+    const auto slot = std::find(plan.tierRegisters.begin(), plan.tierRegisters.end(), tierRegister);
+    auto &balance = state.tierRegisterKwh[static_cast<size_t>(slot - plan.tierRegisters.begin())].numerator;
+    ExactDecimal next;
+    if (!balance.add(energy, &next) || !progressiveTierChange(revision.bands, balance, next, delta)) return false;
+    balance = std::move(next);
+    return true;
+}
+
 bool sameMeterRates(const ExactDecimal &firstRate, const TariffRevision &first,
                     const ExactDecimal &rate, const TariffRevision &current, TierMode mode) {
     if (firstRate.compare(rate) != 0) return false;
@@ -898,7 +944,8 @@ bool sameMeterRates(const ExactDecimal &firstRate, const TariffRevision &first,
         [](const TariffBand &a,const TariffBand &b){return a.ratePerKwh.compare(b.ratePerKwh) == 0;});
 }
 void cut(int64_t candidate, int64_t now, int64_t &next) { if (candidate > now && candidate < next) next = candidate; }
-ElectricityStatus timeRate(const TariffPlan &p, const TariffRevision &r, int64_t now, int64_t decision, ExactDecimal &rate, int64_t &next, CivilStamp &stamp) {
+ElectricityStatus timeRate(const TariffPlan &p, const TariffRevision &r, int64_t now, int64_t decision, ExactDecimal &rate,
+                           int64_t &next, CivilStamp &stamp, std::string_view *tierRegister = nullptr) {
     if (r.publishedUtcMs > decision) return ElectricityStatus::NotYetKnown;
     stamp = civilAt(p.clock,now);
     const auto day = civilDayAt(p.clock,now);
@@ -908,6 +955,7 @@ ElectricityStatus timeRate(const TariffPlan &p, const TariffRevision &r, int64_t
     cut(day.endUtcMs,now,next);
     if (const auto transition = civilNextTransition(p.clock,now)) cut(*transition,now,next);
     rate = r.baseRatePerKwh;
+    if (tierRegister) *tierRegister = r.baseTierRegister;
     if (r.timeMode == TimeRateMode::Dynamic) {
         const auto found = std::lower_bound(r.dynamic.begin(),r.dynamic.end(),now,[](const DynamicRate &d, int64_t t){return d.endUtcMs <= t;});
         if (found == r.dynamic.end() || found->beginUtcMs > now) return ElectricityStatus::MissingPrice;
@@ -934,7 +982,10 @@ ElectricityStatus timeRate(const TariffPlan &p, const TariffRevision &r, int64_t
             if (!winner || c.priority > winner->priority) { winner = &c; tied = false; }
         }
         if (tied) return ElectricityStatus::Conflict;
-        if (winner) rate = winner->ratePerKwh;
+        if (winner) {
+            rate = winner->ratePerKwh;
+            if (tierRegister) *tierRegister = winner->tierRegister;
+        }
     }
     return ElectricityStatus::Ok;
 }
@@ -1121,6 +1172,7 @@ const char *electricityStatusName(ElectricityStatus s) {
         case ElectricityStatus::ClockFault: return "regressed or inconsistent sample clocks";
         case ElectricityStatus::Capacity: return "bounded arithmetic/input/evaluation capacity exceeded";
         case ElectricityStatus::MeterBoundary: return "meter register needs a reading at an energy-rate boundary";
+        case ElectricityStatus::TierRegisterBoundary: return "meter register needs a reading at a tier register boundary";
         case ElectricityStatus::MeterRoundingBoundary: return "meter rounding needs readings and cycle boundaries on the UTC half hour";
         case ElectricityStatus::SeasonalDayBoundary: return "seasonal allowance requires complete tariff civil days without skipped or disjoint dates";
         case ElectricityStatus::DemandWindowBoundary: return "demand requires complete aligned windows and nonzero meter deltas within each window";
@@ -1529,6 +1581,7 @@ static BillEstimate evaluateBillImpl(const TariffPlan &p,const BillOpening &open
         int64_t now = i.beginUtcMs;
         [[maybe_unused]] const TariffRevision *firstRevision = nullptr;
         [[maybe_unused]] ExactDecimal firstRate;
+        [[maybe_unused]] std::string_view firstRegister;
         while (now < i.endUtcMs) {
             if ((cancel && cancel->load(std::memory_order_relaxed)) || (stop && stop())) {
                 result.status = ElectricityStatus::Unavailable;
@@ -1553,7 +1606,8 @@ static BillEstimate evaluateBillImpl(const TariffPlan &p,const BillOpening &open
                 cut(taxEnd,now,next);
             }
             ExactDecimal rate; CivilStamp stamp;
-            result.status = timeRate(p,r,now,decision,rate,next,stamp);
+            std::string_view tierRegister;
+            result.status = timeRate(p,r,now,decision,rate,next,stamp,&tierRegister);
             if (result.status != ElectricityStatus::Ok) return result;
             if (next <= now) { result.status = ElectricityStatus::Invalid; return result; }
             if (!previousDate || !sameCivilDate(*previousDate,stamp.date)) {
@@ -1573,9 +1627,10 @@ static BillEstimate evaluateBillImpl(const TariffPlan &p,const BillOpening &open
                 if (!firstRevision) {
                     firstRevision = &r;
                     firstRate = rate;
-                } else if (!energy.zero() && !sameMeterRates(firstRate,*firstRevision,rate,r,p.tiers)) {
-                    result.status = ElectricityStatus::MeterBoundary;
-                    return result;
+                    firstRegister = tierRegister;
+                } else if (!energy.zero()) {
+                    if (firstRegister != tierRegister) { result.status = ElectricityStatus::TierRegisterBoundary; return result; }
+                    if (!sameMeterRates(firstRate,*firstRevision,rate,r,p.tiers)) { result.status = ElectricityStatus::MeterBoundary; return result; }
                 }
                 // Walk every time segment for fees and rate validation, then apply the known energy once.
                 if (next < i.endUtcMs) { now = next; continue; }
@@ -1613,7 +1668,7 @@ static BillEstimate evaluateBillImpl(const TariffPlan &p,const BillOpening &open
             }
             if (p.tiers == TierMode::Progressive) {
                 ExactDecimal delta;
-                if (!progressiveTierChange(r.bands,quantity,newQuantity,delta) ||
+                if (!accrueProgressiveTier(p,r,state,tierRegister,energy,quantity,newQuantity,delta) ||
                     !accumulateCharge(cost,state,TaxComponent::Energy,delta,taxSegment) ||
                     (state.restrictedCredit && !accumulate(state.restrictedCredit->accruedImportSubtotal.numerator,delta))) {
                     result.status = ElectricityStatus::Capacity;

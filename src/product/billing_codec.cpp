@@ -58,6 +58,7 @@ bool parseBinding(const std::string &wire,BillingBinding &out,BillingLimits &lim
     out=std::move(b);limits=l;return true;
 }
 bool parseState(const std::string &wire,const BillingBinding &b,const BillingLimits &limits,int64_t now,BillingSnapshot &out){
+    if(!b.plan.tierRegisters.empty())return false;
     JsonValue root;if(wire.size()>2048||!instant(now)||!parseJsonStrict(wire,&root,nullptr)||!fields(root,b.source?12:11))return false;
     const auto &a=root.items;BillingSnapshot s;s.status=BillingStatus::Ok;auto &o=s.opening;o.declared=true;o.planKey=b.plan.key;o.evidence=b.evidence;o.cycleBeginUtcMs=b.cycleBeginUtcMs;o.cycleEndUtcMs=b.cycleEndUtcMs;
     if(!number(a[0],s.sequence,limits.maxBatches)||!number(a[1],s.intervals,limits.maxIntervals)||!text(a[2],s.batchId)||!time(a[3],s.observedUtcMs)||!time(a[4],o.throughUtcMs)||!text(a[5],o.timeDatabaseVersion)||

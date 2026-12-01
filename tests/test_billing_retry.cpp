@@ -28,7 +28,15 @@ int main(int argc,char **argv){
         BillingRetryProcessClient client(mode=="fixture"?std::filesystem::absolute(argv[2]):helper);const auto result=client.transact(r,reviewed,cancel,5000);
         std::cout<<"{\"transport\":"<<static_cast<unsigned>(result.transport)<<",\"applied\":"<<(result.applied?std::to_string(static_cast<unsigned>(*result.applied)):"null")<<",\"confirmed\":"<<(result.confirmed?"true":"false")<<",\"sequence\":"<<(result.confirmed?result.confirmed->committed.sequence:0)<<"}\n";return 0;}
     const auto fixture=std::filesystem::absolute(argv[2]),root=std::filesystem::path(makeScratchDir("billing-retry"));BillingRetryProcessClient client(helper);auto r=context(root/"bill.db");const auto reviewed=create(r);
-    const auto original=bytes(side(r.file)),database=bytes(r.file);const auto first=client.transact(r,reviewed,cancel,5000);
+    const auto original=bytes(side(r.file)),database=bytes(r.file);
+    {
+        auto incompatible=reviewed;
+        incompatible.committed.opening.tierRegisterKwh.push_back({});
+        const auto result=client.transact(r,incompatible,cancel,5000);
+        CHECK(result.transport==LocalTaskStatus::Invalid&&!result.applied&&!result.confirmed);
+        CHECK(bytes(side(r.file))==original&&bytes(r.file)==database);
+    }
+    const auto first=client.transact(r,reviewed,cancel,5000);
     CHECK(first.transport==LocalTaskStatus::Ok&&first.applied==S::Replay&&first.confirmed&&first.confirmed->revision==reviewed.revision&&first.confirmed->committed.digest==reviewed.committed.digest);
     CHECK(bytes(side(r.file))==original&&bytes(r.file)==database);
     auto input=request(r,reviewed);std::string wire;BillingRetryRequest decoded;uint64_t parent=0;

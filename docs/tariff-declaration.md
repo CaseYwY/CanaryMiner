@@ -21,15 +21,48 @@ The supported terminal remains 60+ columns and 12+ rows. Focus precedes a long n
 The strict [declaration schema](../config/tariff-declaration.schema.json) and [invented v1 example](../config/tariff-declaration.example.json) contain:
 
 1. Independent jurisdiction, territory, supplier, product, currency, plan version key, clock and unverified local source reference. Three-letter currency is an identifier, not FX/legal-tender qualification.
-2. Contiguous revisions with constant/calendar/dynamic time pricing, signed rates, publication instants and additive shared-register progressive or true all-units bands. Calendar fallback/events, fees, optional minimum and one whole-subtotal multiplier retain the pure core's exact documented order.
+2. Contiguous revisions with constant, calendar or dynamic time pricing, signed rates, publication instants, progressive tiers or true all-units bands. Calendar fallback/events, fees, optional minimum and one whole-subtotal multiplier retain the pure core's exact documented order.
 3. Separate opening key, whole-meter scope/adapter declaration, cycle begin/end/through, accumulated import kWh and **pre-multiplier accrued subtotal**. Origin is always **declared forecast**; typing a meter label cannot create observed telemetry. At cycle start both amounts must explicitly be zero; mid-cycle requires caller-supplied amounts and the clock version.
-4. Version 1 uses `explicit_cycle_only`. Version 2 defines a monthly whole-meter cycle. Version 3 adds explicit daily-fee allocation to the monthly cycle. Version 4 supports named clocks. Version 5 supports an annual cycle. Version 6 defines a two-month cycle using monthly-average all-units pricing. Version 7 adds seasonal progressive allowances. Version 8 adds [component-specific unit-rate multipliers](#apply-a-multiplier-to-part-of-the-unit-rate). Version 9 adds [maximum average demand](#charge-for-maximum-average-demand). Version 10 adds a [historical demand floor](#use-a-historical-demand-floor). Version 11 adds [apparent maximum demand](#charge-for-apparent-demand-in-kva). Version 12 declares a [separate payment for exports](#price-electricity-exports-separately). Version 13 adds [restricted opening credits](#apply-restricted-credit-at-cycle-close). Version 14 adds [signed scheduled export rates](#price-electricity-exports-separately). The rounding default is `final_display_only`. All versions share the basis, origin, time-version and acknowledgement rules. Rate changes do not reset shared quantity.
+4. Version 1 uses `explicit_cycle_only`. Version 2 defines a monthly whole-meter cycle. Version 3 adds explicit daily-fee allocation to the monthly cycle. Version 4 supports named clocks. Version 5 supports an annual cycle. Version 6 defines a two-month cycle using monthly-average all-units pricing. Version 7 adds seasonal progressive allowances. Version 8 adds [component-specific unit-rate multipliers](#apply-a-multiplier-to-part-of-the-unit-rate). Version 9 adds [maximum average demand](#charge-for-maximum-average-demand). Version 10 adds a [historical demand floor](#use-a-historical-demand-floor). Version 11 adds [apparent maximum demand](#charge-for-apparent-demand-in-kva). Version 12 declares a [separate payment for exports](#price-electricity-exports-separately). Version 13 adds [restricted opening credits](#apply-restricted-credit-at-cycle-close). Version 14 adds [signed scheduled export rates](#price-electricity-exports-separately). The rounding default is `final_display_only`. All versions share the basis, origin, time-version and acknowledgement rules. Rate changes do not reset shared quantity. Version 21 supports [independent progressive tier registers](#apply-progressive-tiers-separately-by-time-of-use).
 
 The decoder calls `validateTariffOpening`, not a fake zero-power bill. This proves **structure/binding**, not sufficient price/trace coverage or a forecast. Evaluation still requires complete bound trajectories, prices published at the decision instant, unambiguous calendar winners and a supported horizon. Dynamic gaps remain missing; overlapping records reject. Minimum/all-units need the full remaining cycle. Saving does not assert that a future decision can be priced.
 
 A saved opening is an offline scenario assertion, **not** an observed accumulator, recovered bill, source cursor, meter calibration or permission to reset an actual ledger. Qualified whole-meter/baseline telemetry and an isolated durable state owner remain runtime prerequisites. Editing the declaration does not rewrite measured history.
 
 Version 15 adds [ordered supply taxes](#apply-ordered-supply-taxes). Unsupported families include reactive power, export netting and supplier-specific restricted export credits, live prepaid enrollment and debt, independent supplier tariff registers and automatic true-up, other proration, threshold revisions and other provider rounding rules. Supplier-specific tax rules require their own qualification.
+
+## Apply progressive tiers separately by time of use
+
+Version 21 gives each declared register its own progressive allowance for the supply cycle.
+For example, suppose the first 100 kWh cost 1 per kWh and the rest cost 2, with zero
+base rates and fees. For 60 peak and 60 off-peak kWh, a shared allowance costs 140.
+With separate allowances the same consumption costs 120.
+
+In **Settings → Electricity → Combined tariff**, select `plan.tiers` on a
+progressive calendar tariff and press **I**. The draft assigns the fallback
+to `base` and the calendar rows to `period`. Review these assignments before
+saving. In `plan.tier_registers`, edit a name, press **A** to add a register,
+or **X** to remove an unused register with a zero opening balance.
+
+Set `plan.tiers` to `progressive` and list 2–16 identifiers in `plan.tier_registers`,
+for example `["peak","off_peak"]`. In each calendar revision, set `base_tier_register`
+to the register for the fallback rate. Give every calendar row a `tier_register`.
+The winning calendar row selects both the unit rate and the register. Several rows
+can use the same register. Rate changes during a supply cycle retain its balances.
+
+In `opening.tier_register_kwh`, enter a decimal string for each identifier, for example
+`{"peak":"90","off_peak":"20"}` when the whole-meter opening is 110 kWh.
+At cycle start all balances are zero. The declaration supports explicit, monthly
+and annual cycles with final-display rounding. Seasonal allowances, two-month averaging,
+demand rules, ordered taxes, export payment and restricted credits use their own formats.
+
+Use `canary-miner meter-bill --tariff tariff.json --intervals readings.json`.
+The report numbers the balances in declaration order. A measured interval with a
+positive import delta needs a physical reading at each change of register, including
+when both rates are equal. Zero import can span the change. A declared constant-power
+interval can be divided by elapsed time. Extending a saved review checks the exact
+register balances at the previous cutoff. Preparing the next cycle resets the tariff
+balances and carries the physical meter reading forward.
 
 ## Apply ordered supply taxes
 
