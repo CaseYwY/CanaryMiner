@@ -58,20 +58,38 @@ std::optional<std::filesystem::path> reviewFile(MarketTickerAction action, int a
 #endif
 }
 
-bool readQuote(const JsonValue *record,PublicFeed feed,uint64_t cutoff,MarketDataResult<MarketQuote> &quote) {
+struct DeclaredObservation {
+    uint64_t utc=0;
+    const std::string *body=nullptr;
+};
+
+bool readObservation(const JsonValue *record,DeclaredObservation &out) {
     if (!record) return true;
     const auto *at=record->find("observed_utc"), *body=record->find("response_json");
-    uint64_t observation=0;
-    if (!record->isObject() || record->members.size()!=2 || !at || !at->asUint64(&observation) ||
-        !observation || observation>cutoff || !body || !body->isString() || body->text.empty())
-        return false;
+    if (!record->isObject() || record->members.size()!=2 || !at || !at->asUint64(&out.utc) ||
+        !out.utc || !body || !body->isString() || body->text.empty()) return false;
+    out.body=&body->text;
+    return true;
+}
+
+MarketDataResult<MarketQuote> declaredQuote(const DeclaredObservation &observation,PublicFeed feed,uint64_t cutoff) {
+    if (!observation.body) return {};
     MarketParseContext context;
     context.request.feed=feed;
     context.receivedUtc=cutoff;
     context.generation=1;
     context.origin=MarketOrigin::DeclaredPayload;
-    quote=parseMarketQuote({PublicHttpsStatus::Ok,200,body->text,observation},context);
-    return true;
+    return parseMarketQuote({PublicHttpsStatus::Ok,200,*observation.body,observation.utc},context);
+}
+
+const char *gateAssetProblem(const JsonValue *record,uint64_t quoteUtc,uint64_t cutoff,DeclaredObservation &asset) {
+    if (!record) return "metadata not supplied";
+    if (!readObservation(record,asset) || !boundedPublicJson(*asset.body,maxMarketAssetBodyBytes)) return "invalid metadata record";
+    if (asset.utc>cutoff) return "metadata observed after cutoff";
+    if (asset.utc>quoteUtc) return "metadata observed after quote";
+    if (cutoff-asset.utc>declaredTickerV1Policy.maxObservationAgeMs/1000) return "metadata outside declared age limit";
+    if (!marketIdentityMatches(PublicFeed::GatePearlAsset,*asset.body)) return "asset metadata does not match Pearl mainnet";
+    return nullptr;
 }
 
 void appendQuote(std::string &report,const char *label,const JsonValue *record,
@@ -346,28 +364,42 @@ int commandTickerFile(MarketTickerAction action,int argc,const char *const *argv
         }
 
         JsonValue root;
-        if (!parseJsonStrict(text,&root,nullptr,{maxTickerFileBytes,4}) || !root.isObject())
+        if (!parseJsonStrict(text,&root,nullptr,{maxTickerFileBytes,64}) || !root.isObject())
             return reportError("invalid ticker review document");
         const auto *version=root.find("schema_version"), *asOf=root.find("as_of_utc");
-        const auto *gate=root.find("gate"), *kraken=root.find("kraken");
+        const auto *gate=root.find("gate"), *kraken=root.find("kraken"), *asset=root.find("gate_asset");
         uint64_t schema=0, cutoff=0;
-        if (!version || !version->asUint64(&schema) || schema!=1 || !asOf || !asOf->asUint64(&cutoff) ||
-            !cutoff || cutoff>maxUtc || (!gate && !kraken) ||
-            root.members.size()!=2u+static_cast<unsigned>(gate!=nullptr)+static_cast<unsigned>(kraken!=nullptr))
+        if (!version || !version->asUint64(&schema) || (schema!=1 && schema!=2) || !asOf || !asOf->asUint64(&cutoff) ||
+            !cutoff || cutoff>maxUtc || (!gate && !kraken) || (asset && (schema!=2 || !gate)) ||
+            root.members.size()!=2u+static_cast<unsigned>(gate!=nullptr)+static_cast<unsigned>(kraken!=nullptr)+static_cast<unsigned>(asset!=nullptr))
             return reportError("invalid ticker review document");
         const auto now=nowMs/1000;
         if (!now || now>maxUtc || cutoff>now)
             return reportError("declared review cutoff is in the future or local UTC is unavailable");
-        MarketDataResult<MarketQuote> pearl,fx;
-        if (!readQuote(gate,PublicFeed::GatePearlTicker,cutoff,pearl))
+        DeclaredObservation gateQuote,krakenQuote;
+        if (!readObservation(gate,gateQuote) || gateQuote.utc>cutoff)
             return reportError("invalid Gate observation record");
-        if (!readQuote(kraken,PublicFeed::KrakenUsdtTicker,cutoff,fx))
+        if (!readObservation(kraken,krakenQuote) || krakenQuote.utc>cutoff)
             return reportError("invalid Kraken observation record");
+        auto pearl=declaredQuote(gateQuote,PublicFeed::GatePearlTicker,cutoff);
+        const auto fx=declaredQuote(krakenQuote,PublicFeed::KrakenUsdtTicker,cutoff);
+        std::string identityLine;
+        if (schema==2 && gate) {
+            DeclaredObservation metadata;
+            identityLine="Declared Gate asset identity: ";
+            if (const auto *problem=gateAssetProblem(asset,gateQuote.utc,cutoff,metadata)) {
+                pearl={MarketDataStatus::Identity,std::nullopt};
+                identityLine+="N/A ("+std::string(problem)+")\n";
+            } else {
+                identityLine+="checked | declared metadata observation UTC "+std::to_string(metadata.utc)+"\n";
+            }
+        }
         const auto latest=declaredMarketReference(pearl.value ? &*pearl.value : nullptr,
                                                    fx.value ? &*fx.value : nullptr,cutoff);
         std::string report="Historical ticker review from declared payloads (offline)\n";
         report+="Declared cutoff UTC "+std::to_string(cutoff)+" | no trade-event timestamps or current freshness claim\n";
         report+="Displayed prices use the declared providers' last-trade values.\n";
+        report+=identityLine;
         appendQuote(report,"Declared Gate Pearl mainnet PRL/USDT",gate,pearl,latest.tokenUsdt,latest.tokenObservationAgeMs);
         appendQuote(report,"Declared Kraken USDT/USD",kraken,fx,latest.usdtUsd,latest.fxObservationAgeMs);
         report+="Declared PRL/USD reference at cutoff: ";
