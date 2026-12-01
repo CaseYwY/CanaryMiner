@@ -131,7 +131,8 @@ inline bool parseMeterBillCli(int argc, const char *const *argv, int begin, Mete
             i += 2;
         }
         if (options.withoutMiningArg || options.withMiningArg || options.cyclesArg) {
-            if (operands != (options.cyclesArg ? 10 : 8) || !options.tariffArg || !options.withoutMiningArg ||
+            if ((options.ratesArg && options.cyclesArg) ||
+                operands != (options.cyclesArg || options.ratesArg ? 10 : 8) || !options.tariffArg || !options.withoutMiningArg ||
                 !options.withMiningArg || !options.reviewCutoffArg) return false;
             *out = std::move(options);
             return true;
