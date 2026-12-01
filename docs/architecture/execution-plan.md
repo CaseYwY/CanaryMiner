@@ -149,6 +149,14 @@ The [installed preflight command](../pool-tls-runtime.md#read-a-preflight-result
 
 The [version 6 candidate receipts](../pool-tls-candidate.md#version-6-clean-installation-at-7064645) record the archive SHA-256 digests, 41-file installs and native dependency checks for the merged source at `7064645`. Both disconnected clean guests ran the installed settings, paired-meter billing and public-market replay. Economic mode was off in fresh and legacy preferences. Physical GPU, live pool and donation TLS acceptance remain open.
 
+## P-12af Verify the candidates at 1b93c03
+
+The [version 6 acceptance receipts](../pool-tls-candidate.md#version-6-clean-installation-at-1b93c03)
+cover the archived binaries, clean Windows Server and Debian installs, and the installed
+declared-readings, invoice and historical-market workflows. Both guests rejected unqualified
+donation TLS and reported economic mode off for fresh and legacy preferences. Release
+acceptance records are maintained on the release-validation branch.
+
 ## RTX 5070 Ti device admission
 
 The exact desktop CUDA model `NVIDIA GeForce RTX 5070 Ti` is eligible with compute capability 12.0 and the existing SM120 build. This applies to `list-devices`, `selftest` and ordinary device selection. The model, capability and compiled-architecture checks retain their exact matching rules.

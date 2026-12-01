@@ -190,4 +190,40 @@ This is offline candidate acceptance. Live pool authentication and accepted shar
 physical GPU operation, live donation TLS and distribution approval remain separate
 release gates.
 
+### Version 6 clean installation at 1b93c03
+
+The archives use the production outputs for merged source revision
+`1b93c0370bddcf6e1dc5b7ebd9cc005022889604`. The output inventory matches the version 6
+profile. Its executable source tree matches the revision that passed the full
+Linux project gate.
+
+| Archive | SHA-256 |
+|---|---|
+| `CanaryMiner-1.0.3-1b93c03-windows-x86_64.zip` | `bc1c5cb9d551d79640c28a9e5e4de36e8c45a9dd2b7d46f7377def55d1e6dd52` |
+| `CanaryMiner-1.0.3-1b93c03-linux-x86_64.tar.gz` | `511873ff280f81e84b927881172fb6d5592c8ce0a489780e60eb85888c4666ff` |
+
+Fresh disks from the Windows Server 2025 Standard Evaluation and Debian 13
+baselines were started without network adapters. Each guest rejected an incorrect
+archive hash and a second install at the same path. Each then verified all
+41 installed files against the manifest and exercised the six native programs.
+The Windows archive passed PE import inspection and the guest Defender scan.
+Debian resolved the native dependencies for all six programs and verified the
+OpenSSL 4.1.0 worker's supplied intermediate status against trusted and revoked
+local fixtures. The Linux manifest records glibc 2.40.
+
+The first Debian run exceeded the 150-second timeout for the Octopus billing
+test group under software emulation. The repeat used a new guest disk, the same
+archive and a 360-second group timeout. The test assertions were unchanged.
+
+The installed binaries passed declared-cycle planning and staging while a
+watcher was active, independent invoice CSV replay, and public-hour batch
+recombination. Debian also exercised the concurrent reading and late
+directory-sync failure cases. Both guests ran the local TLS preflight, including
+the disabled and unqualified donation outcomes. The installed Settings screens
+confirmed that economic mode is off in both fresh and legacy preferences.
+
+This acceptance covers offline installation and synthetic runtime inputs.
+Physical GPU, live pool and donation TLS, live provider qualification and
+distribution approval remain separate gates.
+
 See [TLS installation layout](pool-tls-runtime-install.md), [runtime policy](pool-tls-runtime.md), [OpenSSL 3.5 notices](https://github.com/openssl/openssl/blob/openssl-3.5.9/LICENSE.txt), and [Microsoft supported Visual C++ Redistributable downloads](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist).
