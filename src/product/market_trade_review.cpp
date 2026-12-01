@@ -147,9 +147,14 @@ std::optional<MarketTradeAges> tradeAges(const MarketTradeObservation &trade,uin
     return MarketTradeAges{ageAtReceipt+(std::min)(elapsed,UINT64_MAX-ageAtReceipt),receiptAge};
 }
 
-bool tradeFresh(const MarketTradeObservation *trade,uint64_t utcMs,uint64_t monoMs,TradeEventAge eventAge) {
+bool tradeFresh(const MarketTradeObservation *trade,uint64_t utcMs,uint64_t monoMs,TradeEventAge eventAge,
+                std::optional<uint64_t> maxObservationAgeMs) {
     const auto age=trade ? tradeAges(*trade,utcMs,monoMs,eventAge) : std::nullopt;
-    return age && age->eventMs<=maxAgeMs && age->receiptMs<=maxAgeMs;
+    if (!age || age->eventMs>maxAgeMs || age->receiptMs>maxAgeMs) return false;
+    if (!maxObservationAgeMs) return true;
+    const auto nowUtc=utcMs/1000;
+    return nowUtc>=trade->observedUtc && nowUtc-trade->observedUtc<=*maxObservationAgeMs/1000 &&
+        monoMs-trade->receivedMonoMs<=*maxObservationAgeMs;
 }
 
 uint64_t gap(uint64_t a,uint64_t b) { return (std::max)(a,b)-(std::min)(a,b); }
@@ -180,7 +185,7 @@ MarketDataResult<MarketTradeObservation> tradeObservation(const PublicJsonRespon
     auto trade=latestTrade(response,gate,sentUtcMs,receivedUtcMs,conflictingEvent,use);
     if (!trade.value) return {trade.status,{}};
     return {MarketDataStatus::Ok,
-            MarketTradeObservation{trade.value->time,std::move(trade.value->price),receivedUtcMs,receivedMonoMs}};
+            MarketTradeObservation{trade.value->time,std::move(trade.value->price),receivedUtcMs,receivedMonoMs,response.observedUtc}};
 }
 
 } // namespace
@@ -191,10 +196,12 @@ MarketDataResult<MarketTradeObservation> parsePublicTrade(const PublicJsonRespon
 }
 
 MarketTradeReference publicTradeReference(const MarketTradeObservation *pearl,const MarketTradeObservation *fx,
-    uint64_t nowUtcMs,uint64_t nowMonoMs,TradeEventAge eventAge) {
+    uint64_t nowUtcMs,uint64_t nowMonoMs,TradeEventAge eventAge,std::optional<uint64_t> maxObservationAgeMs) {
     MarketTradeReference result;
-    result.pearlFresh=tradeFresh(pearl,nowUtcMs,nowMonoMs,eventAge);
-    result.fxFresh=tradeFresh(fx,nowUtcMs,nowMonoMs,eventAge);
+    if (maxObservationAgeMs && *maxObservationAgeMs<maxAgeMs)
+        result.unavailable="requires fresh trade events and unexpired observations";
+    result.pearlFresh=tradeFresh(pearl,nowUtcMs,nowMonoMs,eventAge,maxObservationAgeMs);
+    result.fxFresh=tradeFresh(fx,nowUtcMs,nowMonoMs,eventAge,maxObservationAgeMs);
     if (!result.pearlFresh || !result.fxFresh) return result;
     if (tradeSkewMs(pearl->time,fx->time)>maxSkewMs ||
         gap(pearl->receivedUtcMs,fx->receivedUtcMs)>maxSkewMs || gap(pearl->receivedMonoMs,fx->receivedMonoMs)>maxSkewMs) {

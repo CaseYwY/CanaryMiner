@@ -31,6 +31,7 @@ MarketReferenceFactory installedPublicTickerFactory(const std::filesystem::path 
     policy.quoteRefreshMs = launch.refresh.latestSeconds * uint64_t{1000};
     policy.candleRefreshMs = launch.refresh.hourSeconds * uint64_t{1000};
     policy.maxAttempts = launch.refresh.maxAttempts;
+    policy.freshness.maxObservationAgeMs = launch.refresh.maxObservationAgeSeconds * uint64_t{1000};
     policy.https.dnsServer = std::move(launch.dnsServer);
     // Freeze the policy now. Only the owned background worker launches the helper.
     return [helper, policy = std::move(policy)] {

@@ -117,7 +117,8 @@ bool validMarketPollingPolicy(const MarketPollingPolicy &p) {
         p.retryBaseMs >= 1000 && p.retryBaseMs <= p.retryMaxMs && p.retryMaxMs <= 3600000 && p.failedCycleCooldownMs >= p.retryMaxMs &&
         p.failedCycleCooldownMs <= 86400000 && validMarketAttempts(p.maxAttempts) && p.economicsMinutes >= 1 && p.economicsMinutes <= 719 &&
         p.settlementGuardSeconds <= 60 && p.economicIntervalMs >= 1000 && p.economicIntervalMs <= 86400000 &&
-        p.freshness.maxObservationAgeMs >= 1000 && p.freshness.maxObservationAgeMs <= 86400000 && p.freshness.maxCrossFeedSkewMs <= 3600000 &&
+        p.freshness.maxObservationAgeMs >= uint64_t{1000} * minMarketObservationAgeSeconds &&
+        p.freshness.maxObservationAgeMs <= uint64_t{1000} * maxMarketObservationAgeSeconds && p.freshness.maxCrossFeedSkewMs <= 3600000 &&
         p.https.connectMs > 0 && p.https.connectMs <= p.https.totalMs && p.https.totalMs >= 50 && p.https.totalMs <= 60000 &&
         p.https.bodyBytes > 0 && p.https.bodyBytes <= 1024 * 1024 && p.https.headerBytes >= 64 && p.https.headerBytes <= 32768;
 }
@@ -534,13 +535,13 @@ std::vector<std::string> marketTickerLines(const MarketSnapshot &s, const Market
 }
 
 namespace {
-std::vector<std::string> dashboardTradeLines(const MarketSnapshot &s,uint64_t utc,uint64_t ms) {
+std::vector<std::string> dashboardTradeLines(const MarketSnapshot &s,uint64_t utc,uint64_t ms,uint64_t maxObservationAgeMs) {
     // Dashboard receives whole UTC seconds. The upper end avoids overstating freshness by a partial second.
     const auto cutoff=utc && utc<=marketUtcLimit ? utc*1000+999 : 0;
     const bool current=s.running && !s.clockFault && !s.helperFault;
     const auto *pearl=current && s.pearlTrade ? &*s.pearlTrade : nullptr;
     const auto *fx=current && s.fxTrade ? &*s.fxTrade : nullptr;
-    const auto reference=publicTradeReference(pearl,fx,cutoff,ms,TradeEventAge::WallAndMonotonic);
+    const auto reference=publicTradeReference(pearl,fx,cutoff,ms,TradeEventAge::WallAndMonotonic,maxObservationAgeMs);
     std::vector<std::string> lines;
     const auto add=[&](const char *label,const MarketTradeObservation *trade,const MarketFeedHealth &health,bool fresh) {
         const std::string source(label);
@@ -618,7 +619,7 @@ void appendPublicHour(std::vector<std::string> &lines, const MarketSnapshot &s, 
 std::vector<std::string> marketSnapshotLines(const MarketSnapshot &s, const MarketPollingPolicy &policy, uint64_t utc, uint64_t ms) {
     std::vector<std::string> lines;
     if (!policy.publicHourOnly)
-        lines = policy.publicTrades ? dashboardTradeLines(s,utc,ms) : marketTickerLines(s,policy.freshness,utc,ms);
+        lines = policy.publicTrades ? dashboardTradeLines(s,utc,ms,policy.freshness.maxObservationAgeMs) : marketTickerLines(s,policy.freshness,utc,ms);
     lines.insert(lines.begin(), std::string("Market references: ") + (s.helperFault ? "helper ownership fault" : s.clockFault ? "clock fault" : s.running ? "active" : "stopped") +
         (s.origin == MarketOrigin::SyntheticFixture ? " | SYNTHETIC FIXTURE - NOT LIVE" : " | public provider observations"));
     if (policy.publicHour) {

@@ -10,7 +10,7 @@ using MarketTradeTime = std::pair<uint64_t, uint32_t>;  // UTC milliseconds and 
 struct MarketTradeObservation {
     MarketTradeTime time;
     ExactDecimal price;
-    uint64_t receivedUtcMs=0, receivedMonoMs=0;
+    uint64_t receivedUtcMs=0, receivedMonoMs=0, observedUtc=0;
 };
 
 struct MarketTradeAges { uint64_t eventMs, receiptMs; };
@@ -26,7 +26,8 @@ MarketDataResult<MarketTradeObservation> parsePublicTrade(const PublicJsonRespon
     uint64_t sentUtcMs,uint64_t receivedUtcMs,uint64_t receivedMonoMs,
     std::optional<MarketTradeTime> *conflictingEvent=nullptr);
 MarketTradeReference publicTradeReference(const MarketTradeObservation *pearl,const MarketTradeObservation *fx,
-    uint64_t nowUtcMs,uint64_t nowMonoMs,TradeEventAge eventAge=TradeEventAge::Wall);
+    uint64_t nowUtcMs,uint64_t nowMonoMs,TradeEventAge eventAge=TradeEventAge::Wall,
+    std::optional<uint64_t> maxObservationAgeMs=std::nullopt);
 std::string marketTradeUtc(const MarketTradeTime &time);
 std::optional<MarketTradeAges> marketTradeAges(const MarketTradeObservation &trade,uint64_t nowUtcMs,uint64_t nowMonoMs,
     TradeEventAge eventAge);

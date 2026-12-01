@@ -21,7 +21,7 @@ def main():
     cli, held_read, held_write, lost_ack, ordinary = [Path(p).resolve() for p in sys.argv[1:6]]
     cases = (('read-q', held_read), ('read-signal', held_read), ('write-q', held_write),
              ('lost-ack', lost_ack), ('missing-helper', None), ('malformed-ui', ordinary),
-             ('market-refresh', ordinary), ('economic-timing', ordinary), ('market-dns', ordinary),
+             ('market-refresh', ordinary), ('market-refresh-legacy', ordinary), ('economic-timing', ordinary), ('market-dns', ordinary),
              ('public-reward', ordinary))
     for name, helper in cases:
         with tempfile.TemporaryDirectory(prefix='canary-preferences-idle-') as directory:
@@ -39,6 +39,15 @@ def main():
             invalid = '{"schema_version":99,"private":"fixture.private-original-must-stay-private"}'
             if name == 'malformed-ui':
                 target.write_text(invalid)
+            if name == 'market-refresh-legacy':
+                runtime = state / 'runtime-preferences.json'
+                legacy = dict(schema_version=1, work_wait_ms=7, history_enabled=False, economic_mode_requested=False,
+                              public_tickers_requested=True, public_market_cloudflare_doh=True, public_reward_requested=True,
+                              public_reward_refresh_seconds=600, public_quote_refresh_seconds=71, public_hour_refresh_seconds=92,
+                              public_market_max_attempts=4, economic_market_refresh_seconds=800, economic_market_lookback_minutes=60)
+                original_runtime = json.dumps(legacy, indent=1).encode()
+                runtime.write_bytes(original_runtime)
+                runtime.chmod(0o400)
             if name == 'public-reward':
                 runtime = state / 'runtime-preferences.json'
                 original_runtime = dict(schema_version=1, work_wait_ms=7, history_enabled=False,
@@ -75,22 +84,34 @@ def main():
                     wait(lambda: b'CanaryMiner / Market refresh' in transcript)
                     assert b'Latest 60 s' in transcript and b'1h feeds 60 s' in transcript
                     transcript = b''
-                    os.write(master, b'\r37\r\t\r180\rv')
-                    wait(lambda: b'Latest refresh 60 -> 37 s' in transcript and b'1h refresh 60 -> 180 s' in transcript)
+                    os.write(master, b'\r37\r\t\r180\r\t\t\r17\rv')
+                    wait(lambda: b'Latest refresh 60 -> 37 s' in transcript and b'1h refresh 60 -> 180 s' in transcript
+                         and b'Maximum observation age 120 -> 17 s' in transcript)
                     assert not runtime.exists()
                     os.write(master, b'\r')
                     wait(lambda: b'Refresh saved.' in transcript)
                     assert json.loads(runtime.read_text()) == dict(schema_version=1, work_wait_ms=0, history_enabled=True,
-                        public_quote_refresh_seconds=37, public_hour_refresh_seconds=180)
+                        public_quote_refresh_seconds=37, public_hour_refresh_seconds=180, public_market_max_observation_age_seconds=17)
                     transcript = b''
                     os.write(master, b'\x1b')
                     wait(lambda: b'CanaryMiner / Settings' in transcript)
                     transcript = b''
                     os.write(master, b'\r')
-                    wait(lambda: b'Latest 37 s' in transcript and b'1h feeds 180 s' in transcript)
+                    wait(lambda: b'Latest 37 s' in transcript and b'1h feeds 180 s' in transcript
+                         and b'Maximum observation age 17 s' in transcript)
                     os.write(master, b'q')
                     child.wait(timeout=4)
                     assert child.returncode == 0 and not target.exists()
+                elif name == 'market-refresh-legacy':
+                    wait(lambda: b'CanaryMiner / Settings' in transcript)
+                    transcript = b''
+                    os.write(master, b'\x1b[C' * 3 + b'\t' + b'\x1b[B' * 3 + b'\r')
+                    wait(lambda: b'Maximum observation age 120 s' in transcript)
+                    assert b'Latest 71 s' in transcript and b'1h feeds 92 s' in transcript and b'Attempts per cycle 4' in transcript
+                    os.write(master, b'q')
+                    child.wait(timeout=4)
+                    assert child.returncode == 0 and runtime.read_bytes() == original_runtime
+                    assert not (state / 'runtime-preferences.json.lock').exists()
                 elif name == 'economic-timing':
                     runtime = state / 'runtime-preferences.json'
                     wait(lambda: b'CanaryMiner / Settings' in transcript)
@@ -220,7 +241,7 @@ def main():
                 for other in ('runtime-preferences.json', 'game-preferences.json', 'pool-security-preferences.json',
                               'language-preferences.json', 'manual-market-preferences.json',
                               'electricity-preferences.json', 'tariff-declaration.json'):
-                    if name in ('market-refresh', 'economic-timing', 'market-dns', 'public-reward') and other == 'runtime-preferences.json':
+                    if name in ('market-refresh', 'market-refresh-legacy', 'economic-timing', 'market-dns', 'public-reward') and other == 'runtime-preferences.json':
                         continue
                     assert not (state / other).exists(), name + ': unrelated preference was written'
             finally:
@@ -232,7 +253,7 @@ def main():
                         child.kill()
                         child.wait(timeout=3)
                 os.close(master)
-    print('preferences_idle_terminal: six idle ownership cases plus market intervals, DNS, economic timing and block subsidy')
+    print('preferences_idle_terminal: six idle ownership cases plus market intervals/expiry, read-only v1 migration, DNS, economic timing and block subsidy')
 
 
 if __name__ == '__main__':

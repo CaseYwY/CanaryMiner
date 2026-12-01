@@ -91,6 +91,8 @@ inline std::string runtimePreferencesJson(const RuntimePreferences &value) {
             ",\n  \"public_hour_refresh_seconds\": " + std::to_string(value.marketRefresh.hourSeconds)) +
         (value.marketRefresh.maxAttempts == defaultMarketAttempts ? "" :
             ",\n  \"public_market_max_attempts\": " + std::to_string(value.marketRefresh.maxAttempts)) +
+        (value.marketRefresh.maxObservationAgeSeconds == defaultMarketObservationAgeSeconds ? "" :
+            ",\n  \"public_market_max_observation_age_seconds\": " + std::to_string(value.marketRefresh.maxObservationAgeSeconds)) +
         (value.economicMarketTiming.refreshSeconds == defaultEconomicMarketRefreshSeconds ? "" :
             ",\n  \"economic_market_refresh_seconds\": " + std::to_string(value.economicMarketTiming.refreshSeconds)) +
         (value.economicMarketTiming.lookbackMinutes == defaultEconomicMarketMinutes ? "" :
@@ -110,7 +112,7 @@ inline bool parseRuntimePreferences(const std::string &text, RuntimePreferences 
             item.first != "public_market_cloudflare_doh" && item.first != "public_reward_requested" &&
             item.first != "public_reward_refresh_seconds" &&
             item.first != "public_quote_refresh_seconds" && item.first != "public_hour_refresh_seconds" &&
-            item.first != "public_market_max_attempts" &&
+            item.first != "public_market_max_attempts" && item.first != "public_market_max_observation_age_seconds" &&
             item.first != "economic_market_refresh_seconds" && item.first != "economic_market_lookback_minutes")
             return fail("unknown runtime preference");
     RuntimePreferences value;
@@ -152,6 +154,9 @@ inline bool parseRuntimePreferences(const std::string &text, RuntimePreferences 
         return fail("public market refresh must be an integer from 1 to 86400 seconds");
     if (!bounded("public_market_max_attempts", minMarketAttempts, maxMarketAttempts, value.marketRefresh.maxAttempts))
         return fail("public market max attempts must be an integer from 1 to 5");
+    if (!bounded("public_market_max_observation_age_seconds", minMarketObservationAgeSeconds, maxMarketObservationAgeSeconds,
+                 value.marketRefresh.maxObservationAgeSeconds))
+        return fail("public market observation age must be an integer from 1 to 86400 seconds");
     if (!bounded("public_reward_refresh_seconds", minRewardRefreshSeconds, maxMarketRefreshSeconds, value.rewardRefreshSeconds))
         return fail("public reward refresh must be an integer from 60 to 86400 seconds");
     if (!bounded("economic_market_refresh_seconds", minEconomicMarketRefreshSeconds, maxMarketRefreshSeconds,
