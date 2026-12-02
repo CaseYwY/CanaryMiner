@@ -669,7 +669,10 @@ def assert_pool_isolated(preferences, preserved):
 
 
 def open_pool(session, *, chinese=True):
-    session.until(ZH_SETTINGS if chinese else EN_SETTINGS)
+    if chinese:
+        session.until("CanaryMiner /", "设置")
+    else:
+        session.until(EN_SETTINGS)
     session.send(RIGHT * 6 + b"\t\r")
     session.until(ZH_POOL if chinese else EN_POOL)
 
@@ -713,6 +716,11 @@ def check_pool_declarations(cli, driver, root, saved_language, saved_game):
         session.until("仅在配置优先 TLS", "> ALLOW PLAINTEXT _", missing=(ZH_POOL_REVIEW,))
         session.send(ESCAPE)
         session.until(ZH_POOL_CONSENT_OFF)
+        session.send("\rALLOW PLAINTEXT！\r".encode("utf-8"))
+        session.until("输入仅支持 ASCII 字符", "[Ctrl+C]", missing=(ZH_POOL_CONSENT_ON, ZH_POOL_REVIEW))
+        assert preferences.read_bytes() == original_bytes
+        session.send(ESCAPE)
+        session.until(ZH_POOL_CONSENT_OFF)
         session.send(b"\rALLOW PLAINTEXT\rv")
         session.until(ZH_POOL_REVIEW, "之前：unchanged", "之后：prefer_tls", tls, tcp, "明文许可：YES",
                       "捐赠 — 独立范围", "没有活动会话", "首个用户矿池的 DNS 主机",
@@ -733,6 +741,10 @@ def check_pool_declarations(cli, driver, root, saved_language, saved_game):
         session.until(f"> TCP URL：{changed_tcp}", ZH_POOL_CONSENT_OFF)
         session.send(UP * 3 + b" " + UP + b"\rremove pool\r")
         session.until("> remove pool_", "必须至少保留一个", missing=(ZH_POOL_REVIEW,))
+        session.send(ESCAPE)
+        session.until("范围：用户矿池 2", "> 移除用户矿池：")
+        session.send("\rREMOVE POOLà\r".encode("utf-8"))
+        session.until("输入仅支持 ASCII 字符", "[Ctrl+C]", missing=(ZH_POOL_REVIEW,))
         session.send(ESCAPE)
         session.until("范围：用户矿池 2", "> 移除用户矿池：")
         session.send(b"\rREMOVE POOL\rv")
@@ -873,6 +885,52 @@ def check_pool_migration(cli, driver, root, saved_language, saved_game, supervis
                           missing=("已验证 TLS（端口 8048）",))
         session.quit()
     assert preferences.read_bytes() == saved
+    assert_pool_isolated(preferences, preserved)
+
+
+def check_narrow_pool_migration(cli, driver, root, saved_language, saved_game):
+    config, preferences, preserved = make_pool_fixture(
+        root / "narrow pool migration", saved_language, saved_game, configured_pool=HK_TCP, donation=True,
+    )
+    columns, rows = 20, 12
+    wait = "滚至末尾后保存。"
+    save = "[Enter] 保存"
+    end = "[End of TLS review]"
+    with Session(cli, driver, config, columns=columns, rows=rows) as session:
+        open_pool(session)
+        session.send(b"m")
+        screen = session.until(wait, missing=(save, end, "8048"))
+        assert_fits(screen, columns, rows)
+        session.send(b"\r" + DOWN)
+        screen = session.until(wait, changed_from=screen, missing=(save, end))
+        assert not preferences.exists()
+
+        expected = {url[i:i + 6] for url in (HK_TCP, HK_TLS) for i in range(0, len(url), 6)}
+        expected.update(("禁用明文回退", "捐赠已启用", "当前构建没有合格的捐赠 TLS 端点"))
+        expected = {"".join(fragment.split()) for fragment in expected}
+        seen = set()
+        for _ in range(125):
+            assert_fits(screen, columns, rows)
+            visible = "".join(screen.split())
+            seen.update(fragment for fragment in expected if fragment in visible)
+            if save in screen:
+                break
+            session.send(PAGE_DOWN)
+            screen = session.until(changed_from=screen)
+        else:
+            raise AssertionError("narrow TLS migration never reached its save control")
+        assert end in screen
+        assert seen == expected, f"migration rows missing before save: {expected - seen}"
+        assert not preferences.exists()
+        session.send(PAGE_UP + b"\r")
+        session.until(wait, missing=(save, end))
+        assert not preferences.exists()
+        session.send(PAGE_DOWN)
+        session.until(save, end)
+        session.send(b"\r")
+        session.until("已保存矿池默认值")
+        session.quit(chinese_ui=False)
+    assert json.loads(preferences.read_bytes())["user_pools"] == [pool_rule("strict_tls", HK_TLS)]
     assert_pool_isolated(preferences, preserved)
 
 
@@ -1121,6 +1179,7 @@ def main(cli, driver=None, supervisor=None, rejecting_helper=None):
         check_pool_declarations(cli, driver, root, saved, game)
         check_narrow_pool_review(cli, driver, root, saved, game)
         check_pool_migration(cli, driver, root, saved, game)
+        check_narrow_pool_migration(cli, driver, root, saved, game)
         check_pool_conflict(cli, driver, root, saved, game)
         if rejecting_helper:
             check_presentation_refusal(cli, driver, rejecting_helper, root, saved)

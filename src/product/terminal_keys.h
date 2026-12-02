@@ -9,6 +9,8 @@ namespace om {
 
 constexpr int kKeyUp = 0x10001, kKeyDown = 0x10002, kKeyPageUp = 0x10003, kKeyPageDown = 0x10004;
 constexpr int kKeyLeft = 0x10005, kKeyRight = 0x10006, kKeyBackTab = 0x10007, kKeyF2 = 0x10008;
+// A Windows Unicode input event that ASCII-only editors must reject. Fits the existing byte-key IPC.
+constexpr int kKeyNonAscii = 0x80;
 
 class TerminalKeyDecoder {
    public:

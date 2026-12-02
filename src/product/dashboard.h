@@ -32,7 +32,6 @@
 #include "accepted_history_view.h"
 
 #if defined(_WIN32)
-#include <conio.h>
 #include <io.h>
 #include <windows.h>
 #else
@@ -777,6 +776,34 @@ inline ColorLevel detectColorLevel() {
     return ColorLevel::Basic16;
 }
 
+#if defined(_WIN32)
+namespace dash_detail {
+inline int windowsConsoleKey(const KEY_EVENT_RECORD &event) {
+    if (!event.bKeyDown) return 0;
+    const auto character = event.uChar.UnicodeChar;
+    // Narrow console reads can change or discard Unicode, including ordinary keyboard input.
+    if (character > 127) return kKeyNonAscii;
+    const auto modifiers = event.dwControlKeyState;
+    const bool shift = (modifiers & SHIFT_PRESSED) != 0;
+    const bool ctrl = (modifiers & (LEFT_CTRL_PRESSED | RIGHT_CTRL_PRESSED)) != 0;
+    const bool alt = (modifiers & (LEFT_ALT_PRESSED | RIGHT_ALT_PRESSED)) != 0;
+    if (event.wVirtualKeyCode == VK_TAB && shift && !ctrl && !alt) return kKeyBackTab;
+    if (character) return character;
+    if (ctrl || alt) return 0;
+    switch (event.wVirtualKeyCode) {
+        case VK_UP: return kKeyUp;
+        case VK_DOWN: return kKeyDown;
+        case VK_PRIOR: return kKeyPageUp;
+        case VK_NEXT: return kKeyPageDown;
+        case VK_LEFT: return kKeyLeft;
+        case VK_RIGHT: return kKeyRight;
+        case VK_F2: return shift ? 0 : kKeyF2;
+        default: return 0;
+    }
+}
+} // namespace dash_detail
+#endif
+
 /**
  * Reads keys without blocking. Unix: the terminal is put in no-echo, no-canonical mode until destruction. Arrow and paging keys
  * come back as kKeyUp / kKeyDown / kKeyPageUp / kKeyPageDown; any other key that is not one character reads as 0.
@@ -784,7 +811,11 @@ inline ColorLevel detectColorLevel() {
 class KeyReader {
    public:
     KeyReader() {
-#if !defined(_WIN32)
+#if defined(_WIN32)
+        // The display helper's stdin is an IPC pipe. Open the attached console explicitly.
+        input_ = CreateFileW(L"CONIN$", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                             nullptr, OPEN_EXISTING, 0, nullptr);
+#else
         if (isatty(STDIN_FILENO) && tcgetattr(STDIN_FILENO, &saved_) == 0) {
             termios raw = saved_;
             raw.c_lflag &= static_cast<tcflag_t>(~(ICANON | ECHO));
@@ -795,7 +826,9 @@ class KeyReader {
 #endif
     }
     ~KeyReader() {
-#if !defined(_WIN32)
+#if defined(_WIN32)
+        if (input_ != INVALID_HANDLE_VALUE) CloseHandle(input_);
+#else
         if (active_) tcsetattr(STDIN_FILENO, TCSANOW, &saved_);
 #endif
     }
@@ -805,25 +838,17 @@ class KeyReader {
     /** The next key, or 0 when none is waiting. */
     int poll() {
 #if defined(_WIN32)
-        if (!_kbhit()) return 0;
-        const int c = _getch();
-        if (windowsPrefix_ || c == 0 || c == 0xE0) {  // preserve a prefix if the scan code arrives later
-            const int scan = windowsPrefix_ ? c : (_kbhit() ? _getch() : -1);
-            windowsPrefix_ = scan < 0;
-            if (scan < 0) return 0;
-            switch (scan) {
-                case 72: return kKeyUp;
-                case 80: return kKeyDown;
-                case 73: return kKeyPageUp;
-                case 81: return kKeyPageDown;
-                case 75: return kKeyLeft;
-                case 77: return kKeyRight;
-                case 15: return kKeyBackTab;
-                case 60: return kKeyF2;
-                default: return 0;
+        if (input_ == INVALID_HANDLE_VALUE) return 0;
+        for (int n = 0; n < 64; ++n) {
+            INPUT_RECORD record{};
+            DWORD count = 0;
+            if (!PeekConsoleInputW(input_, &record, 1, &count) || !count ||
+                !ReadConsoleInputW(input_, &record, 1, &count) || !count) return 0;
+            if (record.EventType == KEY_EVENT) {
+                if (const auto key = dash_detail::windowsConsoleKey(record.Event.KeyEvent)) return key;
             }
         }
-        return c;
+        return 0;
 #else
         if (!active_) return 0;
         const auto now = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -842,7 +867,7 @@ class KeyReader {
     bool active_ = false;
     TerminalKeyDecoder decoder_;
 #else
-    bool windowsPrefix_ = false;
+    HANDLE input_ = INVALID_HANDLE_VALUE;
 #endif
 };
 

@@ -173,5 +173,61 @@ void migration(){
     route('m');CHECK(root.poolSecurity.page==PoolSecuritySettingsPage::Review&&pool==0&&ui==0);route('\r');
     CHECK(pool==1&&ui==0&&root.dirty()&&!root.poolSecurity.dirty());
 }
+
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+void nativeMigrationViewport() {
+    PoolSecuritySettingsContext context;
+    context.migrationCandidate = PoolTlsMigrationCandidate::KryptexHkTcp7048;
+    LanguagePreferences language;
+    language.language = "zh-Hans";
+    language.textOrder = TerminalTextOrder::Logical;
+    PoolSecuritySettingsPanel panel;
+    panel.open({}, context);
+    unsigned saves = 0;
+    const auto save = [&](const PoolSecurityPreferences &value, std::string *) {
+        ++saves;
+        CHECK(value.users.front().tlsUrl == "stratum+ssl://prl-hk.kryptex.network:8048");
+        return true;
+    };
+    const auto render = [&] { return panel.renderNative(20, 12, ColorLevel::None, language).value_or(""); };
+    const auto canSave = [](const std::string &frame) { return frame.find("[Enter] 保存") != frame.npos; };
+    panel.key('m', save, true);
+    const auto first = render();
+    CHECK(!first.empty() && !canSave(first));
+    for (int i = 0; i < 32; ++i) panel.key(kKeyPageDown, save, true);
+    CHECK(panel.reviewOffset > 0 && panel.reviewOffset < 12);
+    panel.key('\r', save, true);
+    CHECK(saves == 0);
+
+    auto frame = render();
+    for (int i = 0; i < 64 && !canSave(frame); ++i) {
+        for (int page = 0; page < 12; ++page) panel.key(kKeyPageDown, save, true);
+        frame = render();
+    }
+    CHECK(canSave(frame) && frame.find("[End of TLS review]") != frame.npos);
+    panel.key(kKeyPageUp, save, true);
+    panel.key('\r', save, true);
+    CHECK(saves == 0);
+    CHECK(!canSave(render()));
+    panel.key(kKeyPageDown, save, true);
+    CHECK(canSave(render()));
+    panel.key('\r', save, true);
+    CHECK(saves == 1 && !panel.dirty());
 }
-int main(){const auto dir=std::filesystem::path(makeScratchDir("pool-security"));urls();declarations();fallback();storage(dir);panel(dir);migration();std::error_code ec;std::filesystem::remove_all(dir,ec);return finishTests("native independent pool-security declarations (no network/mining)");}
+#endif
+}
+int main() {
+    const auto dir = std::filesystem::path(makeScratchDir("pool-security"));
+    urls();
+    declarations();
+    fallback();
+    storage(dir);
+    panel(dir);
+    migration();
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+    nativeMigrationViewport();
+#endif
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+    return finishTests("native independent pool-security declarations (no network/mining)");
+}

@@ -238,7 +238,7 @@ std::string frame(const ScreenRows &header, const ScreenRows &body, const Screen
 
 std::optional<std::string> PoolSecuritySettingsPanel::renderNative(int columns, int rows, ColorLevel color,
                                                                    const LanguagePreferences &preferences) const {
-    nativeViewportPage_.reset();
+    clearNativeViewport();
     if (rows == 1) return std::nullopt;
     const NativeSettingsText layout(preferences, columns, color);
     const auto limit = rows > 0 ? static_cast<std::size_t>(rows - 1) : std::size_t(1024);
@@ -251,6 +251,7 @@ std::optional<std::string> PoolSecuritySettingsPanel::renderNative(int columns, 
     }
     const bool editing = page == PoolSecuritySettingsPage::Edit;
     const bool reviewing = page == PoolSecuritySettingsPage::Review;
+    const bool reviewingMigration = reviewing && migrationDraft();
     const bool browsing = page == PoolSecuritySettingsPage::Browse;
     if (rows > 0 && rows < 12) {
         if (!appendPanel(layout, header, PanelKey::ShortTitle, Tone::Canary) ||
@@ -313,17 +314,18 @@ std::optional<std::string> PoolSecuritySettingsPanel::renderNative(int columns, 
         const bool narrowReview = columns < 38;
         if (!(narrowReview ? layout.append(header, "审阅矿池 TLS 声明", Tone::Canary) :
             appendPanel(layout, header, PanelKey::ReviewHeading, Tone::Canary))) return std::nullopt;
-        if (migrationDraft()) {
+        if (reviewingMigration) {
             if (!appendMigration(layout, body, MigrationKey::Heading, {}, Tone::Canary) ||
                 !appendMigration(layout, body, MigrationKey::Source,
                                  {invariant("endpoint", poolTlsMigrationSource(context.migrationCandidate))}) ||
                 !appendMigration(layout, body, MigrationKey::Target,
                                  {invariant("endpoint", poolTlsMigrationTarget(context.migrationCandidate))}) ||
                 !appendMigration(layout, body, MigrationKey::Fallback) ||
-                !appendMigration(layout, body, MigrationKey::Preserved)) return std::nullopt;
+                !appendMigration(layout, body, MigrationKey::Preserved) ||
+                !appendLaunchConditions(layout, body, draft, context)) return std::nullopt;
         }
         if (!appendSession(layout, body, context) ||
-            !appendLaunchConditions(layout, body, draft, context) ||
+            (!reviewingMigration && !appendLaunchConditions(layout, body, draft, context)) ||
             !appendPanel(layout, body, PanelKey::NoDowngrade) ||
             !appendPanel(layout, body, PanelKey::PlaintextExposure, Tone::Amber)) return std::nullopt;
         if (active.users.size() > draft.users.size() &&
@@ -341,9 +343,13 @@ std::optional<std::string> PoolSecuritySettingsPanel::renderNative(int columns, 
             (narrowReview && !appendPanel(layout, body, PanelKey::ReviewHeading)) ||
             !appendPanel(layout, body, context.running ? PanelKey::CurrentUnchanged : PanelKey::NoSessionNetwork) ||
             !layout.append(body, "保存声明不代表端点已经验证。捐赠 TLS 需要独立的固定端点和严格 TLS 声明。") ||
-            !appendPanel(layout, body, PanelKey::EndMarker) ||
-            !appendControls(layout, footer, {{"[Up/Down]", "滚动"}, {"[PgUp/PgDn]", "翻页"}, {"[Enter]", "保存"},
-                                             {"[Esc]", "编辑"}, {"[Q]", "停止"}})) return std::nullopt;
+            !appendPanel(layout, body, PanelKey::EndMarker)) return std::nullopt;
+        if (reviewingMigration) {
+            if (!appendControls(layout, footer, {{"[Up/Down]", "滚动"}, {"[PgUp/PgDn]", "翻页"},
+                                                 {"[Esc]", "编辑"}, {"[Q]", "停止"}}) ||
+                !layout.append(footer, "滚至末尾后保存。")) return std::nullopt;
+        } else if (!appendControls(layout, footer, {{"[Up/Down]", "滚动"}, {"[PgUp/PgDn]", "翻页"}, {"[Enter]", "保存"},
+                                                    {"[Esc]", "编辑"}, {"[Q]", "停止"}})) return std::nullopt;
     } else {
         if (!appendSession(layout, body, context)) return std::nullopt;
         const NativeSettingsText indented(preferences, columns - 2, color);
@@ -374,6 +380,8 @@ std::optional<std::string> PoolSecuritySettingsPanel::renderNative(int columns, 
     }
 
     const auto noticeText = [&](bool compact) {
+        if (editing && unsupportedInput_)
+            return std::string(compact ? "仅限 ASCII。Esc 重输。" : "输入仅支持 ASCII 字符。按 Esc 后重新输入。");
         auto text = saveStatus(saveNotice, compact);
         if (!text.empty()) return text;
         if (saveConfirmed)
@@ -407,9 +415,20 @@ std::optional<std::string> PoolSecuritySettingsPanel::renderNative(int columns, 
 
     std::size_t first = 0;
     if (reviewing) {
-        reviewMaximum_ = static_cast<unsigned>(body.size() > budget ? body.size() - budget : 0);
-        reviewOffset = std::min(reviewOffset, reviewMaximum_);
+        if (reviewingMigration && nativeMigrationWidth_ != columns) {
+            nativeMigrationWidth_ = columns;
+            reviewOffset = 0;
+        }
+        const auto maximum = static_cast<unsigned>(body.size() > budget ? body.size() - budget : 0);
+        reviewOffset = std::min(reviewOffset, maximum);
         first = reviewOffset;
+        // A burst of scroll keys may advance only past rows already rendered at this width.
+        reviewMaximum_ = reviewingMigration ? (std::min)(maximum, reviewOffset + static_cast<unsigned>(budget)) : maximum;
+        if (reviewingMigration && reviewOffset == maximum) {
+            footer.pop_back();
+            if (!appendControls(layout, footer, {{"[Enter]", "保存"}})) return std::nullopt;
+            nativeMigrationAtEnd_ = true;
+        }
     } else if (browsing) {
         browseMaximum_ = static_cast<unsigned>(body.size() > budget ? body.size() - budget : 0);
         browseOffset = std::min(browseOffset, browseMaximum_);
