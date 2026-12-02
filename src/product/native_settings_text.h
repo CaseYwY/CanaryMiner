@@ -9,12 +9,15 @@ namespace om {
 // Only called from an admitted interactive terminal.
 bool nativeSettingsTerminalUsable();
 bool canRenderChineseSettings(const LanguagePreferences &preferences);
-std::optional<std::string> renderNativeLanguagePending(const LanguagePreferences &preferences,
-                                                       int columns, int rows, ColorLevel color);
+std::optional<std::string> renderNativeSettingsPending(const LanguagePreferences &preferences,
+                                                       int columns, int rows, ColorLevel color, bool language);
+std::optional<std::string> renderNativeSettingsConflict(const LanguagePreferences &preferences,
+                                                        int columns, int rows, ColorLevel color);
 
 class NativeSettingsText {
 public:
     NativeSettingsText(const LanguagePreferences &preferences, int columns, ColorLevel color);
+    const TerminalTextPolicy &policy() const { return policy_; }
 
     bool append(std::vector<std::string> &rows, std::vector<TerminalSegment> text) const;
     bool append(std::vector<std::string> &rows, std::string text, Tone tone = Tone::Plain) const;

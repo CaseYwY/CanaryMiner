@@ -112,14 +112,25 @@ class PreferencesSettings {
     std::string render(int columns,int rows,ColorLevel color)const{
         if(owner_.foreignCaller())return "Preferences unavailable for this caller.\n";
 #if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
-        if (ticket_ && panel_.language.visible && context.language.nativeTerminal &&
+        if (ticket_ && (panel_.language.visible || pendingPresentationSave_) && context.language.nativeTerminal &&
             canRenderChineseSettings(context.language.requested)) {
-            if (auto frame = renderNativeLanguagePending(context.language.requested, columns, rows, color))
+            if (auto frame = renderNativeSettingsPending(context.language.requested, columns, rows, color,
+                                                         panel_.language.visible))
                 return std::move(*frame);
         }
 #endif
         using namespace dash_detail;const size_t width=static_cast<size_t>(std::max(20,columns)-1);
-        if(rows>0&&(rows<12||(columns<40&&rows<20))){originalEnd_=currentEnd_=false;return "Preferences\nNOT Saved\nResize for review\nQ/^C Stop\nEsc Cancel/Back\n";}
+        if(rows>0&&(rows<12||(columns<40&&rows<20))){
+            originalEnd_=currentEnd_=false;
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+            if (!ticket_ && view_.uncertain && view_.uncertain->kind == PreferencesKind::Ui &&
+                context.language.nativeTerminal && canRenderChineseSettings(context.language.requested)) {
+                if (auto frame = renderNativeSettingsConflict(context.language.requested, columns, rows, color))
+                    return std::move(*frame);
+            }
+#endif
+            return "Preferences\nNOT Saved\nResize for review\nQ/^C Stop\nEsc Cancel/Back\n";
+        }
         std::vector<std::string> header,footer,body;
         header.push_back(ticket_?"Preferences PENDING - NOT Saved":"Preferences UNKNOWN - NOT Saved");
         if(ticket_){header.push_back("One immutable request; edits/navigation held. Worker control continues.");footer={"Q/^C Stop; Esc Cancel"};}
@@ -149,6 +160,9 @@ class PreferencesSettings {
   private:
     PreferencesOwner &owner_;SettingsPanel &panel_;PreferencesOwnerSnapshot view_;
     PreferencesSettingsContext pendingContext_;uint64_t ticket_=0,submittedUtc_=0,submittedMono_=0;
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+    bool pendingPresentationSave_ = false;
+#endif
     bool inspecting_=false,reveal_=false,currentData_=false,acknowledged_=false;
     RuntimeSettingsSection runtimeSection_=RuntimeSettingsSection::Controls;
     size_t offset_=0;mutable size_t rowBytes_=1;mutable bool originalEnd_=false,currentEnd_=false;
@@ -178,6 +192,9 @@ class PreferencesSettings {
             const auto result=operation==PreferencesOperation::Load?owner_.load(kind):owner_.save(kind,review,document);
             if(result.status!=PreferencesAdmission::Queued){notice("Preference request unavailable; no operation admitted. Wait for readiness or explicitly reopen after workers stop.");return false;}
             pendingContext_=std::move(frozen);ticket_=result.ticket;inspecting_=inspecting;
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+            pendingPresentationSave_ = kind == PreferencesKind::Ui && operation == PreferencesOperation::Save;
+#endif
             if(kind==PreferencesKind::Runtime&&!inspecting)
                 runtimeSection_=panel_.runtimeSection();
             receipt_.reset();view_=owner_.snapshot();notice("Preference operation QUEUED; NOT Saved. No duplicate request or automatic retry.", LanguageSettingsNotice::Queued);return true;

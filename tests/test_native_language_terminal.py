@@ -33,10 +33,13 @@ ZH_DASHBOARD_DETAILS = "最近错误："
 ZH_DASHBOARD_LOG = "矿工输出（已脱敏）"
 ZH_DASHBOARD_SETTINGS = "[S] 设置"
 ZH_DASHBOARD_QUIT = "[Q] 停止"
+ZH_PRESENTATION_SAVED = "显示更改已生效"
+DONATION_LINK = "https://github.com/CaseYwY/CanaryMiner#developer-donation"
 DASHBOARD_LOG_LINE = "GPU 0: Accepted +1 / Error"
 UNICODE_DEVICE = "显卡测试一二三四五六"
 RIGHT = b"\x1b[C"
 LEFT = b"\x1b[D"
+DOWN = b"\x1b[B"
 PAGE_UP = b"\x1b[5~"
 PAGE_DOWN = b"\x1b[6~"
 ESCAPE = b"\x1b"
@@ -196,11 +199,12 @@ class Session:
     def send(self, keys):
         self.terminal.send(keys)
 
-    def until(self, *labels, missing=()):
+    def until(self, *labels, missing=(), changed_from=None):
         deadline = time.monotonic() + TIMEOUT
         while True:
             screen = self.terminal.screen().decode("utf-8")
-            if all(label in screen for label in labels) and all(label not in screen for label in missing):
+            if (screen != changed_from and all(label in screen for label in labels)
+                    and all(label not in screen for label in missing)):
                 assert "\ufffd" not in screen, repr(screen)
                 return screen
             if self.terminal.process.poll() is not None or time.monotonic() >= deadline:
@@ -247,6 +251,146 @@ def make_config(directory):
     return path, state / "language-preferences.json"
 
 
+def check_presentation(cli, driver, root, saved_language):
+    config, language = make_config(root / "presentation settings")
+    language.write_bytes(saved_language)
+    ui = language.parent / "ui-preferences.json"
+    original_config = config.read_bytes()
+    display_edits = b"\t" + (b" " + DOWN) * 3 + b" "
+    details_edits = (b" " + DOWN) * 4 + b" "
+    log_edits = (b" " + DOWN) * 6 + b" "
+
+    with Session(cli, driver, config) as session:
+        session.until(ZH_SETTINGS, "< 显示 >", "显示刷新 < 500 ms >", "终端颜色 [x]", "近期事件 [x]",
+                      "显示捐助链接 [ ]", "显示刷新不会改变采样", "NO_COLOR")
+        session.send(display_edits)
+        session.until("> 显示捐助链接 [x]")
+
+        # Move left across Log and Details to Privacy, then edit the adjacent groups in order.
+        session.send(LEFT * 3)
+        session.until("< 隐私 >", "> 隐藏 worker 标签 [ ]", "它不会匿名化日志、API 和文件。")
+        session.send(b" " + RIGHT)
+        session.until("< 详情 >", "> 详情页 [x]", "设备标识 [x]", "矿池状态 [x]", "重启次数 [x]",
+                      "最近错误 [x]", "主界面的安全/状态始终可见。")
+        session.send(details_edits + RIGHT)
+        session.until("< 日志 >", "> 日志页 [x]", "级别 < 全部 >", "包含未分类 [x]", "显示记录数 < 200 >",
+                      "显示观察时间 [ ]", "时间格式 < UTC HH:MM:SS >", "跟随新输出 [x]",
+                      "原始日志级别：未分类", "关闭仅冻结此视图，不停止数据采集。")
+        session.send(log_edits)
+        session.until("> 跟随新输出 [ ]")
+
+        session.send(b"v")
+        session.until("[Enter/F2] 保存", "显示刷新：500 ms -> 1000 ms", "终端颜色：开启 -> 关闭",
+                      "近期事件：开启 -> 关闭", "隐藏 worker 标签：关闭 -> 开启", "显示捐助链接: 关闭 -> 开启",
+                      "详情页：开启 -> 关闭", "日志页：开启 -> 关闭", "详情设备标识：开启 -> 关闭",
+                      "详情矿池状态：开启 -> 关闭", "详情重启次数：开启 -> 关闭", "详情错误：开启 -> 关闭",
+                      "未分类日志：开启 -> 关闭", "日志时间戳：关闭 -> 开启", "ISO UTC 时间：关闭 -> 开启",
+                      "日志跟随：开启 -> 关闭", "日志级别：全部 -> 警告/错误", "日志记录数：200 -> 25",
+                      missing=("Display refresh:", "以下变更明细使用英文"))
+        assert not ui.exists(), "entering Review wrote the display draft"
+        session.send(b"\r")
+        session.until(ZH_SETTINGS, ZH_PRESENTATION_SAVED, "> 跟随新输出 [ ]")
+        session.quit()
+
+    saved_ui = ui.read_bytes()
+    assert json.loads(saved_ui) == {
+        "schema_version": 2, "refresh_ms": 1000, "show_events": False, "hide_worker": True, "color": False,
+        "show_donation_link": True, "details_enabled": False, "details_identity": False, "details_pool": False,
+        "details_restarts": False, "details_errors": False, "log_enabled": False, "log_severity": 1,
+        "log_unclassified": False, "log_rows": 25, "log_timestamps": True, "log_iso_time": True,
+        "log_follow": False,
+    }
+
+    # The same saved draft is editable through the ordinary English fallback.
+    with Session(cli, driver, config, ("--ascii-ui",)) as session:
+        session.until(EN_SETTINGS, "1000 ms >", "Donation link [x]", missing=(ZH_SETTINGS,))
+        session.send(LEFT + b"\t" + DOWN + b" v")
+        session.until("Log level: warnings/errors -> errors", missing=("日志级别",))
+        assert ui.read_bytes() == saved_ui
+        session.quit(ascii_only=True)
+
+    assert config.read_bytes() == original_config
+    assert language.read_bytes() == saved_language
+    for name in ("runtime-preferences.json", "pool-security-preferences.json"):
+        assert not (language.parent / name).exists(), f"display settings touched {name}"
+
+    narrow_config, narrow_language = make_config(root / "narrow presentation settings")
+    narrow_language.write_bytes(saved_language)
+    columns, rows = 40, 13
+    with Session(cli, driver, narrow_config, columns=columns, rows=rows) as session:
+        assert_fits(session.until(ZH_SETTINGS, "显示刷新 < 500 ms >"), columns, rows)
+        session.send(display_edits)
+        assert_fits(session.until("> 显示捐助链接 [x]"), columns, rows)
+        session.send(b"v")
+        assert_fits(session.until("[Enter/F2] 保存", "显示刷新：500 ms -> 1000 ms"), columns, rows)
+        session.send(PAGE_DOWN)
+        assert_fits(session.until("[Enter/F2] 保存", "终端颜色：开启 -> 关闭", missing=("显示刷新：",)), columns, rows)
+        session.send(PAGE_UP)
+        assert_fits(session.until("[Enter/F2] 保存", "显示刷新：500 ms -> 1000 ms"), columns, rows)
+        session.send(ESCAPE)
+        session.until("> 显示捐助链接 [x]")
+        session.send(ESCAPE)
+        session.until("未保存的更改", "[D]")
+        session.send(b"d")
+        session.terminal.finish()
+
+    columns, rows = 28, 12
+    review_labels = (
+        "显示刷新", "终端颜色", "近期事件", "隐藏 worker 标签", "显示捐助链接", "详情页", "日志页", "详情设备标识",
+        "详情矿池状态", "详情重启次数", "详情错误", "未分类日志", "日志时间戳", "ISO UTC 时间", "日志跟随",
+        "日志级别", "日志记录数",
+    )
+    with Session(cli, driver, narrow_config, columns=columns, rows=rows) as session:
+        session.until(ZH_SETTINGS, "< 显示 >")
+        session.send(display_edits + LEFT * 3 + b" " + RIGHT + details_edits + RIGHT + log_edits + b"v")
+        screen = session.until("[Enter/F2] 保存", review_labels[0])
+        seen = set()
+        for _ in review_labels:
+            assert_fits(screen, columns, rows)
+            seen.update(label for label in review_labels if label in screen)
+            if review_labels[-1] in seen:
+                break
+            session.send(PAGE_DOWN)
+            screen = session.until("[Enter/F2] 保存", changed_from=screen)
+        assert seen == set(review_labels), f"review skipped: {set(review_labels) - seen}"
+        session.quit()
+
+    narrow_ui = narrow_language.parent / "ui-preferences.json"
+    assert not narrow_ui.exists(), "leaving narrow review saved the display draft"
+    columns, rows = 20, 12
+    with Session(cli, driver, narrow_config, columns=columns, rows=rows) as session:
+        session.until("< 显示 >")
+        session.send(LEFT + b"\t" + DOWN * 5)
+        assert_fits(session.until("> 时间格式", "UTC HH:MM:SS"), columns, rows)
+        session.send(b" v")
+        assert_fits(session.until("[Enter/F2] 保存", "ISO UTC", "关闭", "开启"), columns, rows)
+        assert not narrow_ui.exists()
+        session.send(b"\r")
+        assert_fits(session.until("> 时间格式", "ISO UTC", "已保存。"), columns, rows)
+        session.quit(chinese_ui=False)
+    saved_narrow = json.loads(narrow_ui.read_bytes())
+    assert saved_narrow["log_iso_time"] is True
+
+    # An independent write after opening Review invalidates the original save receipt.
+    with Session(cli, driver, narrow_config, columns=columns, rows=rows) as session:
+        session.until("< 显示 >")
+        session.send(LEFT + b"\t" + DOWN * 5 + b" v")
+        session.until("[Enter/F2] 保存", "ISO UTC", "开启", "关闭")
+        external = json.dumps(dict(saved_narrow, refresh_ms=250)).encode("utf-8")
+        narrow_ui.write_bytes(external)
+        session.send(b"\r")
+        conflict = ("保存未确认。", "请放大窗口以检查。", "[Q]", "[Esc]")
+        hidden = ("已保存。", "[Enter/F2]", "ISO UTC")
+        assert_fits(session.until(*conflict, missing=hidden), columns, rows)
+        assert narrow_ui.read_bytes() == external
+        session.send(b"\r")
+        session.until(*conflict, missing=hidden)
+        session.send(ESCAPE)
+        session.terminal.finish()
+    assert narrow_ui.read_bytes() == external
+    assert narrow_language.read_bytes() == saved_language
+
+
 def check_dashboard(cli, driver, supervisor, root, saved):
     config, preferences = make_config(root / "dashboard")
     preferences.write_bytes(saved)
@@ -265,6 +409,17 @@ def check_dashboard(cli, driver, supervisor, root, saved):
         session.send(b"m")
         session.until(ZH_DASHBOARD_HARDWARE, ZH_DASHBOARD_SETTINGS)
 
+        session.send(b"s")
+        session.until(ZH_SETTINGS, "显示捐助链接 [ ]", missing=(DONATION_LINK,))
+        session.send(b"\t" + DOWN * 3 + b" v")
+        session.until("[Enter/F2] 保存", "显示捐助链接: 关闭 -> 开启")
+        ui = preferences.parent / "ui-preferences.json"
+        assert not ui.exists()
+        session.send(b"\r")
+        session.until(ZH_PRESENTATION_SAVED, "> 显示捐助链接 [x]")
+        assert json.loads(ui.read_bytes())["show_donation_link"] is True
+        session.send(ESCAPE)
+        session.until(ZH_DASHBOARD_HARDWARE, ZH_DASHBOARD_SETTINGS, DONATION_LINK)
         session.send(b"s")
         session.open_language("> 语言 ID：zh-Hans", chinese=True)
         session.send(LEFT + b"v")
@@ -446,12 +601,14 @@ def main(cli, driver=None, supervisor=None):
         assert json.loads(preferences.read_bytes()) == expected
         for name in ("ui-preferences.json", "runtime-preferences.json", "pool-security-preferences.json"):
             assert not (preferences.parent / name).exists(), f"language editor touched {name}"
+        check_presentation(cli, driver, root, saved)
         if supervisor:
             check_dashboard(cli, driver, supervisor, root, saved)
 
     terminal = "Windows ConPTY" if driver else "Linux PTY"
     dashboard = " and localized Dashboard navigation, narrow frames, log preservation, and S entry" if supervisor else ""
-    print(f"{terminal}: language save/relaunch, ASCII recovery, unsupported presentation, narrow review/leave, formatting isolation{dashboard} passed")
+    print(f"{terminal}: language save/relaunch, ASCII recovery, unsupported presentation, narrow review/leave, "
+          f"formatting isolation, display preference review and persistence{dashboard} passed")
 
 
 if __name__ == "__main__":
