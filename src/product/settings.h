@@ -386,7 +386,7 @@ class SettingsPanel {
         if(energyReview.visible)return energyReview.render(columns,rows,color);
         if(tariff.visible){
 #if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
-            if(chinese&&!tariff.comparisonVisible()){
+            if(chinese){
                 if(auto localized=tariff.renderNative(columns,rows,color,presentation->requested))return std::move(*localized);
                 tariff.clearNativeReviewFrame();
                 return u8"\u7535\u4ef7\u7533\u62a5\n\u8bf7\u653e\u5927\u7ec8\u7aef\u3002\n[Q] \u505c\u6b62\n";

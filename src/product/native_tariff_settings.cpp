@@ -82,9 +82,13 @@ bool TariffSettingsPanel::appendNativeNotice(const NativeSettingsText &text, Lin
 
 std::optional<std::string> TariffSettingsPanel::renderNative(int columns, int rows, ColorLevel color,
                                                             const LanguagePreferences &preferences) const {
+    if (comparisonVisible()) {
+        clearNativeReviewFrame();
+        return comparison_.renderNative(columns, rows, color, preferences);
+    }
     prepareNativeReviewFrame(columns, rows);
     auto previous = nativeReviewDelivery_.beginFrame();
-    if (comparisonVisible() || rows == 1) return std::nullopt;
+    if (rows == 1) return std::nullopt;
 
     // Keep even a very large terminal viewport within the bounded console-output message.
     const int layoutColumns = (std::min)(columns, 320);

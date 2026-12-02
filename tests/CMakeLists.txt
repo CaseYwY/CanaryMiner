@@ -1720,6 +1720,9 @@ add_test(NAME energy_history_crash COMMAND ${Python3_EXECUTABLE} -B ${R}/tests/t
 set_tests_properties(energy_history_crash PROPERTIES TIMEOUT 45)
 add_executable(test_tariff_declaration ${R}/tests/test_tariff_declaration.cpp)
 target_link_libraries(test_tariff_declaration PRIVATE canary_economics)
+if(CANARY_ENABLE_NATIVE_SETTINGS_LANGUAGE)
+  target_link_libraries(test_tariff_declaration PRIVATE canary_native_settings_language)
+endif()
 if(MSVC)
   target_compile_options(test_tariff_declaration PRIVATE /W3 /utf-8 /wd4996)
 else()
@@ -2422,6 +2425,12 @@ if(CANARY_ENABLE_NATIVE_SETTINGS_LANGUAGE)
       --supervisor $<TARGET_FILE:test_native_language_supervisor> --tariff-declaration-settings
       --tariff-example ${R}/config/tariff-declaration.example.json)
   set_tests_properties(native_tariff_declaration_terminal PROPERTIES TIMEOUT 180)
+  add_test(NAME native_whole_meter_comparison_terminal
+    COMMAND ${Python3_EXECUTABLE} -B ${R}/tests/test_native_language_terminal.py
+      $<TARGET_FILE:test_pearl_native_language_cli_host> ${native_language_test_driver}
+      --supervisor $<TARGET_FILE:test_native_language_supervisor> --whole-meter-comparison
+      --tariff-example ${R}/config/tariff-declaration.example.json)
+  set_tests_properties(native_whole_meter_comparison_terminal PROPERTIES TIMEOUT 150)
 endif()
 
 # Exact actual CLI entry, with a test-only caller that records its return before Windows CRT console detachment.

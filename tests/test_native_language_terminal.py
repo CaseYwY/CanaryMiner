@@ -6,6 +6,7 @@ Pass --rejecting-preferences-helper with the optional typed save-refusal fixture
 Use --manual-reference-settings for the offline price reference workflow.
 Use --electricity-settings for the session-energy and local tariff workflow.
 Use --tariff-declaration-settings --tariff-example PATH for the combined tariff declaration workflow.
+Use --whole-meter-comparison --tariff-example PATH for offline whole-meter comparisons.
 Use --energy-authorization-settings for the persistence authorization workflow.
 The test uses private configuration and state without any external market or energy providers.
 """
@@ -74,6 +75,8 @@ ZH_ELECTRICITY_SAVED = "已保存。供下次明确启动时使用。"
 ZH_ELECTRICITY_DASHBOARD = "会话 GPU 板卡耗电量与申报电费参考"
 EN_TARIFF_DECLARATION = "Combined tariff / declared opening"
 ZH_TARIFF_DECLARATION = "组合费率／声明期初状态"
+EN_TARIFF_COMPARISON = "Whole-meter comparison | HYPOTHETICAL"
+ZH_TARIFF_COMPARISON = "整表电价比较｜假设情景"
 ZH_TARIFF_REVIEW = "仅审阅 tariff-declaration.json"
 ZH_TARIFF_END = "[电价申报审阅结束]"
 ZH_TARIFF_SUBMIT = "[Enter/F2] 保存声明"
@@ -1850,9 +1853,10 @@ def check_tariff_save(cli, driver, root, example):
         session.send(DOWN * 2)
         session.until(f"> source_reference：{tariff_json(changed[0])}", join_rows=True)
         session.send(b"p")
-        session.until("Whole-meter comparison | HYPOTHETICAL", missing=(ZH_TARIFF_DECLARATION,))
+        session.until(ZH_TARIFF_COMPARISON, missing=(ZH_TARIFF_DECLARATION, EN_TARIFF_COMPARISON))
         session.send(ESCAPE)
         session.until(ZH_TARIFF_DECLARATION)
+        wait_for_terminal_repaint(session)
         session.quit()
     assert declaration.read_bytes() == saved
     assert_tariff_isolated(declaration, protected)
@@ -2047,6 +2051,259 @@ def tariff_declaration_settings(cli, driver, supervisor, example):
     terminal = "Windows ConPTY" if driver else "Linux PTY"
     running = ", frozen Dashboard" if supervisor else ""
     print(f"{terminal}: localized tariff declaration, exact review, fresh confirmation, receipts, ASCII fallback{running} passed")
+
+
+COMPARISON_RESULTS = (
+    "不挖矿剩余电费：0.270000 USD",
+    "挖矿剩余电费：1.080000 USD",
+    "差额（挖矿 − 不挖矿）：0.810000 USD",
+)
+COMPARISON_INVALID_WATTS = "请输入两个非负瓦数。"
+
+
+def make_comparison_fixture(directory, example, *, scenario="standard", running=False):
+    now = int(time.time())
+    key = "synthetic-comparison-running"
+    electricity = electricity_preferences(
+        collect_energy=running, exclusions_acknowledged=running, confirmed_utc=now - 60,
+        rule_model="saved_unit_price_plan", session_tariff_key=key,
+    ) if running else None
+    config, declaration, protected = make_tariff_environment(directory, electricity)
+    model = json.loads(example.read_bytes())
+    model["confirmed_utc"] = now - 60
+    begin, end = (now - 3600) * 1000, (now + 3600) * 1000
+    model["plan"].update(key=key, tiers="none", cycle_charge="0", subtotal_multiplier="1")
+    revision = model["plan"]["revisions"][0]
+    revision.update(begin_utc_ms=begin, end_utc_ms=end, published_utc_ms=begin, time_mode="constant",
+                    base_rate_per_kwh="0.27", charge_per_civil_day="0", calendar=[], dynamic=[], bands=[])
+    opening = model["opening"]
+    opening.update(cycle_begin_utc_ms=begin, cycle_end_utc_ms=end, through_utc_ms=begin)
+    if scenario == "signed":
+        model["schema_version"] = 12
+        opening["cycle_end_utc_ms"] = revision["end_utc_ms"] = begin + 3_600_000
+        revision["base_rate_per_kwh"] = "3"
+        model["plan"]["export_payment"] = {"rate_per_kwh": "1", "published_utc_ms": begin}
+        opening.update(exported_kwh="0", accrued_export_payment="0")
+    elif scenario == "apparent":
+        model["schema_version"] = 11
+        begin -= begin % 900_000
+        end = begin + 900_000
+        revision.update(begin_utc_ms=begin, end_utc_ms=end, published_utc_ms=begin, base_rate_per_kwh="1")
+        model["demand_charge"] = {
+            "window_minutes": 15, "offset_minutes": 0, "published_utc_ms": begin,
+            "rate_per_kva": "5", "power_factor_va_places": 6,
+        }
+        opening.update(cycle_begin_utc_ms=begin, cycle_end_utc_ms=end, through_utc_ms=begin, peak_demand_kva="0")
+    elif scenario == "monthly":
+        model["schema_version"] = 2
+        model["reset_policy"] = {"monthly_day": 31, "clock": model["plan"]["clock"]}
+        # Leap day to the following month end. The only price covers the remaining day in cycle one.
+        begin, through, first_end, last_end = 1709164800000, 1711756800000, 1711843200000, 1714435200000
+        revision.update(begin_utc_ms=begin, end_utc_ms=last_end, published_utc_ms=begin, time_mode="dynamic",
+                        base_rate_per_kwh="0", dynamic=[{
+                            "begin_utc_ms": through, "end_utc_ms": first_end,
+                            "published_utc_ms": begin, "rate_per_kwh": "0.2",
+                        }])
+        opening.update(cycle_begin_utc_ms=begin, cycle_end_utc_ms=first_end, through_utc_ms=through,
+                       imported_kwh="21", accrued_subtotal="2")
+    declaration.write_bytes((json.dumps(model, indent=2) + "\n").encode("ascii"))
+    protected[declaration] = declaration.read_bytes()
+    return config, declaration, protected
+
+
+def open_whole_meter_comparison(session, *, chinese=True):
+    open_tariff_declaration(session, chinese=chinese)
+    session.send(b"p")
+    title = ZH_TARIFF_COMPARISON if chinese else EN_TARIFF_COMPARISON
+    absent = EN_TARIFF_COMPARISON if chinese else ZH_TARIFF_COMPARISON
+    declaration = ZH_TARIFF_DECLARATION if chinese else EN_TARIFF_DECLARATION
+    return session.until(title, missing=(absent, declaration))
+
+
+def assert_comparison_isolated(declaration, protected, original_files):
+    assert_tariff_isolated(declaration, protected)
+    assert set(declaration.parent.iterdir()) == original_files, "whole-meter comparison changed state files"
+
+
+def check_whole_meter_comparison(cli, driver, root, example):
+    config, declaration, protected = make_comparison_fixture(root / "whole-meter", example)
+    original_files = set(declaration.parent.iterdir())
+    columns, rows = 60, 12
+    with Session(cli, driver, config, columns=columns, rows=rows) as session:
+        open_whole_meter_comparison(session)
+        session.send(b"500\t2000\r")
+        result = session.until(*COMPARISON_RESULTS, missing=(COMPARISON_INVALID_WATTS,))
+        assert_fits(result, columns, rows)
+        assert_comparison_isolated(declaration, protected, original_files)
+        session.send(b"x\r")
+        session.until(COMPARISON_INVALID_WATTS, missing=COMPARISON_RESULTS)
+        session.send(ESCAPE)
+        session.until(ZH_TARIFF_DECLARATION, missing=(ZH_TARIFF_COMPARISON,))
+        wait_for_terminal_repaint(session)
+        session.send(b"p")
+        session.until(ZH_TARIFF_COMPARISON, missing=(COMPARISON_INVALID_WATTS, *COMPARISON_RESULTS))
+        session.send(b"\r")
+        session.until(COMPARISON_INVALID_WATTS, missing=COMPARISON_RESULTS)
+        session.send(b"500\t2000\r")
+        session.until(*COMPARISON_RESULTS)
+        # Start another comparison and cancel it before returning to the declaration.
+        session.send(b"\r" + ESCAPE)
+        replaced = (ZH_TARIFF_COMPARISON, ZH_TARIFF_REVIEW, ZH_TARIFF_SAVED, *COMPARISON_RESULTS)
+        session.until(ZH_TARIFF_DECLARATION, missing=replaced)
+        wait_for_terminal_repaint(session)
+        session.until(ZH_TARIFF_DECLARATION, "> schema_version：1", missing=replaced)
+        assert_comparison_isolated(declaration, protected, original_files)
+        session.send(b"p")
+        session.until(ZH_TARIFF_COMPARISON, missing=COMPARISON_RESULTS)
+        session.quit()
+    assert_comparison_isolated(declaration, protected, original_files)
+
+    with Session(cli, driver, config, ("--ascii-ui",)) as session:
+        open_whole_meter_comparison(session, chinese=False)
+        session.send(b"500\t2000\r")
+        session.until("0.270000 USD", "1.080000 USD", "Difference (with - without): 0.810000 USD")
+        session.quit(ascii_only=True)
+    assert_comparison_isolated(declaration, protected, original_files)
+
+
+def check_signed_whole_meter_comparison(cli, driver, root, example):
+    config, declaration, protected = make_comparison_fixture(root / "signed whole-meter", example, scenario="signed")
+    original_files = set(declaration.parent.iterdir())
+    with Session(cli, driver, config) as session:
+        open_whole_meter_comparison(session)
+        session.send(b"-1000\t+1000\r")
+        session.until("不挖矿净额：-1.000000 USD", "挖矿净额：3.000000 USD",
+                      "差额（挖矿 − 不挖矿）：4.000000 USD")
+        session.quit()
+    assert_comparison_isolated(declaration, protected, original_files)
+
+
+def check_long_whole_meter_comparison(cli, driver, root, example):
+    config, declaration, protected = make_comparison_fixture(root / "long whole-meter", example, scenario="signed")
+    model = json.loads(declaration.read_bytes())
+    model["plan"]["revisions"][0]["base_rate_per_kwh"] = str(10**37)
+    declaration.write_bytes((json.dumps(model, indent=2) + "\n").encode("ascii"))
+    protected[declaration] = declaration.read_bytes()
+    original_files = set(declaration.parent.iterdir())
+    # At 1000 and 2000 kWh, the two exact totals and their difference use all 48 amount characters.
+    without_mining = f"{10**40}.000000 USD"
+    with_mining = f"{2 * 10**40}.000000 USD"
+    difference = "差额（挖矿 − 不挖矿）："
+    paging = "[PgUp/PgDn]"
+    inputs = ("不挖矿（净 W）：1000000", "> 挖矿（净 W）：2000000")
+    columns, rows = 60, 12
+    with Session(cli, driver, config, columns=columns, rows=rows) as session:
+        open_whole_meter_comparison(session)
+        session.send(b"1000000\t2000000\r")
+        first = session.until(*inputs, without_mining, paging, "[Esc]", "[Q]", missing=(difference,))
+        assert_fits(first, columns, rows)
+        session.send(PAGE_DOWN)
+        last = session.until(difference, without_mining, with_mining, paging, "[Esc]", "[Q]", changed_from=first)
+        assert_fits(last, columns, rows)
+        assert last.count(without_mining) == 2, f"baseline and difference must both retain the exact quantity: {last!r}"
+        session.send(PAGE_UP)
+        assert session.until(*inputs, without_mining, paging, missing=(difference,), changed_from=last) == first
+        # The Linux PTY harness can change terminal dimensions after startup.
+        if isinstance(session.terminal, LinuxPty):
+            session.terminal.resize(columns, rows - 1)
+            hidden = (*inputs, without_mining, with_mining, "[Enter] 比较", paging)
+            warning = "请调整至至少 60 列和 12 行。"
+            assert_fits(session.until(warning, "[Esc]", "[Q]", missing=hidden), columns, rows - 1)
+            session.send(b"\t9\r" + PAGE_DOWN)
+            wait_for_terminal_repaint(session)
+            assert_comparison_isolated(declaration, protected, original_files)
+            session.terminal.resize(columns, rows)
+            assert session.until(*inputs, without_mining, paging, missing=(warning, difference)) == first
+            session.send(PAGE_DOWN)
+            assert session.until(difference, without_mining, with_mining, paging) == last
+        session.quit()
+    assert_comparison_isolated(declaration, protected, original_files)
+
+
+def check_apparent_whole_meter_comparison(cli, driver, root, example):
+    config, declaration, protected = make_comparison_fixture(root / "apparent whole-meter", example, scenario="apparent")
+    original_files = set(declaration.parent.iterdir())
+    guide = "输入整表 W/VA 或 W@功率因数。"
+    results = (
+        "不挖矿剩余电费：0.000000 USD",
+        "挖矿剩余电费：52.000000 USD",
+        "差额（挖矿 − 不挖矿）：52.000000 USD",
+    )
+    with Session(cli, driver, config) as session:
+        open_whole_meter_comparison(session)
+        session.until(guide)
+        session.send(b"0/0\t8000@0.8\r")
+        session.until(*results)
+        session.send(ESCAPE)
+        session.until(ZH_TARIFF_DECLARATION, missing=(ZH_TARIFF_COMPARISON,))
+        wait_for_terminal_repaint(session)
+        session.send(b"p")
+        session.until(ZH_TARIFF_COMPARISON, guide, missing=("0/0", "8000@0.8", *results))
+        session.quit()
+    assert_comparison_isolated(declaration, protected, original_files)
+
+
+def check_recurring_whole_meter_comparison(cli, driver, root, example):
+    config, declaration, protected = make_comparison_fixture(root / "recurring whole-meter", example, scenario="monthly")
+    original_files = set(declaration.parent.iterdir())
+    # The saved opening already accounts for the 2 USD accrued before this remaining day.
+    first_cycle = (
+        "不挖矿剩余电费：0.000000 USD",
+        "挖矿剩余电费：4.800000 USD",
+        "差额（挖矿 − 不挖矿）：4.800000 USD",
+    )
+    missing_price = "第 2 个周期无法比较：动态价格缺口；不向后沿用"
+    with Session(cli, driver, config) as session:
+        open_whole_meter_comparison(session)
+        session.until("周期 1/12")
+        session.send(b"0\t1000\r")
+        session.until(*first_cycle)
+        session.send(RIGHT + b"\r")
+        session.until("周期 2/12", missing_price, missing=first_cycle)
+        session.send(LEFT + b"\r")
+        session.until(*first_cycle, missing=(missing_price,))
+        session.quit()
+    assert_comparison_isolated(declaration, protected, original_files)
+
+
+def check_dashboard_whole_meter_comparison(cli, driver, supervisor, root, example):
+    config, declaration, protected = make_comparison_fixture(root / "Dashboard whole-meter", example, running=True)
+    original_files = set(declaration.parent.iterdir())
+    frozen = (
+        ZH_DASHBOARD_HARDWARE, ZH_DASHBOARD_SETTINGS, ZH_ELECTRICITY_DASHBOARD,
+        "synthetic-comparison-running", "0.27 USD/kWh",
+    )
+    with Session(cli, driver, config, ("--fixture-electricity",), columns=120, rows=55,
+                 supervisor=supervisor) as session:
+        session.until(*frozen)
+        session.send(b"s")
+        open_whole_meter_comparison(session)
+        session.send(b"500\t2000\r")
+        session.until(*COMPARISON_RESULTS)
+        session.send(b"\r" + ESCAPE)
+        session.until(ZH_TARIFF_DECLARATION, missing=(ZH_TARIFF_COMPARISON,))
+        wait_for_terminal_repaint(session)
+        session.send(ESCAPE)
+        session.until(ZH_SETTINGS, missing=(ZH_TARIFF_DECLARATION,))
+        session.send(ESCAPE)
+        session.until(*frozen, missing=COMPARISON_RESULTS)
+        session.quit()  # The fixture verifies a single synthetic worker start on exit.
+    assert_comparison_isolated(declaration, protected, original_files)
+
+
+def whole_meter_comparison(cli, driver, supervisor, example):
+    with tempfile.TemporaryDirectory(prefix="canary-native-comparison-") as temporary:
+        root = Path(temporary)
+        check_whole_meter_comparison(cli, driver, root, example)
+        check_signed_whole_meter_comparison(cli, driver, root, example)
+        check_long_whole_meter_comparison(cli, driver, root, example)
+        check_apparent_whole_meter_comparison(cli, driver, root, example)
+        check_recurring_whole_meter_comparison(cli, driver, root, example)
+        if supervisor:
+            check_dashboard_whole_meter_comparison(cli, driver, supervisor, root, example)
+    terminal = "Windows ConPTY" if driver else "Linux PTY"
+    running = ", frozen Dashboard" if supervisor else ""
+    print(f"{terminal}: localized whole-meter scenarios, exact arithmetic, cancellation, ASCII fallback{running} passed")
 
 
 def energy_authorization_config(directory):
@@ -3005,6 +3262,7 @@ if __name__ == "__main__":
     mode.add_argument("--manual-reference-settings", action="store_true")
     mode.add_argument("--electricity-settings", action="store_true")
     mode.add_argument("--tariff-declaration-settings", action="store_true")
+    mode.add_argument("--whole-meter-comparison", action="store_true")
     mode.add_argument("--energy-authorization-settings", action="store_true")
     args = parser.parse_args()
     driver = getattr(args, "driver", None)
@@ -3020,6 +3278,10 @@ if __name__ == "__main__":
         if not args.tariff_example:
             parser.error("--tariff-declaration-settings requires --tariff-example")
         tariff_declaration_settings(*entries, args.tariff_example.resolve(strict=True))
+    elif args.whole_meter_comparison:
+        if not args.tariff_example:
+            parser.error("--whole-meter-comparison requires --tariff-example")
+        whole_meter_comparison(*entries, args.tariff_example.resolve(strict=True))
     elif args.energy_authorization_settings:
         if args.installed_energy_runtime and args.energy_runtime_cli:
             parser.error("--installed-energy-runtime uses the positional CLI")

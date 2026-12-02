@@ -930,6 +930,9 @@ The allocation uses whole-minute boundaries and exact arithmetic through the cyc
 ## Compare two whole-meter scenarios
 
 Open Combined tariff from the Dashboard Settings or the idle `settings` command and press **P**.
+In the Simplified Chinese preview, the comparison shows the same saved declaration, UTC interval and exact amounts.
+Use Page Up or Page Down to read any result rows below the visible portion. Enter calculates the scenario. Esc cancels
+and returns to the declaration editor. The comparison creates no declaration or calculation file.
 Enter a constant whole-meter value for each scenario. Standard supply tariffs use import watts.
 A [kVA declaration](#charge-for-apparent-demand-in-kva) also needs apparent-power evidence.
 For a [separate export payment](#price-electricity-exports-separately), enter signed net watts.

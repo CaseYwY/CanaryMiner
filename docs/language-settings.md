@@ -47,7 +47,8 @@ the version field with the proposal intact so you can supply it before submittin
 **Electricity → Combined tariff / declared whole-meter opening** has a Chinese editor in both Settings entries.
 Review shows structured changes and the complete original and proposed declarations. Page Up and Page Down move among
 delivered viewports. Resizing restarts the review. Use a fresh **Enter** or **F2** at the last screen and wait for the
-save confirmation. The separate **P** comparison opens its existing English panel.
+save confirmation. Press **P** for the Chinese whole-meter comparison. It uses the saved declaration and displays the
+exact inputs, UTC span, currency and cost difference. Page Up and Page Down show more rows if the result exceeds the viewport.
 **Energy persistence / authorization** has a Chinese entry in both **Electricity** and **Privacy**. With energy runtime
 enabled, the panel reviews the fourteen policy and retention fields. Enrollment, confirmation and acknowledgement of
 an unknown result require explicit private reveal, full review, **Space** and **Enter**. The enrollment review shows

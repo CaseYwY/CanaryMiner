@@ -1199,6 +1199,11 @@ void apparentDemand(JsonValue draft,const std::filesystem::path &target) {
     }
     CHECK(text.find("Remaining with mining:    52.000000 USD")!=std::string::npos);
     CHECK(text.find("Difference (with - without): 52.000000 USD")!=std::string::npos);
+    comparison.close();
+    comparison.open(saved);
+    text=comparison.render(60,12,ColorLevel::None);
+    CHECK(text.find("Enter whole-meter watts/VA or watts@power_factor.")!=std::string::npos);
+    CHECK(text.find("8000@0.8")==std::string::npos&&text.find("52.000000 USD")==std::string::npos);
 
     panel.open(saved);
     enter(panel,"demand_charge");
@@ -1696,9 +1701,53 @@ void monthlyCycles(const JsonValue &original) {
     CHECK(panel.draft.find("reset_policy")->text=="explicit_cycle_only");
     CHECK(decodeTariffDeclaration(panel.draft,&decoded,&error));
 }
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+void nativeComparisonReturn(const JsonValue &original) {
+    constexpr int columns = 60, rows = 12;
+    LanguagePreferences locale;
+    locale.language = "zh-Hans";
+    locale.textOrder = TerminalTextOrder::Logical;
+    TariffSettingsPanel panel;
+    panel.open(original);
+    unsigned saveAttempts = 0;
+    const auto save = [&](const JsonValue &, std::string *) {
+        ++saveAttempts;
+        return false;
+    };
+    const auto key = [&](int value) { return panel.key(value, save, T / 1000, true); };
+    const auto render = [&] { CHECK(panel.renderNative(columns, rows, ColorLevel::None, locale).has_value()); };
+
+    render();
+    key('p');
+    CHECK(panel.comparisonVisible());
+    render();
+    CHECK(!panel.nativeReviewFrameMarker());
+    key(27);
+    CHECK(!panel.comparisonVisible());
+
+    // Inputs tagged with the preceding comparison must not act on the declaration.
+    key('v');
+    key('\r');
+    CHECK(panel.page == TariffSettingsPage::Browse && panel.field == 0 && !panel.dirty());
+    render();
+    const auto marker = panel.nativeReviewFrameMarker();
+    CHECK(marker && panel.nativeReviewNeedsInputDrain());
+    panel.observeNativeReviewFrame(marker, columns + 1, rows);
+    key('v');
+    CHECK(panel.page == TariffSettingsPage::Browse);
+
+    panel.observeNativeReviewFrame(marker, columns, rows);
+    CHECK(!panel.nativeReviewNeedsInputDrain());
+    key('v');
+    CHECK(panel.page == TariffSettingsPage::Review && !saveAttempts && !panel.dirty());
+}
+#endif
 }
 int main(int argc,char **argv){
     auto original=fixture();TariffDeclaration d;TariffProblem error;CHECK(decodeTariffDeclaration(original,&d,&error));
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+    nativeComparisonReturn(original);
+#endif
     separateTierRegisters(original);
     tierRegisterSettings(original);
     monthlyCycles(original);
