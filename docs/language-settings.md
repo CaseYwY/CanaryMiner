@@ -2,11 +2,22 @@
 
 M-I18N/M-CONFIG; R-I18N-001/002; T-I18N/T-CONFIG/T-UI/T-PRIVACY; D-103.
 
-**Native request controls, not full translation activation.** The original S settings panel and idle `canary-miner settings`
-command now expose Language with keyboard-only navigation, explicit review/save/discard and stop. This editor uses ASCII
-locale IDs and English status text only: it never byte-clips non-English autonyms through the legacy renderer. It loads no
-ICU data and calls none of the independent Unicode/number primitives. Ordinary native presentation remains **English / legacy
-per-field formatting**, even when a separately enabled development test target can use ICU.
+Press **S** in the dashboard or run `canary-miner settings` to edit language, format and layout requests. Both entries use
+keyboard navigation and explicit review, save and discard. Default builds show the English editor. The optional native
+preview adds Simplified Chinese to both Settings entries and preserves the saved schema.
+
+## Simplified Chinese preview
+
+Build from source with a private static ICU4C 79.1 prefix. Use `-DICU_ROOT=/path/to/icu`,
+`-DCANARY_ENABLE_TERMINAL_ICU=ON` and `-DCANARY_ENABLE_NATIVE_SETTINGS_LANGUAGE=ON`. With MSVC, also set
+`-DCANARY_ICU_STATIC_MSVC=ON` and use a prefix built for the same toolchain. The prefix's official `LICENSE` accompanies
+a native install. The preview sets an empty ICU data directory before initialization and uses the linked data.
+
+In Language, select `zh-Hans`, text order `logical` and direction `auto` or `ltr`. Press **V** to review and
+**Enter** to save, then restart the settings command or miner session. The Chinese navigation and editor require a UTF-8
+terminal with enough rows and columns. Other language or layout requests and `--ascii-ui` use the English interface.
+The numeric formatting requests remain separate. Dashboard metrics and specialist settings pages use their existing English
+labels. The Chinese copy is machine-assisted and still needs human review.
 
 ## Independent requests and storage
 
@@ -40,14 +51,12 @@ even saving while workers run changes neither it nor their lifecycle. Reopening 
 
 `--language ID` / `--language=ID`, `--format-locale ID` / its equals form, and the valueless `--ascii-ui` override only their own
 requested fields. Repeated options, unsupported exact IDs, empty values or a value attached to `--ascii-ui` refuse without
-echoing rejected text. They do not silently persist or become another field’s default. ASCII is a request for future native
-layout recovery, **not a claim that all current raw log/device bytes are sanitized ASCII**. Explicit requests on help/version
-and other paths visibly report legacy effective presentation on stderr without loading preferences just for those commands;
-JSON/machine output remains untranslated. Ordinary parent/idle settings also read saved requests; missing is default, and bad
-or unreadable language files emit a generic preservation/English-fallback warning without blocking mining. Language settings
-cannot bypass separate runtime/game/TLS/startup safety refusals, initiate mining, restart a worker or revive a stopped session.
+echoing rejected text. They apply to the current launch and preserve the saved file. ASCII recovers the English Settings
+interface. Help/version requests report the effective legacy presentation on stderr. Machine JSON and raw log/device
+output follow their existing formats. Ordinary parent/idle settings read saved requests independently. An absent file uses
+the defaults, and an invalid or unreadable file emits a generic preservation warning and starts with the English interface.
 
-Only thirteen common keys per pack exist so far. Non-English status stays **machine-assisted draft / not human reviewed**;
+The common catalog supplies thirteen keys per pack. Non-English status stays **machine-assisted draft / not human reviewed**;
 English source status is not independent certification. Saving a language is not full-domain coverage, maintained plural
 sentences, date/time formatting, typed colored-span integration, terminal/font/bidi/shaping/accessibility qualification or
 production deployment. Existing exact amounts, clocks, machine keys and upstream donation/protocol semantics remain unchanged.
@@ -63,7 +72,7 @@ SIGINT, frozen CLI requests and unchanged worker-start records. The initial CLI 
 forms; a minimal real-process probe distinguished them. The PTY now waits for a browse-only marker rather than a title shared
 with the review page, preventing a stale frame from authorizing a second Esc.
 
-Exact final platform counts, regressions and privacy evidence belong to the [execution ledger](architecture/execution-plan.md).
-Linux uses strict direct GCC, not Linux CMake. These are host/synthetic checks, not production CUDA/GPU/game/pool/financial or
-physical-terminal qualification. Native all-domain/typed-layout activation, complete plural/date/time messages, data-owner
-policy, real terminal/font/accessibility tests and human translation review remain separate work.
+The [execution ledger](architecture/execution-plan.md) records the original P-13e checks. The Chinese preview builds through
+CMake on Windows and Linux. Its ConPTY and PTY tests cover the idle command and the Settings entry of an inert supervisor.
+Further work covers the remaining native pages, plural and date/time messages, physical terminal fonts, accessibility,
+translation review and release qualification.

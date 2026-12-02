@@ -2338,6 +2338,49 @@ target_compile_features(test_pearl_cuda_cli_host PRIVATE cxx_std_17)
 target_include_directories(test_pearl_cuda_cli_host PRIVATE ${R}/tests/pearl_cli_stubs)
 target_compile_options(test_pearl_cuda_cli_host PRIVATE ${CANARY_CLI_FLAGS})
 
+if(CANARY_ENABLE_NATIVE_SETTINGS_LANGUAGE)
+  add_executable(test_pearl_native_language_cli_host
+    ${R}/src/core/miner.cu ${R}/src/core/registry.cu ${R}/tests/test_pearl_cli_stubs.cpp)
+  target_compile_features(test_pearl_native_language_cli_host PRIVATE cxx_std_17)
+  target_include_directories(test_pearl_native_language_cli_host PRIVATE ${R}/tests/pearl_cli_stubs)
+  target_compile_options(test_pearl_native_language_cli_host PRIVATE ${CANARY_CLI_FLAGS})
+  target_link_libraries(test_pearl_native_language_cli_host PRIVATE
+    canary_economics canary_preferences_owner canary_native_settings_language
+    $<$<PLATFORM_ID:Windows>:ws2_32> ${CMAKE_DL_LIBS})
+  add_dependencies(test_pearl_native_language_cli_host canary_preferences_worker)
+  set_target_properties(test_pearl_native_language_cli_host PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+  add_executable(test_native_language_supervisor ${R}/tests/test_product_supervisor.cpp)
+  target_compile_features(test_native_language_supervisor PRIVATE cxx_std_17)
+  target_link_libraries(test_native_language_supervisor PRIVATE
+    canary_economics canary_preferences_owner canary_native_settings_language Threads::Threads
+    $<$<PLATFORM_ID:Windows>:ws2_32> ${CMAKE_DL_LIBS})
+  add_dependencies(test_native_language_supervisor canary_preferences_worker)
+  set_target_properties(test_native_language_supervisor PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+  if(MSVC)
+    target_compile_definitions(test_native_language_supervisor PRIVATE NOMINMAX)
+    target_compile_options(test_native_language_supervisor PRIVATE /W3 /utf-8)
+  else()
+    target_compile_options(test_native_language_supervisor PRIVATE -Wall -Wextra -Werror=format)
+  endif()
+  if(WIN32)
+    add_executable(native_language_conpty ${R}/tests/native_language_conpty.cpp)
+    target_compile_features(native_language_conpty PRIVATE cxx_std_17)
+    target_compile_definitions(native_language_conpty PRIVATE NOMINMAX)
+    if(MSVC)
+      target_compile_options(native_language_conpty PRIVATE /W4 /WX /utf-8)
+    else()
+      target_compile_options(native_language_conpty PRIVATE -Wall -Wextra -Werror -municode)
+      target_link_options(native_language_conpty PRIVATE -municode)
+    endif()
+    set(native_language_test_driver $<TARGET_FILE:native_language_conpty>)
+  endif()
+  add_test(NAME native_language_terminal
+    COMMAND ${Python3_EXECUTABLE} -B ${R}/tests/test_native_language_terminal.py
+      $<TARGET_FILE:test_pearl_native_language_cli_host> ${native_language_test_driver}
+      --supervisor $<TARGET_FILE:test_native_language_supervisor>)
+  set_tests_properties(native_language_terminal PROPERTIES TIMEOUT 120)
+endif()
+
 # Exact actual CLI entry, with a test-only caller that records its return before Windows CRT console detachment.
 if(WIN32)
 add_executable(test_pearl_console_cli_host ${R}/src/core/miner.cu ${R}/src/core/registry.cu ${R}/tests/test_pearl_cli_stubs.cpp ${R}/tests/console_cli_return_fixture.cpp)

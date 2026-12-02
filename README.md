@@ -285,9 +285,10 @@ been submitted to or accepted by upstream; there is no new qualified production 
 
 **S → Language** now reviews independent [language/format/layout requests](docs/language-settings.md), stored only in
 `language-preferences.json`. `--language ID`, `--format-locale ID` and `--ascii-ui` override the current parent request
-without silently saving it. **These requests do not yet activate translations or ICU:** effective native UI remains legacy
-English with legacy per-field formatting, explicitly labelled in the editor. Bad preference files are preserved and fall
-back without blocking mining. No currency, tariff jurisdiction, timezone, asset, worker, protocol or donation choice is inferred.
+without silently saving it. An explicitly enabled native-language build can display the Settings navigation and Language
+editor in Simplified Chinese. Save `zh-Hans` with logical text order and reopen a UTF-8 terminal session. English remains
+the default, and `--ascii-ui` selects the English recovery path. Number formatting remains per-field. Bad preference files
+are preserved and fall back without blocking mining. See the [build and activation steps](docs/language-settings.md#simplified-chinese-preview).
 
 The [architecture book](docs/architecture/README.md) records requirements, modules, final income/valuation semantics, test
 families, implementation batches and open decisions. [Local accepted history](docs/accepted-history.md) now persists observed

@@ -28,6 +28,9 @@
 #include "energy_runtime_access.h"
 #include "billing_review.h"
 #include "meter_archive_settings.h"
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+#include "native_settings_text.h"
+#endif
 
 namespace om {
 
@@ -212,8 +215,20 @@ class SettingsPanel {
         return result;
     }
 
-    std::string render(int columns, int rows, ColorLevel color) const {
-        if(language.visible)return language.render(columns,rows,color);
+    std::string render(int columns, int rows, ColorLevel color,
+                       [[maybe_unused]] const LanguageSettingsContext *presentation = nullptr) const {
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+        const bool nativeTerminal = presentation && presentation->nativeTerminal;
+        const bool chinese = nativeTerminal && canRenderChineseSettings(presentation->requested);
+        if (language.visible) {
+            if (chinese) {
+                if (auto localized = language.renderNative(columns, rows, color)) return std::move(*localized);
+            }
+            return language.render(columns, rows, color, nativeTerminal);
+        }
+#else
+        if (language.visible) return language.render(columns, rows, color);
+#endif
         if(poolSecurity.visible)return poolSecurity.render(columns,rows,color);
         if(game.visible)return game.render(columns,rows,color);
         if(meterArchive.visible)return meterArchive.render(columns,rows,color);
@@ -226,6 +241,11 @@ class SettingsPanel {
         if (manual.visible) return manual.render(columns, rows, color);
         if (marketReadiness.visible) return marketReadiness.render(columns, rows, color);
         if (runtime.visible) return runtime.render(columns, rows, color);
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+        if (chinese) {
+            if (auto localized = renderNative(columns, rows, color, presentation->requested)) return std::move(*localized);
+        }
+#endif
         using namespace dash_detail;
         const size_t width = static_cast<size_t>(std::max(20, columns) - 1);
         const bool compact = rows > 0 && rows < 20;
@@ -281,6 +301,9 @@ class SettingsPanel {
     }
 
    private:
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+    std::optional<std::string> renderNative(int columns, int rows, ColorLevel color, const LanguagePreferences &) const;
+#endif
     static std::string on(bool value) { return i18n::uiFieldEnglish(value?i18n::UiFieldMessageKey::On:i18n::UiFieldMessageKey::Off); }
     static std::string level(unsigned value) { return i18n::uiFieldEnglish(value==1?i18n::UiFieldMessageKey::Warnings:value==2?i18n::UiFieldMessageKey::Errors:i18n::UiFieldMessageKey::All); }
     void change() {

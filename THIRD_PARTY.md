@@ -158,7 +158,9 @@ The full upstream 79.1 `LICENSE`, including its third-party notices, is retained
 `LICENSES/ICU-79.1.txt` (SHA-256 `e09827667e0bb3c808b2a463548ba814a5e6249b67353234d70c8dfc2bcc417d`).
 See `docs/terminal-text.md` for the exact development source/binary/corpus hashes, different Windows/Linux linkage,
 signature-authentication limitations and unqualified data-loading/deployment/terminal/font/shaping boundaries.
-The API floor is not a patch/security approval. No production miner is linked to or published with this capability.
+The optional Simplified Chinese Settings build also uses a private static ICU4C 79.1 prefix. It includes the full
+ICU license in the local install and sets an empty data directory before ICU initialization. The standard release
+profile keeps this capability off. See [Language settings](docs/language-settings.md#simplified-chinese-preview).
 
 The separate `canary_localized_format` development library uses the same explicitly selected ICU number/cardinal
 facilities after the existing exact decimal display-rounding boundary. It includes no additional external binary,

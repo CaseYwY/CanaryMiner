@@ -407,6 +407,9 @@ class Supervisor {
         if(opt_.workerFleetFactory&&(opt_.tuning||opt_.drainMs>60000)){intent_.stop();settings_.stopBillingReview();return kExitFaultLatched;}
         const bool tty=opt_.dashboard;
         if(tty)enableAnsiOnWindows();
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+        opt_.languageContext.nativeTerminal = tty && !g_asciiOnly && nativeSettingsTerminalUsable();
+#endif
         if(!startOutput()){intent_.stop();settings_.stopBillingReview();return opt_.stop&&*opt_.stop?kExitOk:kExitFaultLatched;}
         const uint64_t t0 = supervisorNowMs();
         startupUtc_=static_cast<uint64_t>(time(nullptr)); // paired original activation anchor; helper delay never renews it
@@ -1234,7 +1237,7 @@ class Supervisor {
         view_.options = ui_;
         dash_detail::g_dashBoxRules = !g_asciiOnly;
         // Erase to the end of every line: a shorter line must not leave the previous frame's characters behind.
-        const std::string text = bootstrapPending_ ? std::string("Preferences PENDING\nInitial inspection\nWorkers not started\nQ/^C Stop\n[S] Settings later\n")+(settingsRequested_?"Settings requested\n":"") : settings_.visible ? (preferencesSettings_&&preferencesSettings_->overlay()?preferencesSettings_->render(view_.columns,view_.rows,view_.color):settings_.render(view_.columns, view_.rows, view_.color)) : renderDashboard(m, view_);
+        const std::string text = bootstrapPending_ ? std::string("Preferences PENDING\nInitial inspection\nWorkers not started\nQ/^C Stop\n[S] Settings later\n")+(settingsRequested_?"Settings requested\n":"") : settings_.visible ? (preferencesSettings_&&preferencesSettings_->overlay()?preferencesSettings_->render(view_.columns,view_.rows,view_.color):settings_.render(view_.columns, view_.rows, view_.color, &opt_.languageContext)) : renderDashboard(m, view_);
         std::string out;
         out.reserve(text.size() + 256);
         for (char ch : text) {

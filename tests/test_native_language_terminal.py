@@ -1,0 +1,402 @@
+"""Exercise the normal settings entry in a Linux PTY or a Windows ConPTY.
+
+Pass the built or installed CLI path, followed by native_language_conpty on Windows.
+Pass --supervisor with the optional synthetic Dashboard fixture binary.
+The test uses a private config and state directory with market and energy disabled.
+"""
+
+import argparse
+import errno
+import json
+import os
+from pathlib import Path
+import queue
+import re
+import signal
+import subprocess
+import tempfile
+import threading
+import time
+import unicodedata
+
+
+EN_SETTINGS = "CanaryMiner / Settings"
+EN_LANGUAGE = "Language / format requests"
+ZH_SETTINGS = "CanaryMiner / 设置"
+ZH_LANGUAGE = "语言 / 格式设置"
+ZH_CURRENT = "本次会话界面语言：zh-Hans"
+ZH_REVIEW = "审阅语言设置"
+EN_SAVED = "Language settings saved. Read on next startup."
+ZH_SAVED = "语言设置已保存。下次启动时读取。"
+RIGHT = b"\x1b[C"
+LEFT = b"\x1b[D"
+PAGE_UP = b"\x1b[5~"
+PAGE_DOWN = b"\x1b[6~"
+ESCAPE = b"\x1b"
+FRAME_START = b"\x1b[H"
+FRAME_END = b"\x1b[K\x1b[J"
+CONTROL = re.compile(rb"\x1b\[[0-?]*[ -/]*[@-~]")
+TIMEOUT = 8
+
+
+class LinuxPty:
+    def __init__(self, command, columns, rows, env, cwd):
+        import fcntl
+        import pty
+        import struct
+        import termios
+
+        self.master, slave = pty.openpty()
+        try:
+            fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", rows, columns, 0, 0))
+            self.process = subprocess.Popen(command, env=env, cwd=cwd, stdin=slave, stdout=slave,
+                                            stderr=slave, start_new_session=True)
+        except BaseException:
+            os.close(self.master)
+            raise
+        finally:
+            os.close(slave)
+        self.raw = bytearray()
+        self.frame = b""
+        self.offset = 0
+        self.eof = False
+
+    def close(self):
+        if self.process.poll() is None:
+            try:
+                os.killpg(self.process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        try:
+            self.process.wait(timeout=3)
+        finally:
+            os.close(self.master)
+
+    def send(self, keys):
+        assert os.write(self.master, keys) == len(keys)
+
+    def read(self):
+        import select
+
+        if self.eof or not select.select([self.master], [], [], 0.05)[0]:
+            return
+        try:
+            data = os.read(self.master, 65536)
+        except OSError as exc:
+            if exc.errno != errno.EIO:
+                raise
+            data = b""  # Linux PTYs report EIO when the final slave handle closes.
+        self.eof = not data
+        self.raw.extend(data)
+
+    def screen(self):
+        self.read()
+        end = self.raw.rfind(FRAME_END, self.offset)
+        if end != -1:
+            start = self.raw.rfind(FRAME_START, self.offset, end)
+            assert start != -1, "settings frame has no cursor home"
+            self.frame = bytes(self.raw[start + len(FRAME_START):end])
+            self.offset = end + len(FRAME_END)
+        return CONTROL.sub(b"", self.frame)
+
+    def finish(self):
+        deadline = time.monotonic() + TIMEOUT
+        while not self.eof and time.monotonic() < deadline:
+            self.read()
+        assert self.eof, "PTY remained open after Q"
+        assert self.process.wait(timeout=3) == 0
+        return bytes(self.raw)
+
+
+class WindowsConPty:
+    def __init__(self, driver, command, columns, rows, env, cwd):
+        self.process = subprocess.Popen([driver, str(columns), str(rows), *command], env=env, cwd=cwd,
+                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        self.responses = queue.Queue()
+        self.raw = bytearray()
+        self.reader = threading.Thread(target=self.read_responses, daemon=True)
+        self.reader.start()
+        try:
+            assert self.receive() == b"READY", "test ConPTY did not start"
+        except BaseException:
+            self.close()
+            raise
+
+    def read_responses(self):
+        try:
+            for response in self.process.stdout:
+                self.responses.put(response.rstrip(b"\r\n"))
+        finally:
+            self.responses.put(None)
+
+    def receive(self):
+        try:
+            response = self.responses.get(timeout=TIMEOUT)
+        except queue.Empty:
+            raise AssertionError("test ConPTY response timed out") from None
+        assert response is not None, f"ConPTY driver closed early ({self.process.poll()})"
+        return response
+
+    def request(self, command):
+        self.process.stdin.write(command + b"\n")
+        self.process.stdin.flush()
+        return self.receive()
+
+    def close(self):
+        self.process.stdin.close()
+        try:
+            self.process.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            self.process.kill()
+            self.process.wait(timeout=3)
+        self.reader.join(timeout=3)
+        self.process.stdout.close()
+
+    def send(self, keys):
+        assert self.request(b"key " + keys.hex().encode("ascii")) == b"SENT"
+
+    def screen(self):
+        kind, contents, stream = self.request(b"screen").split(b" ", 2)
+        assert kind == b"SCREEN", kind
+        self.raw.extend(bytes.fromhex(stream.decode("ascii")))
+        return bytes.fromhex(contents.decode("ascii"))
+
+    def finish(self):
+        kind, code, stream = self.request(b"finish").split(b" ", 2)
+        self.raw.extend(bytes.fromhex(stream.decode("ascii")))
+        assert (kind, code) == (b"DONE", b"0"), (kind, code)
+        assert self.process.wait(timeout=3) == 0
+        return bytes(self.raw)
+
+
+class Session:
+    def __init__(self, cli, driver, config, flags=(), columns=100, rows=36, locale="C.UTF-8", supervisor=None):
+        self.supervised = supervisor is not None
+        if self.supervised:
+            command = [supervisor, "--native-language-dashboard-test", "state"]
+        else:
+            command = [cli, "settings", "--config", config, "--no-market", "--no-energy", *flags]
+        environment = dict(os.environ, NO_COLOR="1", TERM="xterm-256color", LC_ALL=locale)
+        options = (command, columns, rows, environment, config.parent)
+        self.terminal = WindowsConPty(driver, *options) if driver else LinuxPty(*options)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.terminal.close()
+
+    def send(self, keys):
+        self.terminal.send(keys)
+
+    def until(self, *labels):
+        deadline = time.monotonic() + TIMEOUT
+        while True:
+            screen = self.terminal.screen().decode("utf-8")
+            if all(label in screen for label in labels):
+                assert "\ufffd" not in screen, repr(screen)
+                return screen
+            if self.terminal.process.poll() is not None or time.monotonic() >= deadline:
+                lines = [line.rstrip() for line in screen.splitlines() if line.strip()]
+                raise AssertionError(f"Expected terminal labels {labels!r}, found {lines!r}")
+            time.sleep(0.02)
+
+    def open_language(self, *labels, chinese=False):
+        self.until(ZH_SETTINGS if chinese else EN_SETTINGS)
+        self.send(RIGHT * 7 + b"\t\r")
+        heading = (ZH_LANGUAGE, ZH_CURRENT) if chinese else (EN_LANGUAGE,)
+        self.until(*heading, *labels)
+
+    def quit(self, *, ascii_only=False, chinese_ui=True):
+        self.send(b"q")
+        raw = self.terminal.finish()
+        text = raw.decode("utf-8")
+        assert "\ufffd" not in text, "replacement character on the terminal's UTF-8 output"
+        footer = b"stopped: 1 GPU(s)" if self.supervised else b"Settings closed. No mining was started."
+        assert footer in raw
+        if ascii_only:
+            assert raw.isascii(), f"non-ASCII output in fallback session: {text!r}"
+        elif chinese_ui:
+            assert ZH_CURRENT in text or ZH_SETTINGS in text, "expected real UTF-8 output from the native UI"
+
+
+def assert_fits(screen, columns, rows):
+    lines = [line.rstrip() for line in screen.splitlines() if line.strip()]
+    assert len(lines) < rows, f"terminal frame fills the final row: {lines!r}"
+    for line in lines:
+        cells = sum(0 if unicodedata.combining(char) else
+                    2 if unicodedata.east_asian_width(char) in ("W", "F") else 1 for char in line)
+        assert cells < columns, f"terminal line uses {cells} cells: {line!r}"
+
+
+def make_config(directory):
+    directory.mkdir()
+    state = directory / "state"
+    state.mkdir()
+    path = directory / "config.json"
+    path.write_text(json.dumps({"schema_version": 1, "state_dir": str(state)}), encoding="utf-8")
+    return path, state / "language-preferences.json"
+
+
+def check_dashboard(cli, driver, supervisor, root, saved):
+    config, preferences = make_config(root / "dashboard")
+    preferences.write_bytes(saved)
+    with Session(cli, driver, config, columns=120, rows=42, supervisor=supervisor) as session:
+        session.until("[S]")
+        session.send(b"s")
+        session.open_language("> 语言 ID：zh-Hans", chinese=True)
+        session.send(LEFT + b"v")
+        session.until(ZH_REVIEW, "之后：en", "当前请求：zh-Hans")
+        assert preferences.read_bytes() == saved
+        session.send(b"\r")
+        session.until(ZH_CURRENT, ZH_SAVED, "> 语言 ID：en")
+        session.send(ESCAPE)
+        session.until(ZH_SETTINGS)
+        session.send(ESCAPE)
+        session.until("[S]")
+        session.send(b"s")
+        session.until(ZH_SETTINGS)
+        session.quit()
+    expected = json.loads(saved)
+    expected["language"] = "en"
+    new_bytes = preferences.read_bytes()
+    assert json.loads(new_bytes) == expected
+
+    with Session(cli, driver, config, columns=120, rows=42, supervisor=supervisor) as session:
+        session.until("[S]")
+        session.send(b"s")
+        session.open_language("> Language ID: en", "Text order: logical")
+        session.quit(chinese_ui=False)
+    assert preferences.read_bytes() == new_bytes
+
+
+def main(cli, driver=None, supervisor=None):
+    with tempfile.TemporaryDirectory(prefix="canary-native-language-") as directory:
+        root = Path(directory)
+        config, preferences = make_config(root / "ordinary settings")
+        assert not preferences.exists()
+
+        # A new settings process starts in legacy English. Save Chinese + logical through the normal controls.
+        with Session(cli, driver, config) as session:
+            session.open_language("> Language ID: en", "Format locale: en", "Text order: ascii")
+            session.send(b" \t\t\t v")
+            session.until("Review language-preferences.json only", "Before: en", "After: zh-Hans",
+                          "Before: ascii", "After: logical")
+            assert not preferences.exists()
+            session.send(b"\r")
+            session.until(EN_LANGUAGE, EN_SAVED, "> Text order: logical")
+            saved = preferences.read_bytes()
+            assert json.loads(saved) == {
+                "schema_version": 1, "language": "zh-Hans", "formatting_locale": "en", "digits": "latin",
+                "text_order": "logical", "direction": "auto", "ambiguous_cells": 1, "emoji_cells": 2, "grouping": True,
+            }
+            session.send(ESCAPE)
+            session.until(EN_SETTINGS)
+            session.quit(ascii_only=True)
+
+        with Session(cli, driver, config) as session:
+            session.open_language("> 语言 ID：zh-Hans", "格式区域：en", "文本顺序：逻辑顺序 (logical)", chinese=True)
+            session.quit()
+        assert preferences.read_bytes() == saved
+
+        for flag, requested in (("--ascii-ui", "ascii"), ("--language=ar", "ar")):
+            with Session(cli, driver, config, (flag,)) as session:
+                session.open_language("> Language ID: zh-Hans", "Text order: logical")
+                session.send(b"v")
+                session.until("Review language-preferences.json only", "Current request: " + requested)
+                session.quit(ascii_only=True)
+            assert preferences.read_bytes() == saved
+
+        if not driver:
+            with Session(cli, driver, config, locale="C") as session:
+                session.open_language("> Language ID: zh-Hans", "Text order: logical")
+                session.quit(ascii_only=True)
+            assert preferences.read_bytes() == saved
+
+        for key, rejected in (("text_order", "visual"), ("direction", "rtl")):
+            fallback_config, fallback_preferences = make_config(root / rejected)
+            fallback_data = json.loads(saved)
+            fallback_data[key] = rejected
+            fallback_bytes = json.dumps(fallback_data).encode("utf-8")
+            fallback_preferences.write_bytes(fallback_bytes)
+            with Session(cli, driver, fallback_config) as session:
+                session.open_language("> Language ID: zh-Hans", "Text order: " + fallback_data["text_order"],
+                                      "Direction: " + fallback_data["direction"])
+                session.quit(ascii_only=True)
+            assert fallback_preferences.read_bytes() == fallback_bytes
+
+        # Keep a localized focus marker and the review/save/leave controls usable at 40 x 13 cells.
+        with Session(cli, driver, config, columns=40, rows=13) as session:
+            assert_fits(session.until(ZH_SETTINGS), 40, 13)
+            session.open_language("> 语言 ID：zh-Hans", chinese=True)
+            session.send(b"\t" * 7)
+            assert_fits(session.until(ZH_CURRENT, "> 分组："), 40, 13)
+            session.send(b" v")
+            assert_fits(session.until(ZH_REVIEW), 40, 13)
+            session.send(PAGE_DOWN * 24)
+            assert_fits(session.until(ZH_REVIEW, "[语言设置结束]"), 40, 13)
+            session.send(PAGE_UP * 24)
+            session.until(ZH_REVIEW, "之前：zh-Hans")
+            session.send(ESCAPE)
+            session.until(ZH_LANGUAGE, "> 分组：")
+            session.send(ESCAPE)
+            session.until("未保存的语言请求")
+            session.send(b"d")
+            session.until(ZH_SETTINGS)
+            session.quit()
+        assert preferences.read_bytes() == saved
+
+        narrow_config, narrow_preferences = make_config(root / "wide ambiguous characters")
+        narrow_data = json.loads(saved)
+        narrow_data["ambiguous_cells"] = 2
+        narrow_bytes = json.dumps(narrow_data).encode("utf-8")
+        narrow_preferences.write_bytes(narrow_bytes)
+        with Session(cli, driver, narrow_config, columns=32, rows=12) as session:
+            session.open_language("> 语言 ID：zh-Hans", chinese=True)
+            session.send(b" ")
+            session.until(ZH_CURRENT, "> 语言 ID：zh-Hant")
+            session.send(ESCAPE)
+            assert_fits(session.until("未保存的语言请求", "[Esc]", "[D]"), 32, 12)
+            session.send(ESCAPE)
+            session.until(ZH_CURRENT, "> 语言 ID：zh-Hant")
+            session.send(ESCAPE)
+            session.until("未保存的语言请求", "[Esc]", "[D]")
+            session.send(b"d")
+            session.until(ZH_SETTINGS)
+            session.quit()
+        assert narrow_preferences.read_bytes() == narrow_bytes
+
+        # A formatting override stays independent of the message language and is never copied into the draft.
+        with Session(cli, driver, config, ("--format-locale=de-DE",)) as session:
+            session.open_language("格式区域：en", chinese=True)
+            session.send(b"\t v")
+            session.until(ZH_REVIEW, "之前：en", "之后：zh-Hans", "当前请求：de-DE")
+            assert preferences.read_bytes() == saved
+            session.send(b"\r")
+            session.until(ZH_CURRENT, ZH_SAVED, "> 格式区域：zh-Hans")
+            session.quit()
+        expected = json.loads(saved)
+        expected["formatting_locale"] = "zh-Hans"
+        assert json.loads(preferences.read_bytes()) == expected
+        for name in ("ui-preferences.json", "runtime-preferences.json", "pool-security-preferences.json"):
+            assert not (preferences.parent / name).exists(), f"language editor touched {name}"
+        if supervisor:
+            check_dashboard(cli, driver, supervisor, root, saved)
+
+    terminal = "Windows ConPTY" if driver else "Linux PTY"
+    dashboard = " and Dashboard S entry" if supervisor else ""
+    print(f"{terminal}: language save/relaunch, ASCII recovery, unsupported presentation, narrow review/leave, formatting isolation{dashboard} passed")
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise RuntimeError("assertions require non-optimized Python")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("cli", type=Path)
+    if os.name == "nt":
+        parser.add_argument("driver", type=Path)
+    parser.add_argument("--supervisor", type=Path)
+    args = parser.parse_args()
+    driver = getattr(args, "driver", None)
+    main(args.cli.resolve(strict=True), driver.resolve(strict=True) if driver else None,
+         args.supervisor.resolve(strict=True) if args.supervisor else None)
