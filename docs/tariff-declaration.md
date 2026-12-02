@@ -688,8 +688,25 @@ total across the verified cycles. Separate export payments are reported in each 
 
 #### Compare invoices for saved declared cycles
 
-Stage the reviewed invoice as `cycle-END.invoice.json` or `cycle-END.invoice.csv` in the same
-workspace and run one of these commands. `END` is the original cycle's closing UTC millisecond.
+Run the staging command from the seed archive's workspace. `END` is the original cycle's closing UTC millisecond.
+
+```text
+canary-miner meter-bill --stage-declared-invoice SEED.cmr --cycle-end-utc-ms END --invoice FILE
+```
+
+Staging verifies the archive chain through the selected closed cycle and validates the local JSON or CSV
+using the selected archive's original review cutoff. An optional `--as-of-utc-ms` bounds the archive replay.
+The command publishes the original bytes as `cycle-END.invoice.json` or `cycle-END.invoice.csv` according
+to the validated format. Its JSON receipt gives the cycle window, staging cutoff, selected archive and invoice
+SHA-256 hashes, and output basename.
+
+Publishers use `meter-invoice-stage.lock`. Keep the lock file. The command refuses either existing invoice slot
+and uncertain temporary output. Linux requires a filesystem that supports atomic rename without replacement.
+If publication or cleanup is reported as uncertain, inspect the destination and temporary file before retrying.
+An archived comparison for the selected cycle permits staging the same invoice bytes when the slot is vacant.
+The comparison is saved separately by reconciliation.
+
+Run one of these commands to compare staged invoices.
 
 ```text
 canary-miner meter-bill --reconcile-invoices SEED.cmr
@@ -700,8 +717,8 @@ canary-miner meter-bill --cycle-history SEED.cmr --with-invoices
 Reconciliation follows the verified chain and applies each invoice at the original meter
 review's cutoff. It saves a separate `cycle-END.compared.cmr` with the same tariff, readings
 and predecessor link. The original archive and invoice input remain available. The watcher
-checks staged invoices after processing available complete reading sets. An invoice for a
-cycle beyond the verified chain remains staged. The same invoice can be supplied again
+checks staged invoices after processing available complete reading sets. A manually placed
+invoice for a cycle beyond the verified chain remains staged. The same invoice can be supplied again
 byte for byte. A conflicting replacement, changed comparison or uncertain temporary file
 stops processing so the input can be reviewed.
 

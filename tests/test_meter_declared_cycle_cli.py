@@ -21,29 +21,45 @@ def main(cli):
         tariff = root / "private schedule.json"
         meter = root / "private registers.json"
         csv = root / "private \u8868.csv"
+        invoice_input = root / "private invoice.payload"
+        statement_input = root / "private statement.upload"
         quoted_scope = 'synthetic, "section"'
 
         def write(path, data):
             path.write_text(json.dumps(data), encoding="ascii")
 
+        def assert_no_private_output(result):
+            assert all(value not in result.stdout + result.stderr for value in
+                       (str(root), tariff.name, meter.name, csv.name, invoice_input.name, statement_input.name,
+                        SCOPE, quoted_scope, "FORBIDDEN_DEVICE_SETUP")), result
+
         def invoke(*args, cwd=root, error=None):
             result = subprocess.run([cli, "meter-bill", *map(str, args)], cwd=cwd,
                                     capture_output=True, text=True, timeout=15)
-            assert all(value not in result.stdout + result.stderr for value in
-                       (str(root), tariff.name, meter.name, csv.name, SCOPE, quoted_scope, "FORBIDDEN_DEVICE_SETUP")), result
+            assert_no_private_output(result)
             if error:
                 assert result.returncode == 3 and not result.stdout and error in result.stderr, result
             else:
                 assert result.returncode == 0 and result.stdout and not result.stderr, result
             return result.stdout
 
-        def seed(directory, declaration, readings, closing):
+        def await_log(watcher, log, fragment):
+            deadline = time.monotonic() + 8
+            while time.monotonic() < deadline:
+                text = log.read_text(encoding="ascii")
+                if fragment in text:
+                    return
+                assert watcher.poll() is None, text
+                time.sleep(0.025)
+            raise AssertionError(log.read_text(encoding="ascii"))
+
+        def seed(directory, declaration, readings, closing, *extra):
             directory.mkdir()
             write(tariff, declaration)
             write(meter, readings)
             source = directory / "seed.cmr"
             report = invoke("--tariff", tariff, "--intervals", meter, "--as-of-utc-ms", closing,
-                            "--save-review", source.name, cwd=directory)
+                            "--save-review", source.name, *extra, cwd=directory)
             return source, report
 
         begin = utc("2024-01-01T00:00:00")
@@ -186,29 +202,207 @@ def main(cli):
         assert later["predecessor_sha256"] == hashlib.sha256(successor.read_bytes()).hexdigest()
         assert "Estimated total 7.000000 USD" in invoke("--cycle-history", source.name, cwd=workspace)
         invoice = workspace / (following_stem + ".invoice.json")
-        write(invoice, dict(schema_version=1, scope=SCOPE, currency="USD", decimal_places=2, rounding="half_even",
-                            cycles=[dict(begin_utc_ms=end, end_utc_ms=following, supply_charge="3.01")]))
-        assert "1 saved" in invoke("--reconcile-invoices", source.name, cwd=workspace)
         compared = workspace / (following_stem + ".compared.cmr")
+        staged_invoice = invoice.with_suffix(".csv")
+        document = dict(schema_version=1, scope=SCOPE, currency="USD", decimal_places=2, rounding="half_even",
+                        cycles=[dict(begin_utc_ms=end, end_utc_ms=following, supply_charge="3.01")])
+        json_invoice = (" \n" + json.dumps(document, indent=2) + "\n").encode("ascii")
+        statement_header = "scope,currency,statement,begin_utc_ms,end_utc_ms,decimal_places,rounding,amount"
+        statement = (f"{statement_header}\n{SCOPE},USD,supply,{end},{following},2,half_even,3.01\n").encode("ascii")
+        signed_statement = b"\xef\xbb\xbf" + statement.replace(b",3.01", b",-3.01").replace(b"\n", b"\r\n")
+        statement_input.write_bytes(signed_statement)
+        invoice_lock = "meter-invoice-stage.lock"
+        successor_bytes = successor.read_bytes()
+
+        def invoice_options(path, target=following, cutoff=following, seed_archive=source.name):
+            args = ("--stage-declared-invoice", seed_archive, "--cycle-end-utc-ms", target, "--invoice", path)
+            return args if cutoff is None else (*args, "--as-of-utc-ms", cutoff)
+
+        def invoice_snapshot(directory):
+            return {
+                path.name: (path.readlink() if path.is_symlink() else
+                            path.read_bytes() if path.is_file() else None)
+                for path in directory.iterdir() if path.name != invoice_lock
+            }
+
+        def refuse_invoice(path, target=following, cutoff=following, directory=workspace):
+            before = invoice_snapshot(directory)
+            raw = path.read_bytes() if path.is_file() else None
+            invoke(*invoice_options(path, target, cutoff), cwd=directory, error="meter-bill:")
+            assert invoice_snapshot(directory) == before
+            if raw is not None:
+                assert path.read_bytes() == raw
+
+        def receipt_for(raw, name, *, starts=end, closes=following, cutoff=following, archive=successor_bytes):
+            return dict(schema_version=1, begin_utc_ms=starts, end_utc_ms=closes, as_of_utc_ms=cutoff,
+                        archive_sha256=hashlib.sha256(archive).hexdigest(),
+                        invoice_sha256=hashlib.sha256(raw).hexdigest(), invoice=name)
+
+        for bad in (
+            {**document, "scope": "FORBIDDEN_DEVICE_SETUP"},
+            {**document, "currency": "GBP"},
+            {**document, "schema_version": 99},
+            {**document, "cycles": [{**document["cycles"][0], "begin_utc_ms": end + 1}]},
+            {**document, "cycles": [{**document["cycles"][0], "end_utc_ms": following + 1}]},
+            {**document, "cycles": [{**document["cycles"][0], "supply_charge": "3.001"}]},
+            {**document, "schema_version": 3, "cycles": [{**document["cycles"][0], "export_payment": "1"}]},
+        ):
+            write(invoice_input, bad)
+            refuse_invoice(invoice_input)
+        for invalid in (b'{"scope":"FORBIDDEN_DEVICE_SETUP",', b" " * (16 * 1024 + 1)):
+            invoice_input.write_bytes(invalid)
+            refuse_invoice(invoice_input)
+        invoice_input.write_bytes(json_invoice)
+        good_options = invoice_options(invoice_input)
+        for invalid_arguments in (
+            ("--stage-declared-invoice", source.name, "--invoice", invoice_input),
+            ("--stage-declared-invoice", source.name, "--cycle-end-utc-ms", following),
+            invoice_options(invoice_input, target=f"0{following}"),
+            (*good_options, "--cycle-end-utc-ms", following),
+            (*good_options, "--intervals", meter),
+            (*good_options, "--watch-every-seconds", "1"),
+            ("--reconcile-invoices", source.name, "--cycle-end-utc-ms", following),
+        ):
+            rejected = subprocess.run([cli, "meter-bill", *map(str, invalid_arguments)], cwd=workspace,
+                                      capture_output=True, text=True, timeout=15)
+            assert_no_private_output(rejected)
+            assert rejected.returncode == 2 and not rejected.stdout and "invalid options" in rejected.stderr, rejected
+        refuse_invoice(invoice_input, cutoff=following - 1)
+        refuse_invoice(invoice_input, target=utc("2024-04-01"), cutoff=utc("2024-04-01"))
+        refuse_invoice(invoice_input, cutoff=utc("2099-01-01"))
+        successor.write_bytes(b"invalid successor archive")
+        refuse_invoice(invoice_input)
+        successor.write_bytes(successor_bytes)
+        invoke(*invoice_options(invoice_input, seed_archive=source), cwd=root, error="meter-bill:")
+        assert not (root / invoice.name).exists()
+
+        for slot in (invoice, staged_invoice):
+            temporary_invoice = workspace / (slot.name + ".tmp")
+            temporary_invoice.write_bytes(b"uncertain invoice staging output")
+            refuse_invoice(invoice_input)
+            temporary_invoice.unlink()
+        staged_invoice.mkdir()
+        refuse_invoice(invoice_input)
+        staged_invoice.rmdir()
+        if sys.platform != "win32":
+            staged_invoice.symlink_to(statement_input)
+            refuse_invoice(invoice_input)
+            staged_invoice.unlink()
+            linked_input = root / "private link.payload"
+            linked_input.symlink_to(invoice_input)
+            refuse_invoice(linked_input)
+            assert linked_input.readlink() == invoice_input
+            linked_input.unlink()
+
+        # A later, unrelated archive must not change the historical cycle selected for staging.
+        later_closing = utc("2024-04-01")
+        later_archive = workspace / f"cycle-{later_closing}.cmr"
+        later_archive.write_bytes(b"unrelated future archive")
+        initial_state = invoice_snapshot(workspace)
+        assert json.loads(invoke(*invoice_options(invoice_input, cutoff=later_closing), cwd=workspace)) == receipt_for(
+            json_invoice, invoice.name, cutoff=later_closing)
+        assert invoice_snapshot(workspace) == {**initial_state, invoice.name: json_invoice}
+        assert invoice.read_bytes() == invoice_input.read_bytes() == json_invoice
+        assert not compared.exists() and (workspace / invoice_lock).is_file()
+        later_archive.unlink()
+        refuse_invoice(invoice_input)
+        refuse_invoice(statement_input)
+        assert "1 saved" in invoke("--reconcile-invoices", source.name, cwd=workspace)
         assert "3.01 USD" in invoke("--open-review", compared, "--previous-cycle", source)
         history = invoke("--cycle-history", source.name, "--with-invoices", cwd=workspace)
         assert "Supply invoice totals cover 1 of 2" in history and "3.01 USD" in history, history
         assert source.read_bytes() == original and successor.read_bytes() == (root / "next.cmr").read_bytes()
         assert json.loads(inputs.read_text()) == staged and invoice.exists()
 
-        statement = ("scope,currency,statement,begin_utc_ms,end_utc_ms,decimal_places,rounding,amount\n"
-                     f"{SCOPE},USD,supply,{end},{following},2,half_even,3.01\n").encode("ascii")
-        json_invoice = invoice.read_bytes()
+        comparison_bytes = compared.read_bytes()
+        invoice.unlink()
+        refuse_invoice(statement_input)
+        assert json.loads(invoke(*invoice_options(invoice_input), cwd=workspace)) == receipt_for(json_invoice, invoice.name)
+        assert invoice.read_bytes() == json_invoice and compared.read_bytes() == comparison_bytes
         invoice.unlink()
         compared.unlink()
-        staged_invoice = invoice.with_suffix(".csv")
-        staged_invoice.write_bytes(statement)
+        before_csv = invoice_snapshot(workspace)
+        assert json.loads(invoke(*invoice_options(statement_input), cwd=workspace)) == receipt_for(
+            signed_statement, staged_invoice.name)
+        assert invoice_snapshot(workspace) == {**before_csv, staged_invoice.name: signed_statement}
+        assert staged_invoice.read_bytes() == statement_input.read_bytes() == signed_statement and not compared.exists()
         assert "1 saved" in invoke("--reconcile-invoices", source.name, cwd=workspace)
-        assert statement in compared.read_bytes()
+        assert signed_statement in compared.read_bytes()
         staged_invoice.unlink()
-        assert "3.01 USD" in invoke("--open-review", compared, "--previous-cycle", source)
+        signed_report = invoke("--open-review", compared, "--previous-cycle", source)
+        assert "-3.01 USD" in signed_report and "6.01 USD" in signed_report, signed_report
         assert "Supply invoice totals cover 1 of 2" in invoke("--cycle-history", source.name, "--with-invoices",
                                                                cwd=workspace)
+
+        embedded_doc = {**document, "cycles": [dict(begin_utc_ms=begin, end_utc_ms=end, supply_charge="4.01")]}
+        write(invoice_input, embedded_doc)
+        embedded_invoice_bytes = invoice_input.read_bytes()
+        readings_before_embedded = meter.read_bytes()
+        embedded_seed, embedded_report = seed(root / "embedded invoice", declaration,
+                                              register([(begin, "10"), (end, "14")]), end, "--invoice", invoice_input)
+        meter.write_bytes(readings_before_embedded)
+        assert "4.01 USD" in embedded_report, embedded_report
+        embedded_archive = embedded_seed.read_bytes()
+        embedded_workspace = embedded_seed.parent
+        embedded_slot = embedded_workspace / f"cycle-{end}.invoice.json"
+        assert embedded_invoice_bytes in embedded_archive
+        write(invoice_input, {**embedded_doc, "cycles": [{**embedded_doc["cycles"][0], "supply_charge": "4.02"}]})
+        refuse_invoice(invoice_input, target=end, directory=embedded_workspace)
+        invoice_input.write_bytes(embedded_invoice_bytes)
+        expected_embedded = receipt_for(embedded_invoice_bytes, embedded_slot.name, starts=begin, closes=end,
+                                        archive=embedded_archive)
+        assert json.loads(invoke(*invoice_options(invoice_input, target=end), cwd=embedded_workspace)) == expected_embedded
+        assert embedded_slot.read_bytes() == embedded_invoice_bytes and embedded_seed.read_bytes() == embedded_archive
+        embedded_result = invoke("--reconcile-invoices", embedded_seed.name, cwd=embedded_workspace)
+        assert "0 saved, 1 already compared" in embedded_result, embedded_result
+        assert not (embedded_workspace / f"cycle-{end}.compared.cmr").exists()
+        invoice_input.write_bytes(json_invoice)
+
+        concurrent_invoices = root / "concurrent invoice stage"
+        concurrent_invoices.mkdir()
+        (concurrent_invoices / source.name).write_bytes(original)
+        (concurrent_invoices / successor.name).write_bytes(successor_bytes)
+        before_race = invoice_snapshot(concurrent_invoices)
+
+        def stage_invoice_at_once(path):
+            result = subprocess.run([cli, "meter-bill", *map(str, invoice_options(path))],
+                                    cwd=concurrent_invoices, capture_output=True, text=True, timeout=15)
+            assert_no_private_output(result)
+            return result
+
+        with ThreadPoolExecutor(max_workers=2) as threads:
+            outcomes = list(threads.map(stage_invoice_at_once, (invoice_input, statement_input)))
+        assert sorted(result.returncode for result in outcomes) == [0, 3], outcomes
+        winner = outcomes[0] if outcomes[0].returncode == 0 else outcomes[1]
+        winner_name, winner_bytes = (invoice.name, json_invoice) if winner is outcomes[0] else (
+            staged_invoice.name, signed_statement)
+        assert not winner.stderr and json.loads(winner.stdout) == receipt_for(winner_bytes, winner_name)
+        assert invoice_snapshot(concurrent_invoices) == {**before_race, winner_name: winner_bytes}
+
+        (concurrent_invoices / winner_name).unlink()
+        invoice_watch_log = concurrent_invoices / "watch.log"
+        watched_comparison = concurrent_invoices / compared.name
+        with invoice_watch_log.open("wb") as output:
+            watcher = subprocess.Popen([cli, "meter-bill", "--roll-forward", source.name,
+                                        "--watch-every-seconds", "2", "--watch-invoices"],
+                                       cwd=concurrent_invoices, stdout=output, stderr=subprocess.STDOUT)
+            try:
+                await_log(watcher, invoice_watch_log, "2 without a staged invoice")
+                assert not watched_comparison.exists()
+                before_receipt = time.time_ns() // 1_000_000
+                received = json.loads(invoke(*invoice_options(invoice_input, cutoff=None), cwd=concurrent_invoices))
+                after_receipt = time.time_ns() // 1_000_000
+                assert before_receipt <= received["as_of_utc_ms"] <= after_receipt, received
+                assert received == receipt_for(json_invoice, invoice.name, cutoff=received["as_of_utc_ms"])
+                await_log(watcher, invoice_watch_log, "Declared supply invoice reconciliation: 1 saved")
+                assert json_invoice in watched_comparison.read_bytes()
+            finally:
+                if watcher.poll() is None:
+                    watcher.kill()
+                    watcher.wait(5)
+        assert (concurrent_invoices / source.name).read_bytes() == original
+        assert (concurrent_invoices / successor.name).read_bytes() == successor_bytes
+        assert (concurrent_invoices / invoice.name).read_bytes() == json_invoice
 
         watched = root / "ordinary watch"
         watched.mkdir()
@@ -258,21 +452,11 @@ def main(cli):
                                         "--watch-every-seconds", "1"], cwd=watched, stdout=output,
                                        stderr=subprocess.STDOUT)
             try:
-                def await_log(fragment):
-                    deadline = time.monotonic() + 8
-                    while time.monotonic() < deadline:
-                        text = log.read_text(encoding="ascii")
-                        if fragment in text:
-                            return
-                        assert watcher.poll() is None, text
-                        time.sleep(0.025)
-                    raise AssertionError(log.read_text(encoding="ascii"))
-
-                await_log("waiting for complete meter readings")
+                await_log(watcher, log, "waiting for complete meter readings")
                 receipt = json.loads(invoke(*stage_args, csv, "--as-of-utc-ms", following, cwd=watched))
                 assert receipt == {**staged_result, "readings": watch_readings.name}
                 assert csv.read_bytes() == watch_readings.read_bytes() == watch_csv
-                await_log("1 saved")
+                await_log(watcher, log, "1 saved")
                 current = watched / successor.name
                 watched_bytes = current.read_bytes()
                 assert watch_csv in watched_bytes and statement in watched_bytes
@@ -374,6 +558,22 @@ def main(cli):
                                    cwd=paired_workspace)
         assert (paired_workspace / (following_stem + ".cmr")).read_bytes() == (root / "paired.cmr").read_bytes()
         assert staged_update.read_bytes() == update.read_bytes()
+        export_invoice = {**document, "schema_version": 3, "cycles": [
+            dict(begin_utc_ms=begin, end_utc_ms=end, supply_charge="4.11", export_payment="1.23"),
+        ]}
+        write(invoice_input, export_invoice)
+        export_invoice_bytes = invoice_input.read_bytes()
+        export_archive = export_seed.read_bytes()
+        export_slot = paired_workspace / f"cycle-{end}.invoice.json"
+        export_compared = paired_workspace / f"cycle-{end}.compared.cmr"
+        expected_export = receipt_for(export_invoice_bytes, export_slot.name, starts=begin, closes=end,
+                                      archive=export_archive)
+        assert json.loads(invoke(*invoice_options(invoice_input, target=end), cwd=paired_workspace)) == expected_export
+        assert export_slot.read_bytes() == export_invoice_bytes and not export_compared.exists()
+        assert "1 saved" in invoke("--reconcile-invoices", export_seed.name, cwd=paired_workspace)
+        checked_export = invoke("--open-review", export_compared)
+        assert "4.11 USD" in checked_export and "1.23 USD" in checked_export, checked_export
+        assert export_seed.read_bytes() == export_archive and export_invoice_bytes in export_compared.read_bytes()
 
         paired_csv = (f"scope,utc_ms,imported_kwh,exported_kwh\n{SCOPE},{end},14,22\n"
                       f"{SCOPE},{following},17,24").encode("ascii")
@@ -416,6 +616,9 @@ def main(cli):
         explicit["schema_version"] = 1
         explicit_seed, _ = seed(root / "explicit", explicit, register([(begin, "0"), (end, "1")]), end)
         invoke("--prepare-next-cycle", explicit_seed, "--save-tariff", "explicit.json", error="recurring supply reset")
+        invoice_input.write_bytes(embedded_invoice_bytes)
+        invoke(*invoice_options(invoice_input, target=end, cutoff=end), cwd=explicit_seed.parent,
+               error="recurring supply reset")
         assert not (root / "explicit.json").exists()
         print("Declared recurring supply CLI: monthly, two-month, annual, watcher, invoice, ratchet and renewal passed")
 
