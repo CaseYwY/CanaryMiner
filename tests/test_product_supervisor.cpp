@@ -1148,10 +1148,10 @@ int testNativeDashboardLogLayout() {
     }
 
     const auto recordTag = [](int index) { return "[page-record-" + std::to_string(index) + "]"; };
-    const auto checkAdjacentPages = [&](const DashModel &records, int rows, const std::string &scenario) {
+    const auto checkAdjacentPages = [&](const DashModel &records, int columns, int rows, const std::string &scenario) {
         DashView pageView;
         pageView.page = DashPage::Log;
-        pageView.columns = 240;
+        pageView.columns = columns;
         pageView.rows = rows;
         NativeDashboardLogLayout cache;
         const auto visible = [&] {
@@ -1194,8 +1194,9 @@ int testNativeDashboardLogLayout() {
         shortPages.logEntries.push_back({tag, {}, {}, DashLogSeverity::Unclassified});
         mixedPages.logEntries.push_back({index < 150 ? tag + " " + denseRecord : tag, {}, {}, DashLogSeverity::Unclassified});
     }
-    checkAdjacentPages(mixedPages, 256, "mixed byte-limited log");
-    checkAdjacentPages(shortPages, 15, "row-limited log with follow control");
+    checkAdjacentPages(mixedPages, 240, 256, "mixed byte-limited log");
+    checkAdjacentPages(shortPages, 240, 15, "row-limited log with follow control");
+    checkAdjacentPages(shortPages, 28, 24, "narrow log with wrapped held status");
 
     DashModel ring;
     const std::string evicted = "evicted-log-record";

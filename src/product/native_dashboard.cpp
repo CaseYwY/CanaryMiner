@@ -82,9 +82,33 @@ std::vector<std::string> dashboardActions(const NativeSettingsText &layout, cons
     }
     if (m.forceResumeActive || m.forceResumeAvailable)
         layout.appendControls(rows, {{"[R]", zh(m.forceResumeActive ? DashLabel::CancelForceResume : DashLabel::ForceResume)}});
-    if (view.page == DashPage::Log && view.options.logFollow && view.logScrollHeld)
-        layout.appendControls(rows, {{"[F]", zh(DashLabel::FollowKey)}});
     return rows;
+}
+
+struct DashboardFooter {
+    std::vector<std::string> rows;
+    std::size_t counterRows = 0;
+    std::size_t bodyRows = 0;
+};
+
+DashboardFooter dashboardFooter(const NativeSettingsText &layout, const DashView &view, bool scrollHeld,
+                                const std::vector<std::string> &title, const std::string &dataAge,
+                                std::size_t limitRows, std::size_t actionRows) {
+    DashboardFooter footer;
+    if (actionRows >= limitRows) return footer;
+    if (view.page == DashPage::Log)
+        layout.append(footer.rows, std::string(zh(DashLabel::WorkerOutput)) + " | " +
+            zh(view.logFrozen ? DashLabel::Frozen : scrollHeld ? DashLabel::ScrollHeld : DashLabel::Following), Tone::Dark);
+    layout.append(footer.rows, dataAge, Tone::Dark);
+
+    // Always allow a body row. Show the title here only if all of its rows fit.
+    footer.counterRows = std::min<std::size_t>(2, limitRows - actionRows - 1);
+    const auto footerRoom = limitRows - actionRows - footer.counterRows - 1;
+    if (footer.rows.size() < footerRoom && title.size() <= footerRoom - footer.rows.size())
+        footer.rows.insert(footer.rows.end(), title.begin(), title.end());
+    footer.rows.resize(std::min(footer.rows.size(), footerRoom));
+    footer.bodyRows = limitRows - actionRows - footer.rows.size() - footer.counterRows;
+    return footer;
 }
 
 } // namespace
@@ -104,6 +128,10 @@ std::optional<std::string> renderChineseDashboard(const DashModel &input, DashVi
     const NativeSettingsText layout(preferences, columns, view.color);
     const auto m = dashboardModelForView(input, view);
     auto actions = dashboardActions(layout, m, view);
+    std::vector<std::string> follow;
+    const bool canFollow = view.page == DashPage::Log && view.options.logFollow;
+    if (canFollow) layout.appendControls(follow, {{"[F]", zh(DashLabel::FollowKey)}});
+    if (canFollow && view.logScrollHeld) actions.insert(actions.end(), follow.begin(), follow.end());
     if (actions.empty()) actions.emplace_back("[Q]");
     if (actions.size() >= limitRows || width < 19) {
         std::string compact;
@@ -160,30 +188,19 @@ std::optional<std::string> renderChineseDashboard(const DashModel &input, DashVi
     // Swapping preserves views into the selected records through frame assembly.
     if (logLayout) logLayout->records_.swap(current);
 
-    std::vector<std::string> footer;
     double age = -1;
     for (const auto &g : m.gpus) age = std::max(age, g.sampleAgeS);
-    if (view.page == DashPage::Log)
-        layout.append(footer, std::string(zh(DashLabel::WorkerOutput)) + " | " +
-            zh(view.logFrozen ? DashLabel::Frozen : view.logScrollHeld ? DashLabel::ScrollHeld : DashLabel::Following), Tone::Dark);
-    layout.append(footer, std::string(zh(DashLabel::DataAge)) + " " +
-        (age < 0 ? zh(DashLabel::Unavailable) : fixed(age, 1) + "s") + " | " + zh(DashLabel::DataIntervals), Tone::Dark);
-    // Position and scroll help remain visible when there are at least three non-action rows.
-    const auto counterRows = std::min<std::size_t>(2, limitRows - actions.size() - 1);
-    const auto footerRoom = limitRows - actions.size() - counterRows - 1;
-    if (footer.size() < footerRoom) {
-        std::vector<std::string> title;
-        appendDashboardLine(layout, title, titleLine(m, true), width);
-        if (title.size() <= footerRoom - footer.size())
-            for (auto &row : title) footer.push_back(std::move(row));
-    }
-    footer.resize(std::min(footer.size(), footerRoom));
-    const auto budget = limitRows - actions.size() - footer.size() - counterRows;
+    const auto dataAge = std::string(zh(DashLabel::DataAge)) + " " +
+        (age < 0 ? zh(DashLabel::Unavailable) : fixed(age, 1) + "s") + " | " + zh(DashLabel::DataIntervals);
+    std::vector<std::string> title;
+    appendDashboardLine(layout, title, titleLine(m, true), width);
+    const auto footer = dashboardFooter(layout, view, view.logScrollHeld, title, dataAge, limitRows, actions.size());
+    const auto budget = footer.bodyRows;
     const auto lastPage = dashboardPageStart(body, body.size(), budget);
     const auto from = dashboardFirstRow(view, body.size(), body.size() - lastPage);
-    // Page Up holds Log follow and may add the [F] action on the next frame.
-    const bool willAddFollow = view.page == DashPage::Log && view.options.logFollow && !view.logScrollHeld;
-    const auto previousBudget = budget - (willAddFollow && budget > 1 ? 1 : 0);
+    // The held frame adds [F] and can wrap a different number of log status rows.
+    const auto previousBudget = canFollow && !view.logScrollHeld
+        ? dashboardFooter(layout, view, true, title, dataAge, limitRows, actions.size() + follow.size()).bodyRows : budget;
     const auto previousPage = dashboardPageStart(body, from, previousBudget);
     view.localizedPreviousRows = static_cast<int>(std::max<std::size_t>(1, from - previousPage));
 
@@ -194,14 +211,14 @@ std::optional<std::string> renderChineseDashboard(const DashModel &input, DashVi
         frame += '\n';
     }
     view.localizedPageRows = static_cast<int>(std::max<std::size_t>(1, to - from));
-    if (counterRows) {
+    if (footer.counterRows) {
         std::vector<std::string> counter;
         const auto range = std::to_string(body.empty() ? 0 : from + 1) + "-" + std::to_string(to) + "/" + std::to_string(body.size());
         layout.append(counter, std::string(zh(DashLabel::Rows)) + " " + range, Tone::Dark);
         if (!counter.empty()) frame += counter.front() + '\n';
     }
-    if (counterRows == 2) frame += "Up/Down PgUp/PgDn\n";
-    for (const auto &row : footer) frame += row + '\n';
+    if (footer.counterRows == 2) frame += "Up/Down PgUp/PgDn\n";
+    for (const auto &row : footer.rows) frame += row + '\n';
     for (const auto &row : actions) frame += row + '\n';
     if (!frame.empty()) frame.pop_back();
     return frame;
