@@ -4,6 +4,7 @@ Pass the built or installed CLI path, followed by native_language_conpty on Wind
 Pass --supervisor with the optional synthetic Dashboard fixture binary.
 Pass --rejecting-preferences-helper with the optional typed save-refusal fixture.
 Use --manual-reference-settings for the offline price reference workflow.
+Use --market-readiness for the read-only public feed contract.
 Use --electricity-settings for the session-energy and local tariff workflow.
 Use --tariff-declaration-settings --tariff-example PATH for the combined tariff declaration workflow.
 Use --whole-meter-comparison --tariff-example PATH for offline whole-meter comparisons.
@@ -58,6 +59,8 @@ ZH_RUNTIME_HISTORY = "配置的历史采集："
 ZH_RUNTIME_ECONOMY = "经济模式请求"
 EN_MANUAL = "Manual/offline market"
 ZH_MANUAL = "手工／离线行情"
+EN_MARKET_READINESS = "Public feed readiness [Enter]"
+ZH_MARKET_READINESS = "公开行情源就绪状态"
 ZH_MANUAL_REVIEW = "仅审阅 manual-market-preferences.json"
 ZH_MANUAL_END = "[手工参考审阅结束]"
 ZH_MANUAL_LEAVE = "未保存的离线行情设置"
@@ -112,6 +115,7 @@ RIGHT = b"\x1b[C"
 LEFT = b"\x1b[D"
 UP = b"\x1b[A"
 DOWN = b"\x1b[B"
+BACK_TAB = b"\x1b[Z"
 PAGE_UP = b"\x1b[5~"
 PAGE_DOWN = b"\x1b[6~"
 F2 = b"\x1bOQ"
@@ -909,6 +913,172 @@ def open_manual_reference(session, *, chinese=True, market_selected=False):
     session.until(entry, join_rows=True)
     session.send(b"\t\r")
     session.until(ZH_MANUAL if chinese else EN_MANUAL, join_rows=True)
+
+
+READINESS_FEEDS = (
+    ("Gate PEARL_USDT", "Pearl 最新价格", "报价使用接收时间；成交显示最新事件时间和接收时间。",
+     ("--allow-public-tickers", "--allow-public-trades")),
+    ("Kraken USDTUSD", "最新美元汇率", "报价使用接收时间；成交显示最新事件时间和接收时间。",
+     ("--allow-public-tickers", "--allow-public-trades")),
+    ("MEXC PEARLUSDT", "Pearl 一小时分钟收盘价", "候选小时需要 Pearl 的 60 个分钟收盘价。",
+     ("--allow-public-hour-only", "--allow-public-candles")),
+    ("Coinbase USDT-USD", "美元汇率一小时分钟收盘价", "换算美元要求 60 个汇率收盘价全部与 Pearl 对齐。",
+     ("--allow-public-hour-only", "--allow-public-candles")),
+    ("Kraken USDTUSD", "美元汇率一小时备用来源",
+     "仅用于已核实的 Coinbase 缺口，且 Pearl 数据必须完整。排除 Kraken 尚未最终确定的最后一行。",
+     ("--kraken-fallback",)),
+    ("Pearl Blockbook", "下一块的共识补贴", "检查链尖、索引中的链尖哈希，再次检查链尖。",
+     ("--allow-public-reward",)),
+)
+
+
+def open_market_readiness(session, *, chinese=True):
+    entry = ZH_MARKET_READINESS + " [Enter]" if chinese else EN_MARKET_READINESS
+    session.until(ZH_SETTINGS if chinese else EN_SETTINGS)
+    session.send(RIGHT * 3 + b"\t" + DOWN)
+    session.until("> " + entry)
+    session.send(b"\r")
+
+
+def check_market_readiness_page(session, page, capability, columns, rows, *, suppressed):
+    provider, role, eligibility, flags = READINESS_FEEDS[page - 1]
+    missing = ("Public feeds",) if suppressed else ("Public feeds", "--no-market")
+    terms = [f"{ZH_MARKET_READINESS} {page}/6", provider, role, capability, *flags]
+    if suppressed:
+        terms.append("--no-market")
+    screen = session.until(*terms, missing=missing)
+    assert_fits(screen, columns, rows)
+    # Prose may wrap at word boundaries, but feed names, pairs and command-line flags are atomic.
+    joined = "".join(screen.split())
+    statements = [eligibility, "数据源使用与部署仍待审批。", "入账资格未验证。补贴需单独审查。"]
+    if suppressed:
+        statements.append("--no-market 禁用本次启动的行情")
+    for statement in statements:
+        assert "".join(statement.split()) in joined, (statement, screen)
+    return screen
+
+
+def check_market_readiness_scrolling(cli, driver, config):
+    columns, rows = 30, 12
+    title = f"{ZH_MARKET_READINESS} 5/6"
+    provider, _, eligibility, flags = READINESS_FEEDS[4]
+    sticky = (title, provider, "[PgUp/PgDn]", "[Esc]", "[Q]")
+    with Session(cli, driver, config, columns=columns, rows=rows) as session:
+        open_market_readiness(session)
+        session.until(f"{ZH_MARKET_READINESS} 1/6", "Gate PEARL_USDT")
+        session.send(LEFT * 2)
+        first = session.until(*sticky)
+        screens = [first]
+        for _ in range(8):
+            session.send(PAGE_DOWN)
+            screen = session.until(*sticky, changed_from=screens[-1])
+            screens.append(screen)
+            if "补贴需单独审查。" in "".join(screen.split()):
+                break
+        else:
+            raise AssertionError("scrolling never reached the readiness credit disclosure")
+        for screen in screens:
+            assert_fits(screen, columns, rows)
+        for statement in (eligibility, "数据源使用与部署仍待审批。", "入账资格未验证。补贴需单独审查。"):
+            assert any("".join(statement.split()) in "".join(screen.split()) for screen in screens), (
+                statement, screens
+            )
+        for token in (*flags, "--no-market"):
+            assert any(token in screen for screen in screens), (token, screens)
+        session.send(PAGE_UP * (len(screens) - 1))
+        session.until(first)
+        session.send(PAGE_DOWN)
+        session.until(*sticky, changed_from=first)
+        session.send(RIGHT)
+        session.until(f"{ZH_MARKET_READINESS} 6/6", "Pearl Blockbook")
+        session.send(LEFT)
+        session.until(first)
+        session.quit()
+
+
+def market_readiness(cli, driver, supervisor=None):
+    version = subprocess.check_output([cli, "version"], timeout=TIMEOUT)
+    available = b"public-https=opt-in" in version
+    capability = "此版本包含 HTTPS 支持" if available else "此版本未包含 HTTPS 支持"
+    legacy_capability = "HTTPS build on" if available else "HTTPS build off"
+    saved_language = (json.dumps({
+        "schema_version": 1, "language": "zh-Hans", "formatting_locale": "en", "digits": "latin",
+        "text_order": "logical", "direction": "auto", "ambiguous_cells": 1, "emoji_cells": 2, "grouping": True,
+    }) + "\n").encode("ascii")
+    with tempfile.TemporaryDirectory(prefix="canary-native-readiness-") as directory:
+        config, runtime = make_runtime_fixture(Path(directory) / "market readiness", saved_language,
+                                               {"work_wait_ms": 37, "history_enabled": False})
+
+        def local_state():
+            return {path.relative_to(config.parent): path.read_bytes() if path.is_file() else None
+                    for path in config.parent.rglob("*")}
+
+        originals = local_state()
+        assert runtime.relative_to(config.parent) in originals
+        columns, rows = 80, 24
+        # Startup leaves public sources unauthorized. Omitting --no-market tests the other notice state.
+        command = [cli, "settings", "--config", config, "--no-energy"]
+        with Session(cli, driver, config, columns=columns, rows=rows, command=command) as session:
+            open_market_readiness(session)
+            check_market_readiness_page(session, 1, capability, columns, rows, suppressed=False)
+            for key, page in ((LEFT, 6), (b"\t", 1), (RIGHT, 2), (DOWN, 3), (b"\t", 4),
+                              (RIGHT, 5), (DOWN, 6), (BACK_TAB, 5), (UP, 4)):
+                session.send(key)
+                check_market_readiness_page(session, page, capability, columns, rows, suppressed=False)
+            session.send(b" \rv" + F2)
+            session.send(BACK_TAB)
+            check_market_readiness_page(session, 3, capability, columns, rows, suppressed=False)
+            assert local_state() == originals, "opening or navigating readiness changed local files"
+            session.send(ESCAPE)
+            session.until(ZH_SETTINGS, "> " + ZH_MARKET_READINESS + " [Enter]", missing=("MEXC PEARLUSDT",))
+            session.send(b"\r")
+            check_market_readiness_page(session, 1, capability, columns, rows, suppressed=False)
+            session.quit()
+        assert local_state() == originals, "returning from readiness changed local files"
+
+        columns, rows = 60, 12
+        with Session(cli, driver, config, columns=columns, rows=rows) as session:
+            open_market_readiness(session)
+            for page in range(1, 7):
+                if page != 1:
+                    session.send(RIGHT)
+                check_market_readiness_page(session, page, capability, columns, rows, suppressed=True)
+            session.quit()
+        assert local_state() == originals, "suppressed readiness changed local files"
+
+        check_market_readiness_scrolling(cli, driver, config)
+        assert local_state() == originals, "scrolling readiness changed local files"
+
+        with Session(cli, driver, config, ("--ascii-ui",), columns=120, rows=30) as session:
+            open_market_readiness(session, chinese=False)
+            session.until("Public feeds 1/6", "Gate PEARL_USDT", "Latest Pearl price", legacy_capability,
+                          "CLI: --no-market", "Provider use and deployment approvals pending.",
+                          "Credits are unqualified. Subsidy review is separate.", missing=(ZH_MARKET_READINESS,))
+            session.send(LEFT)
+            session.until("Public feeds 6/6", "Pearl Blockbook", "Next block subsidy", "--allow-public-reward",
+                          missing=(ZH_MARKET_READINESS,))
+            session.quit(ascii_only=True)
+        assert local_state() == originals, "ASCII readiness changed local files"
+
+        if supervisor:
+            columns, rows = 100, 36
+            with Session(cli, driver, config, columns=columns, rows=rows, supervisor=supervisor) as session:
+                session.until(ZH_DASHBOARD_HARDWARE, ZH_DASHBOARD_SETTINGS)
+                session.send(b"s")
+                open_market_readiness(session)
+                capability = "此版本未包含 HTTPS 支持"
+                check_market_readiness_page(session, 1, capability, columns, rows, suppressed=True)
+                session.send(LEFT)
+                check_market_readiness_page(session, 6, capability, columns, rows, suppressed=True)
+                session.send(ESCAPE)
+                session.until(ZH_SETTINGS, "> " + ZH_MARKET_READINESS + " [Enter]")
+                session.send(ESCAPE)
+                session.until(ZH_DASHBOARD_HARDWARE, ZH_DASHBOARD_SETTINGS)
+                session.quit()
+            assert local_state() == originals, "Dashboard readiness changed local files"
+
+    terminal = "Windows ConPTY" if driver else "Linux PTY"
+    print(f"{terminal}: localized public feed readiness, six roles, offline isolation, ASCII fallback passed")
 
 
 def manual_preferences(**overrides):
@@ -3272,6 +3442,7 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--runtime-settings", action="store_true")
     mode.add_argument("--manual-reference-settings", action="store_true")
+    mode.add_argument("--market-readiness", action="store_true")
     mode.add_argument("--electricity-settings", action="store_true")
     mode.add_argument("--tariff-declaration-settings", action="store_true")
     mode.add_argument("--whole-meter-comparison", action="store_true")
@@ -3284,6 +3455,8 @@ if __name__ == "__main__":
         runtime_settings(*entries)
     elif args.manual_reference_settings:
         manual_reference_settings(*entries)
+    elif args.market_readiness:
+        market_readiness(*entries)
     elif args.electricity_settings:
         electricity_settings(*entries)
     elif args.tariff_declaration_settings:

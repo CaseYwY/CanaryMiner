@@ -182,6 +182,14 @@ std::optional<std::string> SettingsPanel::renderNative(int columns, int rows, Co
             for (auto i = start; i < content.size(); ++i) {
                 const auto &item = content[i];
                 const bool authorization = group == 2 && i == 3;
+                if (group == 3 && i == 1) {
+                    const auto entry = i18n::marketReadinessMessage("zh-Hans", i18n::MarketReadinessMessageKey::Entry);
+                    const auto before = body.size();
+                    const auto marker = item.tone == Tone::Canary ? "> " : "  ";
+                    if (!layout.append(body, marker + std::string(entry.text), item.tone)) return std::nullopt;
+                    if (i == start) essentialRows = body.size() - before;
+                    continue;
+                }
                 if (i != 0 && !authorization) {
                     if (!layout.append(body, item.text, item.tone)) return std::nullopt;
                     continue;

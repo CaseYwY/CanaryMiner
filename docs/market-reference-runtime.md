@@ -52,8 +52,10 @@ Open **Settings → Market and timing → Public feed readiness** and use Tab or
 | Pearl Blockbook | Next block consensus subsidy at the verified mainnet tip |
 
 The review shows HTTPS build availability, launch requirements and whether `--no-market` suppresses the current launch.
-Narrow terminals summarize the requirements for each role. At 60 columns and wider the view spells out the flags.
+The English view summarizes the requirements below 60 columns and spells out the flags at 60 columns and wider.
 Opening the review does not start polling or save a request. Provider use and release qualification are pending.
+The [Simplified Chinese preview](language-settings.md#simplified-chinese-preview) shows these requirements with exact
+provider identifiers, pair names and flags. Page Up and Page Down reveal additional rows when the text wraps past one screen.
 
 ### Check the provider asset before sampling
 

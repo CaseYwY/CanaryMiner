@@ -29,7 +29,10 @@ history collection and economic mode request. Review shows the saved and propose
 for the current session. Command-line overrides include an explicit wait of `0 ms`. History files are retained when
 collection is turned off. Economic mode defaults to Off, and startup checks whether the requested mode can run.
 Scroll the review to the end before saving. The shared editor waits for the terminal to write the review and for the
-preference worker to confirm the save. The online Market entries use their existing English panels.
+preference worker to confirm the save.
+**Market and timing → Public feed readiness** shows six data-source roles in Chinese. Tab and the arrow keys change the
+feed. The view lists each provider and pair, the launch flags, HTTPS build capability and the `--no-market` override.
+You can inspect the requirements with the feeds inactive. [Public feed readiness](market-reference-runtime.md#source-qualification-is-still-closed)
 In **Market and timing → Manual/offline price references**, the Chinese editor shows the exact saved and proposed
 decimals and UTC reference times. Press **N** on a reference-time field to stamp the current UTC instant explicitly.
 Scroll to the end of Review and wait for the write confirmation after saving. During an eligible running session,

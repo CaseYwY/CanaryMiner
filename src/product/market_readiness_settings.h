@@ -5,6 +5,9 @@
 
 #include "dashboard.h"
 #include "market_readiness_messages.h"
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+#include "language_preferences.h"
+#endif
 
 namespace om {
 class MarketReadinessSettings {
@@ -16,15 +19,34 @@ class MarketReadinessSettings {
         cliNoMarket_ = cliNoMarket;
     }
 
-    void open() { visible = true; selected_ = 0; }
-
-    void key(int key) {
-        if (key == 27) visible = false;
-        else if (key == kKeyBackTab || key == kKeyLeft || key == kKeyUp)
-            selected_ = (selected_ + feeds_.size() - 1) % feeds_.size();
-        else if (key == '\t' || key == kKeyRight || key == kKeyDown)
-            selected_ = (selected_ + 1) % feeds_.size();
+    void open() {
+        visible = true;
+        selected_ = 0;
+        resetNativeScroll();
     }
+
+    void key(int key, [[maybe_unused]] bool native = false) {
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+        if (native && (key == kKeyPageUp || key == kKeyPageDown)) {
+            nativeOffset_ = key == kKeyPageUp ? nativeOffset_ - (std::min)(nativeOffset_, nativePageStep_) :
+                (std::min)(nativeMaximum_, nativeOffset_ + nativePageStep_);
+            return;
+        }
+#endif
+        if (key == 27) visible = false;
+        else if (key == kKeyBackTab || key == kKeyLeft || key == kKeyUp) {
+            selected_ = (selected_ + feeds_.size() - 1) % feeds_.size();
+            resetNativeScroll();
+        } else if (key == '\t' || key == kKeyRight || key == kKeyDown) {
+            selected_ = (selected_ + 1) % feeds_.size();
+            resetNativeScroll();
+        }
+    }
+
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+    std::optional<std::string> renderNative(int columns, int rows, ColorLevel color,
+                                            const LanguagePreferences &preferences) const;
+#endif
 
     std::string render(int columns, int rows, ColorLevel color) const {
         using namespace dash_detail;
@@ -68,5 +90,18 @@ class MarketReadinessSettings {
     }};
     size_t selected_ = 0;
     bool httpsAvailable_ = false, cliNoMarket_ = false;
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+    mutable std::size_t nativeOffset_ = 0;
+    mutable std::size_t nativeMaximum_ = 0;
+    mutable std::size_t nativePageStep_ = 1;
+#endif
+
+    void resetNativeScroll() {
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+        nativeOffset_ = 0;
+        nativeMaximum_ = 0;
+        nativePageStep_ = 1;
+#endif
+    }
 };
 }  // namespace om
