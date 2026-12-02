@@ -1266,7 +1266,7 @@ public:
 };
 
 int nativeLanguageDashboard(const std::filesystem::path &directory, const LanguageOverrides &overrides,
-                            bool unicodeDevice) {
+                            bool unicodeDevice, bool kryptexHongKong) {
     // Exercise the real dashboard and preference owner with a memory-only fleet and reader.
     const auto state = std::filesystem::absolute(directory);
     const auto languagePath = state / "language-preferences.json";
@@ -1281,13 +1281,42 @@ int nativeLanguageDashboard(const std::filesystem::path &directory, const Langua
     options.uiPreferencesPath = (state / "ui-preferences.json").u8string();
     options.languagePreferencesPath = languagePath.u8string();
     options.gamePreferencesPath = (state / "game-preferences.json").u8string();
+    options.poolSecurityPreferencesPath = (state / "pool-security-preferences.json").u8string();
     options.gameContext.running = true;
     options.gameContext.effective = GamePreferences{};
+    if (kryptexHongKong) {
+        std::ifstream input(state.parent_path() / "config.json", std::ios::binary);
+        if (!input) return 87;
+        const std::string text((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+        ProductConfig config;
+        if (!parseConfig(text, &config, nullptr) || config.pools.empty()) return 87;
+        options.poolMigrationCandidate = poolTlsMigrationCandidate(config);
+        options.poolMigrationRuntimeAvailable = true; // independent of a TLS or CUDA build
+        options.poolMigrationDonationEnabled = config.donation;
+        options.poolEndpoint = config.pools.front().endpoint();
+        options.poolPreset = config.pools.front().preset;
+    }
     LanguagePreferencesStore store(languagePath);
     LanguagePreferences saved;
     if (!store.load(&saved, nullptr) || !applyLanguageOverrides(saved, overrides, &options.languageContext.requested)) return 85;
     options.languageContext.cliOverrides = overrides.ascii || overrides.language || overrides.formattingLocale;
-    options.displaySampleFactory = [](const std::vector<DisplaySampleTarget> &) {
+    class PlaintextReader final : public DisplaySampleReader {
+    public:
+        DisplaySampleReading read(size_t, const std::atomic<bool> &) override {
+            DisplaySampleReading reading;
+            reading.statsBegan = reading.statsObserved = displaySampleTime();
+            auto &stats = reading.stats.emplace();
+            stats.state = "running";
+            stats.poolState = "mining";
+            stats.poolTransport.observation = {
+                PoolTransportSecurity::Plaintext, PoolTransportError::None, 7048, reading.statsObserved.monotonicMs,
+            };
+            return reading;
+        }
+    };
+    options.displaySampleFactory = [kryptexHongKong](const std::vector<DisplaySampleTarget> &)
+        -> std::unique_ptr<DisplaySampleReader> {
+        if (kryptexHongKong) return std::make_unique<PlaintextReader>();
         return std::make_unique<LanguageDashboardReader>();
     };
     options.workerFleetFactory = [&launches](const SessionIntent &, SessionToken) {
@@ -1308,8 +1337,9 @@ int main(int argc, char **argv) {
         CliParse cli;
         if (!parseProductCli(argc - 2, argv + 2, &cli, nullptr)) return 85;
         const bool unicodeDevice = cli.rest == std::vector<std::string>{"--fixture-unicode-device"};
-        if (!cli.rest.empty() && !unicodeDevice) return 85;
-        return nativeLanguageDashboard(std::filesystem::u8path(argv[2]), cli.ov.presentation, unicodeDevice);
+        const bool kryptexHongKong = cli.rest == std::vector<std::string>{"--fixture-kryptex-hk"};
+        if (!cli.rest.empty() && !unicodeDevice && !kryptexHongKong) return 85;
+        return nativeLanguageDashboard(std::filesystem::u8path(argv[2]), cli.ov.presentation, unicodeDevice, kryptexHongKong);
     }
 #endif
     if(argc==2&&std::string(argv[1])=="--market-reference-bridge-test"){

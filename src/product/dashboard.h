@@ -32,7 +32,6 @@
 #include "accepted_history_view.h"
 
 #if defined(_WIN32)
-#include <conio.h>
 #include <io.h>
 #include <windows.h>
 #else
@@ -723,35 +722,27 @@ inline std::string renderPlainSummary(const DashModel &m, time_t now) {
 
 // ---- terminal helpers
 
-inline int terminalColumns(int fallback = 80) {
+inline TerminalSize terminalSize(TerminalSize fallback = {}) {
 #if defined(_WIN32)
     CONSOLE_SCREEN_BUFFER_INFO info{};
     if (GetConsoleScreenBufferInfo(GetStdHandle(STD_OUTPUT_HANDLE), &info)) {
         const int w = info.srWindow.Right - info.srWindow.Left + 1;
-        if (w > 0) return w;
+        const int h = info.srWindow.Bottom - info.srWindow.Top + 1;
+        if (w > 0) fallback.columns = w;
+        if (h > 0) fallback.rows = h;
     }
-    return fallback;
 #else
     struct winsize ws {};
-    if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) == 0 && ws.ws_col > 0) return ws.ws_col;
-    return fallback;
+    if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) == 0) {
+        if (ws.ws_col > 0) fallback.columns = ws.ws_col;
+        if (ws.ws_row > 0) fallback.rows = ws.ws_row;
+    }
 #endif
+    return fallback;
 }
 
-inline int terminalRows(int fallback = 24) {
-#if defined(_WIN32)
-    CONSOLE_SCREEN_BUFFER_INFO info{};
-    if (GetConsoleScreenBufferInfo(GetStdHandle(STD_OUTPUT_HANDLE), &info)) {
-        const int h = info.srWindow.Bottom - info.srWindow.Top + 1;
-        if (h > 0) return h;
-    }
-    return fallback;
-#else
-    struct winsize ws {};
-    if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) == 0 && ws.ws_row > 0) return ws.ws_row;
-    return fallback;
-#endif
-}
+inline int terminalColumns(int fallback = 80) { return terminalSize({fallback, 24}).columns; }
+inline int terminalRows(int fallback = 24) { return terminalSize({80, fallback}).rows; }
 
 /** An environment variable's value; empty when unset or unreadable. */
 inline std::string envValue(const char *name) {
@@ -777,6 +768,34 @@ inline ColorLevel detectColorLevel() {
     return ColorLevel::Basic16;
 }
 
+#if defined(_WIN32)
+namespace dash_detail {
+inline int windowsConsoleKey(const KEY_EVENT_RECORD &event) {
+    if (!event.bKeyDown) return 0;
+    const auto character = event.uChar.UnicodeChar;
+    // Narrow console reads can change or discard Unicode, including ordinary keyboard input.
+    if (character > 127) return kKeyNonAscii;
+    const auto modifiers = event.dwControlKeyState;
+    const bool shift = (modifiers & SHIFT_PRESSED) != 0;
+    const bool ctrl = (modifiers & (LEFT_CTRL_PRESSED | RIGHT_CTRL_PRESSED)) != 0;
+    const bool alt = (modifiers & (LEFT_ALT_PRESSED | RIGHT_ALT_PRESSED)) != 0;
+    if (event.wVirtualKeyCode == VK_TAB && shift && !ctrl && !alt) return kKeyBackTab;
+    if (character) return character;
+    if (ctrl || alt) return 0;
+    switch (event.wVirtualKeyCode) {
+        case VK_UP: return kKeyUp;
+        case VK_DOWN: return kKeyDown;
+        case VK_PRIOR: return kKeyPageUp;
+        case VK_NEXT: return kKeyPageDown;
+        case VK_LEFT: return kKeyLeft;
+        case VK_RIGHT: return kKeyRight;
+        case VK_F2: return shift ? 0 : kKeyF2;
+        default: return 0;
+    }
+}
+} // namespace dash_detail
+#endif
+
 /**
  * Reads keys without blocking. Unix: the terminal is put in no-echo, no-canonical mode until destruction. Arrow and paging keys
  * come back as kKeyUp / kKeyDown / kKeyPageUp / kKeyPageDown; any other key that is not one character reads as 0.
@@ -795,7 +814,9 @@ class KeyReader {
 #endif
     }
     ~KeyReader() {
-#if !defined(_WIN32)
+#if defined(_WIN32)
+        if (input_ != INVALID_HANDLE_VALUE) CloseHandle(input_);
+#else
         if (active_) tcsetattr(STDIN_FILENO, TCSANOW, &saved_);
 #endif
     }
@@ -805,44 +826,55 @@ class KeyReader {
     /** The next key, or 0 when none is waiting. */
     int poll() {
 #if defined(_WIN32)
-        if (!_kbhit()) return 0;
-        const int c = _getch();
-        if (windowsPrefix_ || c == 0 || c == 0xE0) {  // preserve a prefix if the scan code arrives later
-            const int scan = windowsPrefix_ ? c : (_kbhit() ? _getch() : -1);
-            windowsPrefix_ = scan < 0;
-            if (scan < 0) return 0;
-            switch (scan) {
-                case 72: return kKeyUp;
-                case 80: return kKeyDown;
-                case 73: return kKeyPageUp;
-                case 81: return kKeyPageDown;
-                case 75: return kKeyLeft;
-                case 77: return kKeyRight;
-                case 15: return kKeyBackTab;
-                case 60: return kKeyF2;
-                default: return 0;
+        if (!attempted_) {
+            // Only a polling caller opens the console. The display helper's stdin is an IPC pipe.
+            attempted_ = true;
+            input_ = CreateFileW(L"CONIN$", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                 nullptr, OPEN_EXISTING, 0, nullptr);
+        }
+        if (input_ == INVALID_HANDLE_VALUE) return 0;
+        for (int n = 0; n < 64; ++n) {
+            INPUT_RECORD record{};
+            DWORD count = 0;
+            if (!PeekConsoleInputW(input_, &record, 1, &count) || !count ||
+                !ReadConsoleInputW(input_, &record, 1, &count) || !count) return 0;
+            if (record.EventType == KEY_EVENT) {
+                if (const auto key = dash_detail::windowsConsoleKey(record.Event.KeyEvent)) return key;
             }
         }
-        return c;
+        return 0;
 #else
-        if (!active_) return 0;
-        const auto now = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
-            std::chrono::steady_clock::now().time_since_epoch()).count());
-        if (const int queued = decoder_.poll(now)) return queued;
-        unsigned char c = 0;
-        // Bound input work so paste/key-repeat cannot starve worker/safety polling.
-        for (int n = 0; n < 256 && read(STDIN_FILENO, &c, 1) == 1; ++n) decoder_.feed(c, now);
-        return decoder_.poll(now);
+        return pollWithContext(0, {}).key;
 #endif
     }
+
+#if !defined(_WIN32)
+    ConsoleInputKey pollWithContext(uint64_t screenMarker, TerminalSize size) {
+        if (!active_) return {};
+        const auto now = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count());
+        int key = decoder_.poll(now);
+        if (!key) {
+            // Input still queued after a key batch retains the screen and size at the original read.
+            batchInput_ = {0, screenMarker, size};
+            unsigned char c = 0;
+            // Bound input work so paste/key-repeat cannot starve worker/safety polling.
+            for (int n = 0; n < 256 && read(STDIN_FILENO, &c, 1) == 1; ++n) decoder_.feed(c, now);
+            key = decoder_.poll(now);
+        }
+        return {key, batchInput_.screenMarker, batchInput_.size};
+    }
+#endif
 
    private:
 #if !defined(_WIN32)
     termios saved_{};
     bool active_ = false;
     TerminalKeyDecoder decoder_;
+    ConsoleInputKey batchInput_;
 #else
-    bool windowsPrefix_ = false;
+    HANDLE input_ = INVALID_HANDLE_VALUE;
+    bool attempted_ = false;
 #endif
 };
 

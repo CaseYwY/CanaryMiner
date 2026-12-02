@@ -38,6 +38,7 @@ remains **258048 frames / 91392 contextual transitions, resulting frames and dec
 representative valid vectors and empty save access. Native store/CLI/PTY/fallback/transport regressions remain separate.
 Exact platform/sanitizer/privacy evidence is in the [execution ledger](architecture/execution-plan.md).
 
-Raw validation/other subpanels/dashboard/log domains, effective typed native/data-owner/deployment, human review and physical
-terminal/font/shaping/accessibility remain open. Actual TLS/trust/egress/fallback/donation/deployment, global quarantine and
-real GPU/game/financial/power/safety/release gates remain unqualified.
+The later [native Simplified Chinese preview](language-settings.md#simplified-chinese-preview) binds these rule envelopes
+to the Pool review and uses the existing preference owner for confirmation. Human review and physical terminal, font,
+shaping and accessibility checks remain open. Actual TLS/trust/egress/fallback/donation deployment, global quarantine and
+real GPU/game/financial/power/safety/release gates require separate qualification.

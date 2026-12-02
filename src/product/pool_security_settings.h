@@ -9,6 +9,10 @@
 #include "pool_rule_messages.h"
 #include "pool_migration_messages.h"
 #include "pool_tls_migration.h"
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+#include "language_preferences.h"
+#include "preference_save_notice.h"
+#endif
 #include <functional>
 namespace om {
 enum class PoolSecuritySettingsResult { None, Close, Quit };
@@ -25,17 +29,51 @@ struct PoolSecuritySettingsContext {
 class PoolSecuritySettingsPanel {
    public:
     using Save=std::function<bool(const PoolSecurityPreferences &,std::string *)>;
-    bool visible=false,donation=false,replaceInput=true,browseScroll=false;unsigned slot=0,field=0,reviewOffset=0,browseOffset=0;
+    bool visible=false,donation=false,replaceInput=true,browseScroll=false;unsigned slot=0,field=0;
+    mutable unsigned reviewOffset=0,browseOffset=0;
     PoolSecurityPreferences active,draft;PoolSecuritySettingsContext context;
     PoolSecuritySettingsPage page=PoolSecuritySettingsPage::Browse;std::string input,message;
-    void open(PoolSecurityPreferences value,PoolSecuritySettingsContext current={}){active=draft=std::move(value);context=std::move(current);visible=true;donation=false;browseScroll=false;slot=field=reviewOffset=browseOffset=0;page=PoolSecuritySettingsPage::Browse;message.clear();input.clear();}
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+    PreferenceSaveNotice saveNotice=PreferenceSaveNotice::None;
+    bool saveConfirmed=false,conflictBaselineAccepted=false;
+    std::optional<std::string> renderNative(int columns,int rows,ColorLevel color,const LanguagePreferences &preferences)const;
+    void clearNativeViewport()const{nativeViewportPage_.reset();nativeMigrationViewport_={};}
+    uint64_t nativeMigrationFrameMarker()const{return visible?nativeMigrationViewport_.marker:0;}
+    void observeNativeMigrationFrame(uint64_t accepted,int columns,int rows){
+        const auto &viewport=nativeMigrationViewport_;
+        acceptedMigrationMarker_=accepted==viewport.marker&&columns==viewport.columns&&rows==viewport.rows?accepted:0;
+    }
+    void confirmConflictBaseline(){clearMessage();conflictBaselineAccepted=true;}
+#endif
+    void open(PoolSecurityPreferences value,PoolSecuritySettingsContext current={}){
+        active=draft=std::move(value);context=std::move(current);visible=true;donation=false;browseScroll=false;
+        slot=field=reviewOffset=browseOffset=0;page=PoolSecuritySettingsPage::Browse;clearMessage();input.clear();
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+        reviewMaximum_=browseMaximum_=scrollLimit;
+        clearNativeViewport();
+#endif
+    }
+    void confirmSaved(const PoolSecurityPreferences &value){
+        clearMessage();active=draft=value;page=PoolSecuritySettingsPage::Browse;
+        message=i18n::poolNoticeEnglish(i18n::PoolNoticeMessageKey::Saved);
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+        saveConfirmed=true;
+        clearNativeViewport();
+#endif
+    }
     bool dirty()const{return active!=draft;}
-    PoolSecuritySettingsResult key(int key,const Save &save={}){
+    PoolSecuritySettingsResult key(int key,const Save &save={},bool nativeReview=false){
         using NoticeKey=i18n::PoolNoticeMessageKey;
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+        const bool nativeViewport=nativeReview&&nativeViewportPage_==page;
+#else
+        const bool nativeViewport=false;
+#endif
         if(key==3)return PoolSecuritySettingsResult::Quit;
         if(page==PoolSecuritySettingsPage::Edit){
-            if(key==27){page=PoolSecuritySettingsPage::Browse;message.clear();}
+            if(key==27){page=PoolSecuritySettingsPage::Browse;clearMessage();}
             else if(key=='\r'||key=='\n'){
+                if(unsupportedInput_)return PoolSecuritySettingsResult::None;
                 bool ok=false;auto &rule=selected();
                 if(field==2||field==3){PoolSecurityEndpoint endpoint;ok=input.empty()||(parsePoolSecurityUrl(input,&endpoint)&&endpoint.tls==(field==2));
                     if(ok){(field==2?rule.tlsUrl:rule.plaintextUrl)=input.empty()?std::string{}:poolSecurityUrl(endpoint);rule.plaintextConsent=false;}}
@@ -47,38 +85,78 @@ class PoolSecuritySettingsPanel {
                 else message=i18n::poolNoticeEnglish(field==4?NoticeKey::InvalidConsent:field==6?NoticeKey::InvalidRemove:NoticeKey::InvalidEndpoint);
             }else if(key==8||key==127){if(replaceInput)input.clear();else if(!input.empty())input.pop_back();replaceInput=false;}
             else if(key>=32&&key<=126){if(replaceInput)input.clear();replaceInput=false;if(input.size()<300)input+=static_cast<char>(key);}
+            else if(key>0&&key<=255){
+                unsupportedInput_=true;
+                message="Use printable ASCII. Press Esc to cancel and re-enter the field.";
+            }
             return PoolSecuritySettingsResult::None;
         }
         if(key=='q'||key=='Q')return PoolSecuritySettingsResult::Quit;
-        if(page==PoolSecuritySettingsPage::Browse&&(key=='m'||key=='M')){migrate();return PoolSecuritySettingsResult::None;}
+        if(page==PoolSecuritySettingsPage::Browse&&(key=='m'||key=='M')){clearMessage();migrate();return PoolSecuritySettingsResult::None;}
         if(page==PoolSecuritySettingsPage::Browse&&(key==kKeyPageUp||key==kKeyPageDown)){
+            const unsigned step=nativeViewport?1u:3u;
+            unsigned limit=scrollLimit;
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+            if(nativeViewport)limit=browseMaximum_;
+#endif
             if(!browseScroll){browseScroll=true;browseOffset=0;}
-            else if(key==kKeyPageUp)browseOffset=browseOffset>3?browseOffset-3:0;
-            else browseOffset=std::min(4096u,browseOffset+3);
+            else if(key==kKeyPageUp)browseOffset=browseOffset>step?browseOffset-step:0;
+            else browseOffset=(std::min)(limit,browseOffset+step);
             return PoolSecuritySettingsResult::None;
         }
         if(page==PoolSecuritySettingsPage::Browse&&(key==kKeyUp||key==kKeyDown||key==kKeyBackTab||key=='\t'||key==' '||key=='\r'||key=='\n'))browseScroll=false;
         if(page==PoolSecuritySettingsPage::Leave){
             if(key=='d'||key=='D'){draft=active;visible=false;return PoolSecuritySettingsResult::Close;}
-            if(key==27)page=PoolSecuritySettingsPage::Browse;else if(key=='\r'||key=='\n'||key==kKeyF2)review();
+            if(key==27)page=PoolSecuritySettingsPage::Browse;else if(key=='\r'||key=='\n'||key==kKeyF2)review(nativeReview);
         }else if(page==PoolSecuritySettingsPage::Review){
-            if(key==27){page=PoolSecuritySettingsPage::Browse;message.clear();}
-            else if(key==kKeyUp||key==kKeyPageUp)reviewOffset=reviewOffset>(key==kKeyUp?1u:5u)?reviewOffset-(key==kKeyUp?1u:5u):0;
-            else if(key==kKeyDown||key==kKeyPageDown)reviewOffset=std::min(4096u,reviewOffset+(key==kKeyDown?1u:5u));
-            else if(key=='\r'||key=='\n'||key==kKeyF2){if(!validate()){page=PoolSecuritySettingsPage::Browse;return PoolSecuritySettingsResult::None;}
-                std::string error;if(save&&save(draft,&error)){active=draft;page=PoolSecuritySettingsPage::Browse;message=i18n::poolNoticeEnglish(NoticeKey::Saved);}else message=error.empty()?i18n::poolNoticeEnglish(NoticeKey::SaveFailed):error;}
+            const unsigned pageStep=nativeViewport?1u:5u;
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+            const bool nativeMigration=nativeReview&&migrationDraft();
+            const bool delivered=nativeViewport&&nativeMigrationViewport_.marker&&
+                acceptedMigrationMarker_==nativeMigrationViewport_.marker;
+#endif
+            if(key==27){page=PoolSecuritySettingsPage::Browse;clearMessage();}
+            else if(key==kKeyUp||key==kKeyPageUp){
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+                if(nativeMigration&&!delivered)return PoolSecuritySettingsResult::None;
+#endif
+                const unsigned step=key==kKeyUp?1u:pageStep;
+                reviewOffset=reviewOffset>step?reviewOffset-step:0;
+            }else if(key==kKeyDown||key==kKeyPageDown){
+                unsigned limit=scrollLimit;
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+                if(nativeMigration&&!delivered)return PoolSecuritySettingsResult::None;
+                if(nativeViewport)limit=reviewMaximum_;
+#endif
+                reviewOffset=(std::min)(limit,reviewOffset+(key==kKeyDown?1u:pageStep));
+            }else if(key=='\r'||key=='\n'||key==kKeyF2){
+                if(nativeReview&&!nativeViewport)return PoolSecuritySettingsResult::None;
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+                if(nativeMigration&&(!delivered||!nativeMigrationViewport_.atEnd||reviewOffset!=nativeMigrationViewport_.first))
+                    return PoolSecuritySettingsResult::None;
+#endif
+                clearMessage();
+                if(!validate()){
+                    if(nativeReview)browseScroll=false;
+                    page=PoolSecuritySettingsPage::Browse;
+                    return PoolSecuritySettingsResult::None;
+                }
+                std::string error;
+                if(save&&save(draft,&error))confirmSaved(draft);
+                else message=error.empty()?i18n::poolNoticeEnglish(NoticeKey::SaveFailed):error;
+            }
         }else if(key==27){if(dirty())page=PoolSecuritySettingsPage::Leave;else{visible=false;return PoolSecuritySettingsResult::Close;}}
-        else if(key=='v'||key=='V'||key==kKeyF2)review();
+        else if(key=='v'||key=='V'||key==kKeyF2)review(nativeReview);
         else if(key==kKeyUp||key==kKeyBackTab)field=(field+6)%7;
         else if(key==kKeyDown||key=='\t')field=(field+1)%7;
         else if(key==' '||key=='\r'||key=='\n'){
-            message.clear();auto &rule=selected();
+            clearMessage();auto &rule=selected();
             if(field==0){if(donation){donation=false;slot=0;}else if(slot+1<draft.users.size())++slot;else donation=true;}
             else if(field==1){rule.mode=rule.mode==PoolSecurityMode::Unchanged?PoolSecurityMode::StrictTls:rule.mode==PoolSecurityMode::StrictTls?PoolSecurityMode::PreferTls:PoolSecurityMode::Unchanged;rule.plaintextConsent=false;}
             else if(field==5){if(draft.users.size()>=8)message=i18n::poolNoticeEnglish(NoticeKey::AtMostEight);else{PoolSecurityRule added;added.mode=PoolSecurityMode::StrictTls;draft.users.push_back(added);donation=false;slot=static_cast<unsigned>(draft.users.size()-1);field=2;}}
             else if(field==4&&rule.plaintextConsent){rule.plaintextConsent=false;message=i18n::poolNoticeEnglish(NoticeKey::ConsentRevoked);}
             else if(field==6&&(donation||draft.users.size()==1))message=i18n::poolNoticeEnglish(NoticeKey::CannotRemove);
-            else{input=field==2?rule.tlsUrl:field==3?rule.plaintextUrl:std::string{};replaceInput=true;page=PoolSecuritySettingsPage::Edit;}
+            else{input=field==2?rule.tlsUrl:field==3?rule.plaintextUrl:std::string{};replaceInput=true;unsupportedInput_=false;page=PoolSecuritySettingsPage::Edit;}
         }
         return PoolSecuritySettingsResult::None;
     }
@@ -139,6 +217,31 @@ class PoolSecuritySettingsPanel {
         return result;
     }
    private:
+    static constexpr unsigned scrollLimit=4096;
+    bool unsupportedInput_=false;
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+    struct NativeMigrationViewport {
+        uint64_t marker=0;
+        int columns=0,rows=0;
+        unsigned first=0,through=0;
+        bool atEnd=false;
+    };
+    mutable unsigned reviewMaximum_=scrollLimit,browseMaximum_=scrollLimit;
+    mutable std::optional<PoolSecuritySettingsPage> nativeViewportPage_;
+    mutable int nativeMigrationWidth_=0;
+    mutable NativeMigrationViewport nativeMigrationViewport_;
+    mutable uint64_t nextMigrationMarker_=0;
+    uint64_t acceptedMigrationMarker_=0;
+#endif
+    PoolSecurityRuleError validationError=PoolSecurityRuleError::None;
+    void clearMessage(){
+        message.clear();
+        validationError=PoolSecurityRuleError::None;
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+        saveNotice=PreferenceSaveNotice::None;
+        saveConfirmed=conflictBaselineAccepted=false;
+#endif
+    }
     bool migrationDraft()const{
         const auto target=poolTlsMigrationTarget(context.migrationCandidate);
         if(!target||!poolTlsMigrationSource(context.migrationCandidate)||active.users.empty()||active.users.front()!=PoolSecurityRule{}||
@@ -146,12 +249,16 @@ class PoolSecuritySettingsPanel {
         if(draft.users.front()!=PoolSecurityRule{PoolSecurityMode::StrictTls,target,{},false})return false;
         return std::equal(active.users.begin()+1,active.users.end(),draft.users.begin()+1);
     }
+    bool canMigrateDeclaration()const{
+        return poolTlsMigrationTarget(context.migrationCandidate)&&poolTlsMigrationSource(context.migrationCandidate)&&
+            !dirty()&&!active.users.empty()&&active.users.front()==PoolSecurityRule{}&&validPoolSecurityPreferences(active);
+    }
     void migrate(){
         using Key=i18n::PoolMigrationMessageKey;
         const auto target=poolTlsMigrationTarget(context.migrationCandidate);
         if(!target||!poolTlsMigrationSource(context.migrationCandidate)){message=i18n::poolMigrationEnglish(Key::NoCandidate);return;}
         if(dirty()){message=i18n::poolMigrationEnglish(Key::DraftBlocked);return;}
-        if(active.users.empty()||active.users.front()!=PoolSecurityRule{}||!validPoolSecurityPreferences(active)){
+        if(!canMigrateDeclaration()){
             message=i18n::poolMigrationEnglish(Key::DeclarationBlocked);return;}
         // Only a copied first-user declaration changes; saving still requires the ordinary explicit Review action.
         auto next=draft;next.users.front()={PoolSecurityMode::StrictTls,target,{},false};draft=std::move(next);
@@ -173,8 +280,19 @@ class PoolSecuritySettingsPanel {
     std::string value(const PoolSecurityRule &r,unsigned n)const{using ValueKey=i18n::PoolValueMessageKey;switch(n){case 0:return donation?i18n::poolValueEnglish(ValueKey::Donation):userPool(slot+1);case 1:return poolSecurityModeName(r.mode);
         case 2:return r.tlsUrl.empty()?i18n::poolValueEnglish(ValueKey::Unset):r.tlsUrl;case 3:return r.plaintextUrl.empty()?i18n::poolValueEnglish(ValueKey::Unset):r.plaintextUrl;case 4:return i18n::poolValueEnglish(r.plaintextConsent?ValueKey::ConsentEnabled:ValueKey::ConsentDisabled);case 5:return i18n::poolValueEnglish(ValueKey::AddAction);default:return i18n::poolValueEnglish(ValueKey::RemoveAction);}}
     bool validate(){if(draft.users.empty()||draft.users.size()>8){message=i18n::poolNoticeEnglish(i18n::PoolNoticeMessageKey::InvalidUserCount);return false;}
-        unsigned bad=0;for(std::size_t i=0;i<draft.users.size();++i)if(!validPoolSecurityRule(draft.users[i],&message,&bad)){donation=false;slot=static_cast<unsigned>(i);field=bad+1;return false;}
-        if(!validPoolSecurityRule(draft.donation,&message,&bad)){donation=true;field=bad+1;return false;}return true;}
-    void review(){if(validate()){page=PoolSecuritySettingsPage::Review;reviewOffset=0;message.clear();}else page=PoolSecuritySettingsPage::Browse;}
+        unsigned bad=0;for(std::size_t i=0;i<draft.users.size();++i)if(!validPoolSecurityRule(draft.users[i],&message,&bad,&validationError)){donation=false;slot=static_cast<unsigned>(i);field=bad+1;return false;}
+        if(!validPoolSecurityRule(draft.donation,&message,&bad,&validationError)){donation=true;field=bad+1;return false;}return true;}
+    void review(bool nativeReview=false){
+        clearMessage();
+        if(nativeReview)browseScroll=false;
+        if(validate()){
+            page=PoolSecuritySettingsPage::Review;reviewOffset=0;
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+            reviewMaximum_=scrollLimit;
+            nativeMigrationWidth_=0;
+            clearNativeViewport();
+#endif
+        }else page=PoolSecuritySettingsPage::Browse;
+    }
 };
 } // namespace om

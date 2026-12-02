@@ -56,8 +56,9 @@ inline int serveConsoleOutput(DuplexTaskChannel &channel){
         std::string ack;
 #if defined(_WIN32)
         if(channel.outputRole()==DuplexTaskOutput::InheritedTerminal){
-            const auto columns=terminalColumns(80),rows=terminalRows(24);const auto key=keys.poll();
-            ack=consoleTerminalAcknowledgement(ticket,length,static_cast<unsigned>(columns),static_cast<unsigned>(rows),static_cast<unsigned>(key));
+            const auto key=keys.poll();
+            const auto size=terminalSize();
+            ack=consoleTerminalAcknowledgement(ticket,length,static_cast<unsigned>(size.columns),static_cast<unsigned>(size.rows),static_cast<unsigned>(key));
         }else
 #endif
         ack=consoleOutputAcknowledgement(ticket,length);

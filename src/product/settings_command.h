@@ -77,11 +77,25 @@ inline int runSettingsCommand(const std::string &stateDir, volatile sig_atomic_t
         for(int n=0;n<32;++n){
             if(stop&&*stop){intent.stop();break;}
 #if defined(_WIN32)
-            const int key=output->pollKey();
+            const auto input=output->pollKey();const int key=input.key;
+#elif defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+            const bool migration=panel.poolSecurity.nativeMigrationFrameMarker()!=0;
+            const auto display=migration?output->snapshot():ConsoleOutputSnapshot{};
+            const auto size=migration?terminalSize({0,0}):TerminalSize{};
+            const auto input=keys.pollWithContext(display.acceptedScreenMarker,size);const int key=input.key;
 #else
             const int key=keys.poll();
 #endif
             if(!key)break;
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+            if(panel.poolSecurity.nativeMigrationFrameMarker()){
+#if defined(_WIN32)
+                const auto display=output->snapshot();
+                const TerminalSize size{static_cast<int>(display.columns),static_cast<int>(display.rows)};
+#endif
+                panel.poolSecurity.observeNativeMigrationFrame(display.matchingScreenMarker(input,size),size.columns,size.rows);
+            }
+#endif
             if(initial){if(key==3||key==27||key=='q'||key=='Q')quit=true;}
             else{
                 const auto utc=static_cast<uint64_t>(time(nullptr));
@@ -132,9 +146,16 @@ inline int runSettingsCommand(const std::string &stateDir, volatile sig_atomic_t
 #if defined(_WIN32)
         const auto terminal=output->snapshot();const int columns=static_cast<int>(terminal.columns),rows=static_cast<int>(terminal.rows);
 #else
-        const int columns=terminalColumns(80),rows=terminalRows(24);
+        const auto size=terminalSize();const int columns=size.columns,rows=size.rows;
 #endif
-        if(!output->submit(settingsFrameBytes(initial?"Preferences PENDING - NOT Saved\nInitial idle inspection\nNo mining is started\nQ/^C Stop; Esc Close\n":preferences.overlay()?preferences.render(columns,rows,color):panel.render(columns,rows,color,&preferences.context.language)),true)){result=3;break;}
+        const bool overlay=preferences.overlay();
+        const auto text=initial?"Preferences PENDING - NOT Saved\nInitial idle inspection\nNo mining is started\nQ/^C Stop; Esc Close\n":
+            overlay?preferences.render(columns,rows,color):panel.render(columns,rows,color,&preferences.context.language);
+        uint64_t screenMarker=0;
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+        if(!initial&&!overlay)screenMarker=panel.poolSecurity.nativeMigrationFrameMarker();
+#endif
+        if(!output->submit(settingsFrameBytes(text),true,screenMarker)){result=3;break;}
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
     }
     }catch(...){result=3;}

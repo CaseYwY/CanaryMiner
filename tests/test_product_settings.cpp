@@ -33,6 +33,28 @@ static void decoderTests() {
     CHECK(d.poll(++now) == 0);
     d.feed('q', ++now);
     CHECK(d.poll(++now) == 'q');
+#if defined(_WIN32)
+    const auto key = [](WORD code, wchar_t character, DWORD modifiers = 0, BOOL down = TRUE) {
+        KEY_EVENT_RECORD event{};
+        event.bKeyDown = down;
+        event.wVirtualKeyCode = code;
+        event.uChar.UnicodeChar = character;
+        event.dwControlKeyState = modifiers;
+        return dash_detail::windowsConsoleKey(event);
+    };
+    CHECK(key(VK_TAB, L'\t') == '\t');
+    CHECK(key(VK_TAB, L'\t', SHIFT_PRESSED) == kKeyBackTab);
+    CHECK(key(VK_UP, 0, SHIFT_PRESSED) == kKeyUp);
+    CHECK(key(VK_UP, 0, LEFT_ALT_PRESSED) == 0);
+    CHECK(key(VK_PRIOR, 0, LEFT_CTRL_PRESSED) == 0);
+    CHECK(key(VK_F2, 0) == kKeyF2);
+    CHECK(key(VK_F2, 0, SHIFT_PRESSED) == 0);
+    CHECK(key('Q', L'q', 0, FALSE) == 0);
+    CHECK(key('C', 3, LEFT_CTRL_PRESSED) == 3);
+    CHECK(key('Q', L'@', RIGHT_ALT_PRESSED | LEFT_CTRL_PRESSED) == '@');
+    CHECK(key(0, L'\u00e0') == kKeyNonAscii);
+    CHECK(key(0, L'\uff21') == kKeyNonAscii);
+#endif
 }
 
 static void savedMeterBillTests() {

@@ -453,11 +453,25 @@ class Supervisor {
                 for (int n = 0; n < 32; ++n) {
                     if(stopping||(opt_.stop&&*opt_.stop))break;
 #if defined(_WIN32)
-                    const int key=output_->pollKey();
+                    const auto input=output_->pollKey();const int key=input.key;
+#elif defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+                    const bool migration=settings_.poolSecurity.nativeMigrationFrameMarker()!=0;
+                    const auto display=migration?output_->snapshot():ConsoleOutputSnapshot{};
+                    const auto size=migration?terminalSize({0,0}):TerminalSize{};
+                    const auto input=keys.pollWithContext(display.acceptedScreenMarker,size);const int key=input.key;
 #else
                     const int key=keys.poll();
 #endif
                     if (!key) break;
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+                    if (settings_.poolSecurity.nativeMigrationFrameMarker()) {
+#if defined(_WIN32)
+                        const auto display = output_->snapshot();
+                        const TerminalSize size{static_cast<int>(display.columns),static_cast<int>(display.rows)};
+#endif
+                        settings_.poolSecurity.observeNativeMigrationFrame(display.matchingScreenMarker(input, size), size.columns, size.rows);
+                    }
+#endif
                     view_.options = ui_;  // a saved page switch also governs the very next queued shortcut
                     if(!sessionActivated_){
                         if(key=='q'||key=='Q'||key==3)quit=true;
@@ -1235,7 +1249,7 @@ class Supervisor {
 #if defined(_WIN32)
         const auto terminal=output_->snapshot();view_.columns=static_cast<int>(terminal.columns);view_.rows=static_cast<int>(terminal.rows);
 #else
-        view_.columns=terminalColumns(80);view_.rows=terminalRows(24);
+        const auto size=terminalSize();view_.columns=size.columns;view_.rows=size.rows;
 #endif
         view_.color = ui_.color ? detectColorLevel() : ColorLevel::None;
         view_.showEvents = ui_.showEvents;
@@ -1243,14 +1257,19 @@ class Supervisor {
         view_.options = ui_;
         dash_detail::g_dashBoxRules = !g_asciiOnly;
         // Erase to the end of every line: a shorter line must not leave the previous frame's characters behind.
-        const std::string text = bootstrapPending_ ? std::string("Preferences PENDING\nInitial inspection\nWorkers not started\nQ/^C Stop\n[S] Settings later\n")+(settingsRequested_?"Settings requested\n":"") : settings_.visible ? (preferencesSettings_&&preferencesSettings_->overlay()?preferencesSettings_->render(view_.columns,view_.rows,view_.color):settings_.render(view_.columns, view_.rows, view_.color, &opt_.languageContext)) : renderDashboardForSession(m);
+        const bool overlay = preferencesSettings_ && preferencesSettings_->overlay();
+        const std::string text = bootstrapPending_ ? std::string("Preferences PENDING\nInitial inspection\nWorkers not started\nQ/^C Stop\n[S] Settings later\n")+(settingsRequested_?"Settings requested\n":"") : settings_.visible ? (overlay?preferencesSettings_->render(view_.columns,view_.rows,view_.color):settings_.render(view_.columns, view_.rows, view_.color, &opt_.languageContext)) : renderDashboardForSession(m);
         std::string out;
         out.reserve(text.size() + 256);
         for (char ch : text) {
             if (ch == '\n') out += "\x1b[K";
             out += ch;
         }
-        if(output_)output_->submit("\x1b[H"+out+"\x1b[K\x1b[J",true);
+        uint64_t screenMarker=0;
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+        if(!bootstrapPending_&&settings_.visible&&!overlay)screenMarker=settings_.poolSecurity.nativeMigrationFrameMarker();
+#endif
+        if(output_)output_->submit("\x1b[H"+out+"\x1b[K\x1b[J",true,screenMarker);
     }
 
     std::string renderDashboardForSession(const DashModel &m) {

@@ -119,6 +119,8 @@ std::optional<std::string> renderNativeSettingsPending(const LanguagePreferences
         case NativeSettingsPending::DisplaySave: caption = u8"正在等待显示设置的保存回执。结果尚未确认。"; break;
         case NativeSettingsPending::GameLoad: caption = u8"正在读取游戏设置。"; break;
         case NativeSettingsPending::GameSave: caption = u8"正在等待游戏设置的保存回执。结果尚未确认。"; break;
+        case NativeSettingsPending::PoolLoad: caption = u8"正在读取矿池 TLS 设置。"; break;
+        case NativeSettingsPending::PoolSave: caption = u8"正在等待矿池 TLS 设置的保存回执。结果尚未确认。"; break;
     }
     if (!caption) return std::nullopt;
     const char *cancel = pending == NativeSettingsPending::LanguageSave ? u8"取消" : u8"停止等待";

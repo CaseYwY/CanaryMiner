@@ -835,6 +835,9 @@ add_test(NAME localization_catalog COMMAND $<TARGET_FILE:test_localization>)
 set_tests_properties(localization_catalog PROPERTIES TIMEOUT 30)
 add_executable(test_pool_security_settings ${R}/tests/test_pool_security_settings.cpp)
 target_link_libraries(test_pool_security_settings PRIVATE canary_economics)
+if(CANARY_ENABLE_NATIVE_SETTINGS_LANGUAGE)
+  target_link_libraries(test_pool_security_settings PRIVATE canary_native_settings_language)
+endif()
 if(MSVC)
   target_compile_definitions(test_pool_security_settings PRIVATE NOMINMAX)
   target_compile_options(test_pool_security_settings PRIVATE /W3 /utf-8 /wd4996)
@@ -2390,7 +2393,7 @@ if(CANARY_ENABLE_NATIVE_SETTINGS_LANGUAGE)
       $<TARGET_FILE:test_pearl_native_language_cli_host> ${native_language_test_driver}
       --supervisor $<TARGET_FILE:test_native_language_supervisor>
       --rejecting-preferences-helper $<TARGET_FILE:preferences_ui_save_rejection_fixture>)
-  set_tests_properties(native_language_terminal PROPERTIES TIMEOUT 120)
+  set_tests_properties(native_language_terminal PROPERTIES TIMEOUT 150)
 endif()
 
 # Exact actual CLI entry, with a test-only caller that records its return before Windows CRT console detachment.

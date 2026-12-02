@@ -22,11 +22,18 @@ Privacy, Details and Log groups include translated fields and before/after value
 pending message while waiting for a writer receipt. If that save conflicts with a newer file, the narrow view marks it
 unconfirmed and asks for a larger window before inspecting the conflict. A rejected or unadmitted request leaves the draft
 open and reports that result separately. The numeric formatting requests remain separate.
-Games also uses the Chinese preview for the six defaults, validation, review and save status. Review shows the next
-explicit start's defaults and the running session's frozen values. Page and arrow keys scroll by one display row. A long
-process name wraps for review. In the editor, Q/D/L/S are input and Ctrl+C stops. Other specialist settings, reference
-details and the miner's redacted log text keep their existing language.
-After a Game file conflict, the preview asks for a larger window if the shared inspector cannot fit a private data row.
+Games uses the Chinese preview for the six defaults, validation, review and save status. Review shows the next
+explicit start's defaults and the running session's frozen values. A long process name wraps for review.
+Pools / TLS includes the seven declaration fields, before/after rules for each user slot and the independent donation scope,
+and the [explicit old-config migration](pool-tls-migration.md). Scroll through both addresses, ports and launch conditions
+to the end of the migration review. Each screen must be written to the terminal before the next portion can be reached.
+Save requires the matching end screen at the current terminal size. Endpoints show canonical bytes. The ASCII confirmation
+phrases are case-sensitive. The editor rejects unsupported input and asks you to re-enter the field. The panel
+distinguishes the running transport from saved declarations. The next explicit start checks whether it can apply those
+declarations. Use arrows or Page Up / Page Down
+to scroll the review by one display row. In the text editors, Q/D/L/S are input and Ctrl+C stops.
+After a Game or Pool file conflict, the preview asks for a larger window if the shared inspector cannot fit a private data
+row. Other specialist settings, reference details and the miner's redacted log text retain their existing language.
 The Chinese copy is machine-assisted and still needs human review.
 
 Use **M**, **D** and **L** for Main, Details and Log. The localized Dashboard wraps by display cells. At narrow
@@ -89,6 +96,8 @@ with the review page, preventing a stale frame from authorizing a second Esc.
 
 The [execution ledger](architecture/execution-plan.md) records the original P-13e checks. The Chinese preview builds through
 CMake on Windows and Linux. Its ConPTY and PTY tests cover the idle command, the Settings entry of an inert supervisor and
-localized Dashboard navigation. These tests check follow, scrolling, opaque worker output and English recovery.
+localized Dashboard navigation. These tests check follow, scrolling, opaque worker output and English recovery. The Pool
+tests use fixture files and synthetic current transport. They exercise declaration review, confirmed saving and Hong Kong
+Kryptex migration without connecting to a pool.
 Further work covers the remaining native pages, plural and date/time messages, physical terminal fonts, accessibility,
 translation review and release qualification.
