@@ -5,6 +5,7 @@ Pass --supervisor with the optional synthetic Dashboard fixture binary.
 Pass --rejecting-preferences-helper with the optional typed save-refusal fixture.
 Use --manual-reference-settings for the offline price reference workflow.
 Use --electricity-settings for the session-energy and local tariff workflow.
+Use --tariff-declaration-settings --tariff-example PATH for the combined tariff declaration workflow.
 Use --energy-authorization-settings for the persistence authorization workflow.
 The test uses private configuration and state without any external market or energy providers.
 """
@@ -71,6 +72,12 @@ ZH_ELECTRICITY_END = "[电费审阅结束]"
 ZH_ELECTRICITY_WAIT = "滚至末尾后保存。"
 ZH_ELECTRICITY_SAVED = "已保存。供下次明确启动时使用。"
 ZH_ELECTRICITY_DASHBOARD = "会话 GPU 板卡耗电量与申报电费参考"
+EN_TARIFF_DECLARATION = "Combined tariff / declared opening"
+ZH_TARIFF_DECLARATION = "组合费率／声明期初状态"
+ZH_TARIFF_REVIEW = "仅审阅 tariff-declaration.json"
+ZH_TARIFF_END = "[电价申报审阅结束]"
+ZH_TARIFF_SUBMIT = "[Enter/F2] 保存声明"
+ZH_TARIFF_SAVED = "仅保存离线声明及期初状态（ONLY）"
 EN_AUTHORIZATION = "Energy persistence / independent authorization"
 ZH_AUTHORIZATION = "能耗持久化／独立授权"
 ZH_AUTHORIZATION_OFF = "持久保存板卡能耗历史：关闭"
@@ -104,6 +111,7 @@ UP = b"\x1b[A"
 DOWN = b"\x1b[B"
 PAGE_UP = b"\x1b[5~"
 PAGE_DOWN = b"\x1b[6~"
+F2 = b"\x1bOQ"
 ESCAPE = b"\x1b"
 FRAME_START = b"\x1b[H"
 FRAME_END = b"\x1b[K\x1b[J"
@@ -1518,7 +1526,7 @@ def check_electricity_fallback(cli, driver, root, saved_language):
     with Session(cli, driver, config, columns=120, rows=42) as session:
         session.until(ZH_SETTINGS)
         session.send(RIGHT * 2 + b"\t" + DOWN + b"\r")
-        session.until("Combined tariff / declared opening", missing=(ZH_ELECTRICITY_REVIEW,))
+        session.until(ZH_TARIFF_DECLARATION, missing=(ZH_ELECTRICITY_REVIEW,))
         session.quit()
     assert not preferences.exists()
     assert_electricity_isolated(preferences, protected)
@@ -1592,6 +1600,455 @@ def electricity_settings(cli, driver=None, supervisor=None):
     print(f"{terminal}: localized electricity, exact tariff and UTC, review, receipts, ASCII fallback{running} passed")
 
 
+def tariff_json(value):
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+def make_tariff_environment(directory, electricity=None):
+    language = {
+        "schema_version": 1, "language": "zh-Hans", "formatting_locale": "en", "digits": "latin",
+        "text_order": "logical", "direction": "auto", "ambiguous_cells": 1, "emoji_cells": 2, "grouping": True,
+    }
+    config, electricity_file, protected = make_electricity_fixture(
+        directory, (json.dumps(language) + "\n").encode("ascii"), electricity,
+    )
+    if electricity is not None:
+        protected[electricity_file] = electricity_file.read_bytes()
+    declaration = electricity_file.with_name("tariff-declaration.json")
+    return config, declaration, protected
+
+
+def make_tariff_fixture(directory, example, electricity=None):
+    config, declaration, protected = make_tariff_environment(directory, electricity)
+    model = json.loads(example.read_text(encoding="utf-8"))
+    now = int(time.time())
+    # Keep the synthetic publication and cycle boundary earlier than the test's confirmation clock.
+    shift = (now // 86400 - 1) * 86400000 + 28800000 - model["opening"]["cycle_begin_utc_ms"]
+
+    def shift_instants(value):
+        if isinstance(value, dict):
+            for key, item in value.items():
+                if key.endswith("_utc_ms"):
+                    value[key] = item + shift
+                else:
+                    shift_instants(item)
+        elif isinstance(value, list):
+            for item in value:
+                shift_instants(item)
+
+    shift_instants(model)
+    model["confirmed_utc"] = now - 120
+    # A run of literal spaces crosses a review row boundary at the test width.
+    model["source_reference"] = 'synthetic-original' + ' ' * 40 + 'record|"quote"\\path'
+    model["plan"]["revisions"][0]["calendar"][0]["rate_per_kwh"] = "-0.4"
+    # Deliberately use a valid, non-canonical spelling to identify a premature write.
+    declaration.write_text(json.dumps(model, indent=2) + "\n", encoding="utf-8")
+    return config, declaration, protected, model
+
+
+def assert_tariff_isolated(declaration, protected):
+    for path, contents in protected.items():
+        assert path.read_bytes() == contents, f"tariff declaration changed {path.name}"
+    for name in ("electricity-preferences.json", "ui-preferences.json", "game-preferences.json",
+                 "pool-security-preferences.json", "accepted-history.sqlite3", "energy-persistence.json"):
+        path = declaration.with_name(name)
+        assert path in protected or not path.exists(), f"tariff declaration created {name}"
+
+
+def open_tariff_declaration(session, *, chinese=True):
+    session.until(ZH_SETTINGS if chinese else EN_SETTINGS)
+    session.send(RIGHT * 2 + b"\t" + DOWN + b"\r")
+    return session.until(ZH_TARIFF_DECLARATION if chinese else EN_TARIFF_DECLARATION, join_rows=True)
+
+
+def edit_tariff_string(session, field, value):
+    session.until(f"> {field}：", join_rows=True)
+    session.send(b"\r")
+    session.until(f"编辑 {field}", join_rows=True)
+    session.send(value.encode("ascii") + b"\r")
+    session.until(f"> {field}：{tariff_json(value)}", join_rows=True)
+
+
+def edit_tariff_identity(session, suffix):
+    source = f'terminal-source-{suffix}|"quote"\\path'
+    plan = f"terminal-plan-{suffix}"
+    opening = f"terminal-opening-{suffix}"
+    session.send(DOWN * 2)
+    edit_tariff_string(session, "source_reference", source)
+    # A changed declaration must use new plan and opening keys.
+    session.send(DOWN * 4 + b"\r")
+    session.until("路径：plan", "> key：", join_rows=True)
+    edit_tariff_string(session, "key", plan)
+    session.send(ESCAPE)
+    session.until("> plan：", "路径：声明", join_rows=True)
+    session.send(DOWN + b"\r")
+    session.until("路径：opening", "> key：", join_rows=True)
+    edit_tariff_string(session, "key", opening)
+    session.send(ESCAPE)
+    session.until("> opening：", "路径：声明", join_rows=True)
+    return source, plan, opening
+
+
+def tariff_review_end(session, screen, columns, rows, *, step=DOWN):
+    seen = []
+    for _ in range(256):
+        assert_fits(screen, columns, rows)
+        seen.append(screen)
+        if ZH_TARIFF_END in screen:
+            assert ZH_TARIFF_SUBMIT in "".join(line.strip() for line in screen.splitlines())
+            return screen, seen
+        assert ZH_TARIFF_SUBMIT not in "".join(line.strip() for line in screen.splitlines())
+        session.send(step)
+        screen = session.until(changed_from=screen)
+    raise AssertionError("tariff Review never reached the fully delivered end")
+
+
+def assert_tariff_review_documents(screens, initial, changed):
+    # Consecutive frames advance by one physical row. JSON row delimiters separate
+    # original spaces from the Windows console's padding.
+    document_rows = []
+    previous = None
+    for screen in screens:
+        lines = [line.rstrip(" ") for line in screen.splitlines() if line.strip()]
+        footer = next(i for i, line in enumerate(lines) if "滚动 [Esc] 编辑 [Q] 停止" in line)
+        body = lines[1:footer]
+        if previous is None:
+            document_rows.extend(body)
+        else:
+            assert body[:-1] == previous[1:], "Review skipped rows or repeated a stale frame"
+            document_rows.append(body[-1])
+        previous = body
+    before = document_rows.index("当前编辑基线 JSON（原始值）")
+    after = document_rows.index("本次申报 JSON（草稿）")
+    end = next(i for i, line in enumerate(document_rows) if line.startswith("保存仅标记本地确认时间"))
+    draft = dict(initial, source_reference=changed[0], plan=dict(initial["plan"], key=changed[1]),
+                 opening=dict(initial["opening"], key=changed[2]))
+
+    def payload(rows):
+        assert rows and all(len(row) >= 2 and row.startswith("|") and row.endswith("|") for row in rows)
+        return "".join(row[1:-1] for row in rows)
+
+    original_rows = document_rows[before + 1:after]
+    assert any(row.endswith(" |") for row in original_rows), "fixture missed the literal row-ending space"
+    assert payload(original_rows) == tariff_json(initial)
+    assert payload(document_rows[after + 1:end]) == tariff_json(draft)
+    changes = "\n".join(document_rows[:before])
+    assert all(field in changes for field in ("source_reference", "plan.key", "opening.key"))
+
+
+def hold_tariff_bytes(session, declaration, expected):
+    deadline = time.monotonic() + 0.60
+    while time.monotonic() < deadline:
+        session.terminal.screen()
+        assert declaration.read_bytes() == expected, "buffered input wrote the tariff declaration"
+        time.sleep(0.02)
+
+
+def tariff_bytes_after_save(declaration, initial, changed, started):
+    contents = declaration.read_bytes()
+    saved = json.loads(contents)
+    stamp = saved["confirmed_utc"]
+    assert started <= stamp <= int(time.time())
+    assert saved == dict(initial, source_reference=changed[0], plan=dict(initial["plan"], key=changed[1]),
+                         opening=dict(initial["opening"], key=changed[2]), confirmed_utc=stamp)
+    assert contents == (tariff_json(saved) + "\n").encode("utf-8")
+    return contents
+
+
+def check_tariff_nested_draft(session, declaration, untouched, columns, rows):
+    session.send(DOWN * 6 + b"\r")
+    session.until("路径：plan", join_rows=True)
+    session.send(DOWN * 11 + b"\r")
+    session.until("路径：plan.revisions", "> 行 0：", join_rows=True)
+    session.send(b"\r")
+    session.until("路径：plan.revisions[0]", join_rows=True)
+    session.send(DOWN * 7 + b"\r")
+    session.until("路径：plan.revisions[0].calendar", "> 行 0：", join_rows=True)
+    session.send(b"a")
+    session.until("已添加空白行", "> 行 1：", join_rows=True)
+    session.send(b"x")
+    session.until("移除草稿行 1", "[Esc] 取消", join_rows=True)
+    session.send(ESCAPE)
+    session.until("> 行 1：", missing=("移除草稿行 1",), join_rows=True)
+    session.send(b"x")
+    session.until("移除草稿行 1", join_rows=True)
+    session.send(b"\r")
+    session.until("仅从草稿移除", "> 行 0：", missing=("> 行 1：",), join_rows=True)
+    session.send(b"\r")
+    session.until("路径：plan.revisions[0].calendar[0]", join_rows=True)
+    session.send(DOWN * 5 + b"\r")
+    session.until("编辑 priority", join_rows=True)
+    session.send(b"bad\r")
+    session.until("仅整数", "> bad_", join_rows=True)
+    assert declaration.read_bytes() == untouched
+    session.send(ESCAPE)
+    session.until("> priority：1", missing=("仅整数",), join_rows=True)
+    session.send(b"\r-1\r")
+    session.until("> priority：-1", join_rows=True)
+    session.send(b"v")
+    first = session.until(ZH_TARIFF_REVIEW, join_rows=True)
+    tariff_review_end(session, first, columns, rows)
+    hold_tariff_bytes(session, declaration, untouched)
+    session.send(b"\r")
+    problem = session.until("plan.revisions[0].calendar[0].priority", "需要指定单位内的有界非负整数",
+                            "> priority：-1", missing=(ZH_TARIFF_SAVED,), join_rows=True)
+    # The typed error returns to the offending array row without altering the persisted declaration.
+    hold_tariff_bytes(session, declaration, untouched)
+    session.send(b"\r1\r")
+    screen = session.until("> priority：1", changed_from=problem, join_rows=True)
+    for destination in ("plan.revisions[0].calendar", "plan.revisions[0]", "plan.revisions", "plan", "声明"):
+        session.send(ESCAPE)
+        screen = session.until("路径：" + destination, changed_from=screen, join_rows=True)
+    assert declaration.read_bytes() == untouched
+
+
+def check_tariff_save(cli, driver, root, example):
+    config, declaration, protected, initial = make_tariff_fixture(root / "local tariff review", example)
+    untouched = declaration.read_bytes()
+    columns, rows = 119, 22
+    started = int(time.time())
+    with Session(cli, driver, config, columns=columns, rows=rows) as session:
+        open_tariff_declaration(session)
+        check_tariff_nested_draft(session, declaration, untouched, columns, rows)
+        # Navigate back to top selection without closing the declaration.
+        session.send(UP * 6)
+        session.until("> schema_version：1", join_rows=True)
+        changed = edit_tariff_identity(session, "idle-v2")
+        session.send(b"v")
+        first = session.until(ZH_TARIFF_REVIEW, missing=(ZH_TARIFF_SUBMIT,), join_rows=True)
+        session.send(F2 + b"\r")
+        hold_tariff_bytes(session, declaration, untouched)
+        ready, seen = tariff_review_end(session, first, columns, rows)
+        assert_tariff_review_documents(seen, initial, changed)
+        hold_tariff_bytes(session, declaration, untouched)
+        session.send(UP)
+        back = session.until(changed_from=ready, missing=(ZH_TARIFF_END, ZH_TARIFF_SUBMIT), join_rows=True)
+        # One native write reaches the end and queues stale F2/Enter on that transition.
+        session.send(DOWN + F2 + b"\r" * (32 if driver else 320))
+        ready = session.until(ZH_TARIFF_END, ZH_TARIFF_SUBMIT, changed_from=back, join_rows=True)
+        hold_tariff_bytes(session, declaration, untouched)
+        if isinstance(session.terminal, LinuxPty):
+            session.terminal.resize(columns, 10)
+            session.send(F2 + b"\r")
+            short = session.until("请调整至至少 12 行。", missing=(ZH_TARIFF_SUBMIT,), join_rows=True)
+            assert_fits(short, columns, 10)
+            hold_tariff_bytes(session, declaration, untouched)
+            session.terminal.resize(columns, rows)
+            screen = session.until(changed_from=short)
+            tariff_review_end(session, screen, columns, rows, step=PAGE_DOWN)
+            hold_tariff_bytes(session, declaration, untouched)
+        session.send(DOWN + PAGE_DOWN)
+        session.until(ZH_TARIFF_END, ZH_TARIFF_SUBMIT, join_rows=True)
+        hold_tariff_bytes(session, declaration, untouched)
+        session.send(F2)
+        session.until(ZH_TARIFF_SAVED, missing=(ZH_TARIFF_SUBMIT,), join_rows=True)
+        saved = tariff_bytes_after_save(declaration, initial, changed, started)
+        session.quit()
+
+    with Session(cli, driver, config, columns=119, rows=30) as session:
+        open_tariff_declaration(session)
+        session.send(DOWN * 2)
+        session.until(f"> source_reference：{tariff_json(changed[0])}", join_rows=True)
+        session.send(b"p")
+        session.until("Whole-meter comparison | HYPOTHETICAL", missing=(ZH_TARIFF_DECLARATION,))
+        session.send(ESCAPE)
+        session.until(ZH_TARIFF_DECLARATION)
+        session.quit()
+    assert declaration.read_bytes() == saved
+    assert_tariff_isolated(declaration, protected)
+
+
+def check_tariff_stop_and_fallback(cli, driver, root, example):
+    config, declaration, protected, _ = make_tariff_fixture(root / "tariff stop and fallback", example)
+    untouched = declaration.read_bytes()
+    non_tty = subprocess.run([cli, "settings", "--config", config, "--no-market", "--no-energy"],
+                             stdin=subprocess.DEVNULL, capture_output=True, timeout=TIMEOUT)
+    assert non_tty.returncode == 2
+    assert declaration.read_bytes() == untouched
+    with Session(cli, driver, config, ("--ascii-ui",), columns=120, rows=40) as session:
+        open_tariff_declaration(session, chinese=False)
+        session.send(b"v")
+        session.until("Review tariff-declaration.json ONLY", missing=(ZH_TARIFF_REVIEW, ZH_TARIFF_END))
+        session.quit(ascii_only=True)
+
+    columns, rows = 119, 22
+    with Session(cli, driver, config, columns=columns, rows=rows) as session:
+        open_tariff_declaration(session)
+        session.send(b"v")
+        first = session.until(ZH_TARIFF_REVIEW, join_rows=True)
+        ready, _ = tariff_review_end(session, first, columns, rows, step=PAGE_DOWN)
+        hold_tariff_bytes(session, declaration, untouched)
+        session.send(UP)
+        session.until(changed_from=ready, missing=(ZH_TARIFF_END, ZH_TARIFF_SUBMIT), join_rows=True)
+        session.send(DOWN + F2 + b"\r" * (8 if driver else 320) + b"q")
+        raw = session.terminal.finish()
+        assert b"Settings closed. No mining was started." in raw
+    assert declaration.read_bytes() == untouched
+    assert_tariff_isolated(declaration, protected)
+
+
+def check_tariff_missing_template(cli, driver, root):
+    config, declaration, protected = make_tariff_environment(root / "missing tariff declaration")
+    columns, rows = 120, 42
+    with Session(cli, driver, config, columns=columns, rows=rows) as session:
+        open_tariff_declaration(session)
+        session.until("> schema_version：1", 'country：""', 'source_reference：""', "acknowledged：false",
+                      join_rows=True)
+        session.send(b"v")
+        first = session.until(ZH_TARIFF_REVIEW, join_rows=True)
+        _, seen = tariff_review_end(session, first, columns, rows, step=PAGE_DOWN)
+        assert any("当前编辑基线 JSON（原始值）" in page for page in seen)
+        assert not declaration.exists()
+        session.quit()
+    assert not declaration.exists()
+    assert not declaration.with_name(declaration.name + ".lock").exists()
+    assert_tariff_isolated(declaration, protected)
+
+
+def maximum_legacy_tariff(model):
+    # Two consecutive 12-hour revisions with 240 three-minute rates apiece.
+    first = model["plan"]["revisions"][0]
+    begin = first["begin_utc_ms"]
+    published = first["published_utc_ms"]
+    interval = 180000
+    rows = 240
+    revisions = []
+    for index in range(2):
+        start = begin + index * rows * interval
+        rates = [dict(begin_utc_ms=start + position * interval, end_utc_ms=start + (position + 1) * interval,
+                      published_utc_ms=published, rate_per_kwh="1") for position in range(rows)]
+        revisions.append(dict(first, key=f"legacy-boundary-{index}", begin_utc_ms=start,
+                              end_utc_ms=start + rows * interval, time_mode="dynamic", base_rate_per_kwh="0",
+                              calendar=[], dynamic=rates))
+    model["plan"]["revisions"] = revisions
+    limit = 65536
+    remaining = limit - len(tariff_json(model).encode("ascii"))
+    assert remaining > 0
+    for revision in revisions:
+        for rate in revision["dynamic"]:
+            digits = min(37, remaining)
+            rate["rate_per_kwh"] += "1" * digits
+            remaining -= digits
+    legacy = tariff_json(model).encode("ascii")
+    assert remaining == 0 and len(legacy) == limit and legacy.endswith(b"}")
+    return legacy
+
+
+def check_maximum_legacy_tariff(cli, driver, root, example):
+    config, declaration, protected, model = make_tariff_fixture(root / "maximum legacy tariff", example)
+    original = maximum_legacy_tariff(model)
+    declaration.write_bytes(original)
+    with Session(cli, driver, config, columns=120, rows=42) as session:
+        open_tariff_declaration(session)
+        session.send(DOWN * 6 + b"\r")
+        session.until("路径：plan", join_rows=True)
+        session.send(DOWN * 11 + b"\r")
+        session.until("路径：plan.revisions", "> 行 0：", join_rows=True)
+        session.send(b"\r")
+        session.until("路径：plan.revisions[0]", '> key："legacy-boundary-0"', join_rows=True)
+        edit_tariff_string(session, "key", "legacy-boundary-0-longer")
+        assert declaration.read_bytes() == original
+        session.send(b"v")
+        session.until("声明超过 64 KiB。", "> key：", missing=(ZH_TARIFF_REVIEW, ZH_TARIFF_SUBMIT, "请调整"),
+                      join_rows=True)
+        hold_tariff_bytes(session, declaration, original)
+        session.quit()
+    assert declaration.read_bytes() == original
+    assert not declaration.with_name(declaration.name + ".lock").exists()
+    assert_tariff_isolated(declaration, protected)
+
+
+def check_tariff_conflict_and_corrupt(cli, driver, root, example):
+    config, declaration, protected, initial = make_tariff_fixture(root / "tariff conflict", example)
+    untouched = declaration.read_bytes()
+    marker = "private-tariff-concurrent-source"
+    concurrent = dict(initial, source_reference=marker, plan=dict(initial["plan"], key="private-plan-concurrent"),
+                      opening=dict(initial["opening"], key="private-opening-concurrent"))
+    replacement = (tariff_json(concurrent) + "\n").encode("ascii")
+    with Session(cli, driver, config, columns=120, rows=55) as session:
+        open_tariff_declaration(session)
+        changed = edit_tariff_identity(session, "conflict-v2")
+        session.send(b"v")
+        tariff_review_end(session, session.until(ZH_TARIFF_REVIEW, join_rows=True), 120, 55)
+        hold_tariff_bytes(session, declaration, untouched)
+        declaration.write_bytes(replacement)
+        session.send(b"\r")
+        hidden = (marker, changed[0], "schema_version", ZH_TARIFF_SAVED)
+        session.until("Preferences UNKNOWN - NOT Saved", "Private documents hidden", missing=hidden)
+        session.send(b"\r")
+        session.until("Preferences UNKNOWN - NOT Saved", "Private documents hidden", missing=hidden)
+        session.quit()
+    assert declaration.read_bytes() == replacement
+    assert_tariff_isolated(declaration, protected)
+
+    corrupt = b'{"schema_version":1,"source_reference":"private-damaged-tariff-marker"}\n'
+    declaration.write_bytes(corrupt)
+    with Session(cli, driver, config, columns=120, rows=42) as session:
+        session.until(ZH_SETTINGS)
+        session.send(RIGHT * 2 + b"\t" + DOWN + b"\r")
+        session.until(ZH_SETTINGS, "无法读取电价申报。原有文件保留。",
+                      missing=(ZH_TARIFF_REVIEW, "private-damaged-tariff-marker"))
+        session.quit()
+        assert b"private-damaged-tariff-marker" not in session.terminal.raw
+    assert declaration.read_bytes() == corrupt
+    assert_tariff_isolated(declaration, protected)
+
+
+def check_dashboard_tariff(cli, driver, supervisor, root, example):
+    now = int(time.time())
+    old_key = "synthetic-running-energy-only"
+    electricity = electricity_preferences(
+        collect_energy=True, exclusions_acknowledged=True, confirmed_utc=now-60,
+        rule_model="saved_unit_price_plan", session_tariff_key=old_key,
+    )
+    config, declaration, protected, initial = make_tariff_fixture(root / "running tariff", example, electricity)
+    begin, end = (now - 3600) * 1000, (now + 3600) * 1000
+    plan = initial["plan"]
+    plan.update(key=old_key, tiers="none", cycle_charge="0", subtotal_multiplier="1")
+    plan["revisions"][0].update(begin_utc_ms=begin, end_utc_ms=end, published_utc_ms=begin, time_mode="constant",
+                               base_rate_per_kwh="0.27", charge_per_civil_day="0", calendar=[], dynamic=[], bands=[])
+    initial["opening"].update(cycle_begin_utc_ms=begin, cycle_end_utc_ms=end, through_utc_ms=begin)
+    declaration.write_bytes((tariff_json(initial) + "\n").encode("ascii"))
+    untouched = declaration.read_bytes()
+    showing = (ZH_DASHBOARD_HARDWARE, ZH_DASHBOARD_SETTINGS, ZH_ELECTRICITY_DASHBOARD, old_key, "0.27 USD/kWh")
+    columns, rows = 120, 55
+    with Session(cli, driver, config, ("--fixture-electricity",), columns=columns, rows=rows,
+                 supervisor=supervisor) as session:
+        session.until(*showing)
+        session.send(b"s")
+        open_tariff_declaration(session)
+        changed = edit_tariff_identity(session, "running-v2")
+        session.send(b"v")
+        tariff_review_end(session, session.until(ZH_TARIFF_REVIEW, join_rows=True), columns, rows)
+        hold_tariff_bytes(session, declaration, untouched)
+        session.send(b"\r")
+        session.until(ZH_TARIFF_SAVED, join_rows=True)
+        saved = tariff_bytes_after_save(declaration, initial, changed, now)
+        wait_for_terminal_repaint(session)
+        session.send(ESCAPE)
+        session.until(ZH_SETTINGS, missing=(ZH_TARIFF_DECLARATION,))
+        session.send(ESCAPE)
+        session.until(*showing, missing=(changed[0], changed[1], changed[2]))
+        session.quit()  # The synthetic supervisor also requires exactly one worker launch.
+    assert declaration.read_bytes() == saved
+    assert_tariff_isolated(declaration, protected)
+
+
+def tariff_declaration_settings(cli, driver, supervisor, example):
+    with tempfile.TemporaryDirectory(prefix="canary-native-tariff-") as temporary:
+        root = Path(temporary)
+        check_tariff_missing_template(cli, driver, root)
+        check_tariff_save(cli, driver, root, example)
+        check_maximum_legacy_tariff(cli, driver, root, example)
+        check_tariff_stop_and_fallback(cli, driver, root, example)
+        check_tariff_conflict_and_corrupt(cli, driver, root, example)
+        if supervisor:
+            check_dashboard_tariff(cli, driver, supervisor, root, example)
+    terminal = "Windows ConPTY" if driver else "Linux PTY"
+    running = ", frozen Dashboard" if supervisor else ""
+    print(f"{terminal}: localized tariff declaration, exact review, fresh confirmation, receipts, ASCII fallback{running} passed")
+
+
 def energy_authorization_config(directory):
     config, language = make_config(directory)
     document = json.loads(config.read_bytes())
@@ -1656,7 +2113,7 @@ def settled_authorization_confirmation(session, previous, file=None, original=No
     return confirmed
 
 
-def wait_for_authorization_repaint(session):
+def wait_for_terminal_repaint(session):
     # ConPTY's helper drains before acknowledging. The PTY parent drains on a later repaint cycle.
     if not isinstance(session.terminal, LinuxPty):
         return
@@ -1667,7 +2124,7 @@ def wait_for_authorization_repaint(session):
         if session.terminal.raw.count(FRAME_END) >= goal:
             return
         time.sleep(0.02)
-    raise AssertionError("authorization replacement screen stopped repainting")
+    raise AssertionError("replacement screen stopped repainting")
 
 
 def private_authorization_end(session, action, title):
@@ -1899,27 +2356,27 @@ def check_energy_authorization_uncertain(cli, driver, fixture, worker, root):
     with Session(cli, driver, config, columns=116, rows=56, command=command) as session:
         open_energy_authorization(session)
         session.until(ZH_AUTHORIZATION_OFF, "缺失／禁用默认值")
-        wait_for_authorization_repaint(session)
+        wait_for_terminal_repaint(session)
         private_authorization_review(session, b"e", "REVIEW ENROLLMENT", expected_absent=file)
         session.until("结果 UNKNOWN", missing=(ZH_AUTHORIZATION_SAVED, AUTHORIZATION_UUID, AUTHORIZATION_OTHER_UUID))
         stored_bytes = file.read_bytes()
         pending = authorization_document(file, enrolled=1, enabled=False)
         assert (state / ("energy-history." + pending[6] + ".db")).is_file()
-        wait_for_authorization_repaint(session)
+        wait_for_terminal_repaint(session)
         session.send(b"a")
         session.until("没有已检查的未知请求可确认", missing=("REVIEW INSPECTION",))
         session.send(b"f")
         session.until("检查已 QUEUED", "登记：PENDING", "IDLE", missing=(pending[6], pending[7][3]))
-        wait_for_authorization_repaint(session)
+        wait_for_terminal_repaint(session)
         private_authorization_review(session, b"a", "REVIEW INSPECTION")
         session.until("已确认检查", missing=(ZH_AUTHORIZATION_SAVED, AUTHORIZATION_UUID))
         assert file.read_bytes() == stored_bytes
-        wait_for_authorization_repaint(session)
+        wait_for_terminal_repaint(session)
         session.send(b"c")
         session.until("确认前必须用 F 检查", missing=("REVIEW CONFIRM",))
         session.send(b"f")
         session.until("检查已 QUEUED", "IDLE", "最后结果：正常", missing=(pending[6], AUTHORIZATION_UUID))
-        wait_for_authorization_repaint(session)
+        wait_for_terminal_repaint(session)
         private_authorization_review(session, b"c", "REVIEW CONFIRM")
         session.until(ZH_AUTHORIZATION_SAVED, ZH_AUTHORIZATION_OFF)
         confirmed = authorization_document(file, enrolled=2, enabled=False)
@@ -2542,10 +2999,12 @@ if __name__ == "__main__":
     parser.add_argument("--energy-authorization-fixture", type=Path)
     parser.add_argument("--energy-authorization-worker", type=Path)
     parser.add_argument("--installed-energy-runtime", action="store_true")
+    parser.add_argument("--tariff-example", type=Path)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--runtime-settings", action="store_true")
     mode.add_argument("--manual-reference-settings", action="store_true")
     mode.add_argument("--electricity-settings", action="store_true")
+    mode.add_argument("--tariff-declaration-settings", action="store_true")
     mode.add_argument("--energy-authorization-settings", action="store_true")
     args = parser.parse_args()
     driver = getattr(args, "driver", None)
@@ -2557,6 +3016,10 @@ if __name__ == "__main__":
         manual_reference_settings(*entries)
     elif args.electricity_settings:
         electricity_settings(*entries)
+    elif args.tariff_declaration_settings:
+        if not args.tariff_example:
+            parser.error("--tariff-declaration-settings requires --tariff-example")
+        tariff_declaration_settings(*entries, args.tariff_example.resolve(strict=True))
     elif args.energy_authorization_settings:
         if args.installed_energy_runtime and args.energy_runtime_cli:
             parser.error("--installed-energy-runtime uses the positional CLI")

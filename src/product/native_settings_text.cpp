@@ -123,6 +123,8 @@ std::optional<std::string> renderNativeSettingsPending(const LanguagePreferences
         case NativeSettingsPending::ManualSave: caption = u8"正在等待手工价格参考的保存回执。结果尚未确认。"; break;
         case NativeSettingsPending::ElectricityLoad: caption = u8"正在读取电费设置。"; break;
         case NativeSettingsPending::ElectricitySave: caption = u8"正在等待电费设置的保存回执。结果尚未确认。"; break;
+        case NativeSettingsPending::TariffLoad: caption = u8"正在读取电价申报。"; break;
+        case NativeSettingsPending::TariffSave: caption = u8"正在等待电价申报的保存回执。结果尚未确认。"; break;
         case NativeSettingsPending::GameLoad: caption = u8"正在读取游戏设置。"; break;
         case NativeSettingsPending::GameSave: caption = u8"正在等待游戏设置的保存回执。结果尚未确认。"; break;
         case NativeSettingsPending::PoolLoad: caption = u8"正在读取矿池 TLS 设置。"; break;

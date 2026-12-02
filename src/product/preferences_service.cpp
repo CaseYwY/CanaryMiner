@@ -13,7 +13,12 @@
 namespace om {
 namespace {
 bool parseTariff(const std::string &text,JsonValue *value,std::string *){return parseTariffDeclaration(text,value,nullptr);}
-std::string encodeTariff(const JsonValue &value){return tariffJson(value)+"\n";}
+std::string encodeTariff(const JsonValue &value,bool loading){
+    auto document=tariffJson(value);
+    // A legacy file can occupy the full limit without a trailing newline.
+    if(!loading||document.size()!=preferencesDocumentLimit)document+='\n';
+    return document;
+}
 template<class Value,class Store,class Parse,class Encode>
 void apply(const PreferencesRequest &request,PreferencesReply &reply,uint64_t &review,Store &store,Parse parse,Encode encode){
     std::string error;Value value;
@@ -65,7 +70,10 @@ bool PreferencesService::transact(const PreferencesRequest &request,PreferencesR
         case PreferencesKind::Game:apply<GamePreferences>(request,reply,review,std::get<4>(state.stores),parseGamePreferences,gamePreferencesJson);break;
         case PreferencesKind::Pool:apply<PoolSecurityPreferences>(request,reply,review,std::get<5>(state.stores),parsePoolSecurityPreferences,poolSecurityPreferencesJson);break;
         case PreferencesKind::Language:apply<LanguagePreferences>(request,reply,review,std::get<6>(state.stores),parseLanguagePreferences,languagePreferencesJson);break;
-        case PreferencesKind::Tariff:apply<JsonValue>(request,reply,review,std::get<7>(state.stores),parseTariff,encodeTariff);break;
+        case PreferencesKind::Tariff:
+            apply<JsonValue>(request,reply,review,std::get<7>(state.stores),parseTariff,
+                [loading=request.operation==PreferencesOperation::Load](const JsonValue &value){return encodeTariff(value,loading);});
+            break;
     }
     *out=std::move(reply);return true;
 }

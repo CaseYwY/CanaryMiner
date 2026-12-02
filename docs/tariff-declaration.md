@@ -16,6 +16,11 @@ Requirements R-UI-007/008, R-TAR-001–006 and R-PRIV-002 remain partial. Settin
 
 The supported terminal remains 60+ columns and 12+ rows. Focus precedes a long nested path; review scrolls. NO_COLOR retains textual focus. ASCII input remains explicit until Unicode/RTL work. This does not certify screen-reader access or sub-60 layouts.
 
+The [Simplified Chinese preview](language-settings.md#simplified-chinese-preview) shows canonical JSON for the full editing baseline and draft in Review.
+The vertical bars mark the exact span of each displayed JSON row. Arrows move by a display row and Page Up or Page Down
+moves by one delivered viewport with overlap. A resize returns to the start. Press **Enter** or **F2** after the final
+screen appears and wait for the save receipt. The 64 KiB file limit includes the newline written by Settings.
+
 ## Represented contract
 
 The strict [declaration schema](../config/tariff-declaration.schema.json) and [invented v1 example](../config/tariff-declaration.example.json) contain:

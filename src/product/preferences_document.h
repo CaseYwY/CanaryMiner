@@ -2,5 +2,5 @@
 #pragma once
 #include "preferences_protocol.h"
 namespace om {
-bool canonicalPreferencesDocument(PreferencesKind,const std::string &,bool allowEmptyTariffDraft=false);
+bool canonicalPreferencesDocument(PreferencesKind,const std::string &,bool allowTariffLoadedForms=false);
 } // namespace om

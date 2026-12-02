@@ -34,6 +34,7 @@ class PreferencesSettings {
             panel_.runtimeLoadUnavailable = !queued && nativeRuntimeSettingsSection(panel_.runtimeSection());
         if (kind == PreferencesKind::Manual) panel_.manualLoadUnavailable = !queued;
         if (kind == PreferencesKind::Electricity) panel_.electricityLoadUnavailable = !queued;
+        if (kind == PreferencesKind::Tariff) panel_.tariffLoadUnavailable = !queued;
         if (kind == PreferencesKind::Game) panel_.gameLoadUnavailable = !queued;
         if (kind == PreferencesKind::Pool) panel_.poolLoadUnavailable = !queued;
 #endif
@@ -176,6 +177,7 @@ class PreferencesSettings {
             (view_.uncertain->kind == PreferencesKind::Game || view_.uncertain->kind == PreferencesKind::Pool ||
              view_.uncertain->kind == PreferencesKind::Manual ||
              view_.uncertain->kind == PreferencesKind::Electricity ||
+             view_.uncertain->kind == PreferencesKind::Tariff ||
              (view_.uncertain->kind == PreferencesKind::Runtime && nativeRuntimeSettingsSection(runtimeSection_))) &&
             context.language.nativeTerminal && canRenderChineseSettings(context.language.requested);
 #endif
@@ -186,6 +188,7 @@ class PreferencesSettings {
             panel_.runtime.clearNativeViewport();
             panel_.manual.clearNativeViewport();
             panel_.electricity.clearNativeViewport();
+            panel_.tariff.clearNativeReviewFrame();
             if (localizeConflict ||
                 (!ticket_ && view_.uncertain && view_.uncertain->kind == PreferencesKind::Ui &&
                  context.language.nativeTerminal && canRenderChineseSettings(context.language.requested))) {
@@ -272,6 +275,8 @@ class PreferencesSettings {
         if (saving(PreferencesKind::Manual)) return NativeSettingsPending::ManualSave;
         if (opening(PreferencesKind::Electricity)) return NativeSettingsPending::ElectricityLoad;
         if (saving(PreferencesKind::Electricity)) return NativeSettingsPending::ElectricitySave;
+        if (opening(PreferencesKind::Tariff)) return NativeSettingsPending::TariffLoad;
+        if (saving(PreferencesKind::Tariff)) return NativeSettingsPending::TariffSave;
         if (opening(PreferencesKind::Game)) return NativeSettingsPending::GameLoad;
         if (saving(PreferencesKind::Game)) return NativeSettingsPending::GameSave;
         if (opening(PreferencesKind::Pool)) return NativeSettingsPending::PoolLoad;
@@ -286,6 +291,9 @@ class PreferencesSettings {
             panel_.electricityLoadUnavailable = opening(PreferencesKind::Electricity) && save != PreferenceSaveNotice::None;
             if (panel_.electricity.visible)
                 panel_.electricity.recordNativeSaveNotice(saving(PreferencesKind::Electricity) ? save : PreferenceSaveNotice::None);
+            panel_.tariffLoadUnavailable = opening(PreferencesKind::Tariff) && save != PreferenceSaveNotice::None;
+            if (panel_.tariff.visible)
+                panel_.tariff.recordNativeSaveNotice(saving(PreferencesKind::Tariff) ? save : PreferenceSaveNotice::None);
 #endif
             const auto set = [&](std::string &target){target.assign(text.data(),text.size());};
             set(panel_.message);
@@ -360,6 +368,7 @@ class PreferencesSettings {
                 panel_.runtime.saveNotice = PreferenceSaveNotice::NotAdmitted;
             if (kind == PreferencesKind::Manual) panel_.manual.saveNotice = PreferenceSaveNotice::NotAdmitted;
             if (kind == PreferencesKind::Electricity) panel_.electricity.recordNativeSaveNotice(PreferenceSaveNotice::NotAdmitted);
+            if (kind == PreferencesKind::Tariff) panel_.tariff.recordNativeSaveNotice(PreferenceSaveNotice::NotAdmitted);
             if (kind == PreferencesKind::Game) panel_.game.saveNotice = PreferenceSaveNotice::NotAdmitted;
             if (kind == PreferencesKind::Pool) panel_.poolSecurity.saveNotice = PreferenceSaveNotice::NotAdmitted;
         }
@@ -457,7 +466,18 @@ class PreferencesSettings {
                 break;
             }
             case PreferencesKind::Language:{LanguagePreferences p;if(!parseLanguagePreferences(reply.document,&p,nullptr))return false;if(saved)panel.language.confirmSaved(p);else panel.language.open(std::move(p),context.language);break;}
-            case PreferencesKind::Tariff:{JsonValue p;if(!parseTariffDeclaration(reply.document,&p,nullptr)){if(saved||reply.document!=tariffJson(tariffDeclarationTemplate())+"\n")return false;p=tariffDeclarationTemplate();}if(saved){panel.tariff.active=panel.tariff.draft=std::move(p);panel.tariff.page=TariffSettingsPage::Browse;panel.tariff.message=i18n::tariffNoticeEnglish(i18n::TariffNoticeMessageKey::SavedOffline);}else panel.tariff.open(std::move(p));break;}
+            case PreferencesKind::Tariff:{
+                JsonValue p;
+                if(!parseTariffDeclaration(reply.document,&p,nullptr)){
+                    if(saved||reply.document!=tariffJson(tariffDeclarationTemplate())+"\n")return false;
+                    p=tariffDeclarationTemplate();
+                }
+                if(saved)panel.tariff.confirmSaved(std::move(p));else panel.tariff.open(std::move(p));
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+                panel.tariffLoadUnavailable=false;
+#endif
+                break;
+            }
             default:return false;
         }
         return true;

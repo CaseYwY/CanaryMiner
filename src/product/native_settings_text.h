@@ -13,7 +13,7 @@ bool nativeSettingsTerminalUsable();
 bool canRenderChineseSettings(const LanguagePreferences &preferences);
 enum class NativeSettingsPending {
     LanguageSave, DisplaySave, RuntimeLoad, RuntimeSave, ManualLoad, ManualSave, GameLoad, GameSave, PoolLoad, PoolSave,
-    ElectricityLoad, ElectricitySave
+    ElectricityLoad, ElectricitySave, TariffLoad, TariffSave
 };
 std::optional<std::string> renderNativeSettingsPending(const LanguagePreferences &preferences,
                                                        int columns, int rows, ColorLevel color, NativeSettingsPending pending);
