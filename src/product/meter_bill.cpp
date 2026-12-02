@@ -52,7 +52,7 @@ std::optional<MeterBillPaths> meterBillPaths(const MeterBillOptions &options, in
         options.prepareCycleArg ? options.prepareCycleArg : options.archiveArg ? options.archiveArg :
         options.nextCycleArg ? options.nextCycleArg : options.extendArg;
     for (int index : {archiveIndex, options.tariffArg, options.intervalsArg, options.reviewCutoffArg,
-                      options.withoutMiningArg, options.withMiningArg, options.cyclesArg,
+                      options.withoutMiningArg, options.withMiningArg, options.cyclesArg, options.cycleEndArg,
                       options.saveArg, options.ratesArg, options.invoiceArg, options.prepaidArg, options.previousCycleArg,
                       options.saveTariffArg, options.saveRegisterArg, options.dnsServerArg, options.importPagesArg,
                       options.saveReadingsArg, options.watchArg, options.declaredRatesArg})
@@ -78,6 +78,7 @@ std::optional<MeterBillPaths> meterBillPaths(const MeterBillOptions &options, in
         options.recurringMode == RecurringMode::History ? L"--cycle-history" :
         options.recurringMode == RecurringMode::DeclaredPlan ? L"--next-declared-plan" :
         options.recurringMode == RecurringMode::StageDeclaredReadings ? L"--stage-declared-readings" :
+        options.recurringMode == RecurringMode::StageDeclaredInvoice ? L"--stage-declared-invoice" :
         options.recurringMode == RecurringMode::ScheduledReadings ? L"--scheduled-readings-plan" : L"--next-readings-plan";
     if (!matches(options.archiveArg, L"--open-review") || !matches(options.extendArg, L"--extend-review") ||
         !matches(options.tariffArg, L"--tariff") || !matches(options.intervalsArg, L"--intervals") ||
@@ -98,6 +99,9 @@ std::optional<MeterBillPaths> meterBillPaths(const MeterBillOptions &options, in
         return std::nullopt;
     if (options.cyclesArg && (!matches(options.cyclesArg, L"--cycles") ||
         std::wstring_view(args.values[options.cyclesArg]) != std::to_wstring(options.comparisonCycles)))
+        return std::nullopt;
+    if (options.cycleEndArg && (!matches(options.cycleEndArg, L"--cycle-end-utc-ms") ||
+        std::wstring_view(args.values[options.cycleEndArg]) != std::to_wstring(options.cycleEndUtcMs)))
         return std::nullopt;
     if (options.allowPublicRatesArg && std::wstring_view(args.values[options.allowPublicRatesArg]) != L"--allow-public-rates")
         return std::nullopt;
@@ -2328,6 +2332,24 @@ const char *readLateCycleInvoice(const ReviewOriginal &original, int64_t closing
     return nullptr;
 }
 
+const char *reviewCycleInvoice(const ReviewOriginal &original, std::string invoice, int64_t now,
+                               const char *lateReadingError, const std::function<bool()> &stopped,
+                               std::string *archive = nullptr) {
+    auto comparison = original;
+    comparison.invoice = std::move(invoice);
+    MeterReview review;
+    if (const auto *problem = prepareMeterReview(comparison, now, false, lateReadingError, stopped, review)) return problem;
+    std::string meterOnlyExact;
+    if (const auto *problem = calculateMeterReview(comparison, true, stopped, review, &meterOnlyExact)) return problem;
+    if (meterOnlyExact != original.results) return "staged invoice review changed the original cycle amounts";
+    if (review.exact.size() > maxExactResultsBytes) return "exact results exceed the archive bound";
+    if (archive) {
+        comparison.results = std::move(review.exact);
+        *archive = encodeReviewOriginal(comparison);
+    }
+    return nullptr;
+}
+
 const char *prepareStagedCycleInvoice(const ReviewOriginal &original, int64_t closing, int64_t now,
                                       const char *lateReadingError, const std::function<bool()> &stopped,
                                       bool &retained, std::string &output, std::string *archiveDigest,
@@ -2343,17 +2365,7 @@ const char *prepareStagedCycleInvoice(const ReviewOriginal &original, int64_t cl
     if (stagedInvoice.slot == StagedInvoiceSlot::Missing) return nullptr;
     if (retained) return staged == savedInvoice ? nullptr : "staged invoice differs from the saved comparison";
 
-    auto comparison = original;
-    comparison.invoice = std::move(staged);
-    MeterReview review;
-    if (const auto *problem = prepareMeterReview(comparison, now, false, lateReadingError, stopped, review)) return problem;
-    std::string meterOnlyExact;
-    if (const auto *problem = calculateMeterReview(comparison, true, stopped, review, &meterOnlyExact)) return problem;
-    if (meterOnlyExact != original.results) return "staged invoice review changed the original cycle amounts";
-    if (review.exact.size() > maxExactResultsBytes) return "exact results exceed the archive bound";
-    comparison.results = std::move(review.exact);
-    output = encodeReviewOriginal(comparison);
-    return nullptr;
+    return reviewCycleInvoice(original, std::move(staged), now, lateReadingError, stopped, &output);
 }
 
 struct CycleInvoiceHistory {
@@ -2472,6 +2484,12 @@ const char *appendCycleInvoiceSummary(const CycleInvoiceHistory &history, size_t
 
 constexpr size_t maxRecurringHistory = 120, maxRecurringNew = 24;
 constexpr auto uncertainReadingsStaging = "readings staging publication or cleanup is uncertain";
+constexpr auto uncertainInvoiceStaging = "invoice staging publication or cleanup is uncertain";
+
+struct DeclaredInvoiceIntake {
+    std::filesystem::path source;
+    int64_t closing = 0;
+};
 
 const char *verifyNextDeclaredReadings(const std::string &bytes, const TariffDeclaration &declaration,
                                        const TariffCycleBounds &bounds, int64_t cutoff,
@@ -2538,8 +2556,72 @@ const char *stageDeclaredCycleReadings(const std::filesystem::path &source, cons
     return nullptr;
 }
 
+const char *stageDeclaredCycleInvoice(const std::filesystem::path &source, const ReviewOriginal &original,
+                                     const TariffCycleBounds &bounds, int64_t cutoff, int64_t now,
+                                     const std::string &archiveDigest,
+                                     const char *lateReadingError, const std::function<bool()> &stopped,
+                                     const std::function<const char *(const std::string &)> &verifyChain,
+                                     std::string &report) {
+    std::string bytes, retainedInvoice, comparisonDigest;
+    if (!readLocalReviewInput(source, maxInvoiceBytes, bytes) || bytes.empty())
+        return "invoice input file is unavailable or invalid";
+    if (const auto *problem = readLateCycleInvoice(original, bounds.endUtcMs, now, lateReadingError, stopped,
+                                                   nullptr, &retainedInvoice, &comparisonDigest))
+        return problem;
+    const auto &savedInvoice = original.invoice.empty() ? retainedInvoice : original.invoice;
+    if (!savedInvoice.empty()) {
+        if (bytes != savedInvoice) return "invoice differs from the saved comparison";
+    } else if (const auto *problem = reviewCycleInvoice(original, bytes, now, lateReadingError, stopped)) {
+        return problem;
+    }
+
+    std::string_view input(bytes);
+    const bool csv = readStatementCsvHeader(input);
+    const auto names = stagedInvoiceNames("cycle-" + std::to_string(bounds.endUtcMs));
+    const auto &output = names[csv ? 1 : 0];
+    auto success = "{\"schema_version\":1,\"begin_utc_ms\":" + std::to_string(bounds.beginUtcMs) +
+        ",\"end_utc_ms\":" + std::to_string(bounds.endUtcMs) + ",\"as_of_utc_ms\":" + std::to_string(cutoff) +
+        ",\"archive_sha256\":" + jsonQuote(archiveDigest) + ",\"invoice_sha256\":" + jsonQuote(sha256Hex(bytes)) +
+        ",\"invoice\":" + jsonQuote(output) + "}\n";
+    const auto lockPath = localReviewPath("meter-invoice-stage.lock");
+    LocalStoreLease lease;
+    if (stopped()) return "review cancelled";
+    if (!lockPath || !lease.acquire(*lockPath)) return "invoice staging is busy or unavailable";
+
+    const auto checkSlots = [&](bool publishing) -> const char * {
+        for (const auto &name : names) {
+            std::optional<StagedFileRevision> revision;
+            if (!stagedFileRevision(name, revision) || revision) return "an invoice file is already staged or unavailable";
+            if ((!publishing || name != output) && (!stagedFileRevision(name + ".tmp", revision) || revision))
+                return "staged invoices have uncertain temporary output";
+        }
+        return nullptr;
+    };
+    if (const auto *problem = checkSlots(false)) return problem;
+    const char *publicationProblem = nullptr;
+    const auto beforePublish = [&] {
+        try {
+            if (const auto *problem = verifyChain(comparisonDigest)) publicationProblem = problem;
+            else publicationProblem = checkSlots(true);
+            return !publicationProblem && !stopped();
+        } catch (...) {
+            publicationProblem = "could not recheck the invoice staging inputs";
+            return false;
+        }
+    };
+    const auto saved = local_review_archive::saveWhileActive(output, csv ? ".csv" : ".json", bytes, maxInvoiceBytes,
+        stopped, beforePublish, local_review_archive::ReviewPublication::AtomicMove);
+    using local_review_archive::ReviewSave;
+    if (saved == ReviewSave::Stopped) return publicationProblem ? publicationProblem : "review cancelled";
+    if (saved == ReviewSave::Uncertain) return uncertainInvoiceStaging;
+    if (saved != ReviewSave::Written) return "could not stage invoice; any existing file was preserved";
+    report = std::move(success);
+    return nullptr;
+}
+
 const char *rollDeclaredCycles(const std::filesystem::path &seed, const std::filesystem::path &workspace,
                                const std::filesystem::path &readingsSource,
+                               const DeclaredInvoiceIntake *invoiceIntake,
                                ReviewOriginal previous, MeterReview prior, std::string previousDigest,
                                int64_t requestedCutoff, int64_t &now, const std::function<bool()> &refreshClock,
                                const std::function<bool()> &stopped, RecurringCycleWatch *watch,
@@ -2552,7 +2634,7 @@ const char *rollDeclaredCycles(const std::filesystem::path &seed, const std::fil
     const bool planning = mode == RecurringMode::DeclaredPlan;
     const bool staging = mode == RecurringMode::StageDeclaredReadings;
     const bool compareInvoices = reconciling || watchInvoices;
-    const bool inspectInvoices = compareInvoices || withInvoices;
+    const bool inspectInvoices = compareInvoices || withInvoices || invoiceIntake;
     using FileType = std::filesystem::file_type;
     const auto &opening = prior.declaration.opening;
     if (!prior.declaration.resetSchedule || prior.prepaid || prior.supplier || !prior.ending ||
@@ -2565,6 +2647,7 @@ const char *rollDeclaredCycles(const std::filesystem::path &seed, const std::fil
     const auto namedClosing = recurringCycleClosingFromName(std::string(name.begin(), name.end()));
     if (namedClosing && namedClosing != seedClosing) return "seed filename differs from its verified closing time";
     const auto intakeCutoff = requestedCutoff ? requestedCutoff : now;
+    if (invoiceIntake && invoiceIntake->closing > intakeCutoff) return "invoice cycle closes after the staging cutoff";
     const auto cutoffAt = [&] { return watch || history || reconciling ? now : intakeCutoff; };
 
     std::map<int64_t, std::pair<std::filesystem::path, std::string>> verified{
@@ -2640,6 +2723,23 @@ const char *rollDeclaredCycles(const std::filesystem::path &seed, const std::fil
         const auto cutoff = cutoffAt();
         if (previous.cutoff > cutoff) return "new review cutoff precedes the saved cutoff";
         const auto link = bindPreviousDeclaredCycle(previous, prior, previousDigest);
+        if (invoiceIntake) {
+            if (invoiceIntake->closing < link.closedAt) return "invoice closing is not in the verified cycle chain";
+            if (invoiceIntake->closing == link.closedAt) {
+                progress.closing = link.closedAt;
+                const auto verifyTarget = [&](const std::string &comparisonDigest) -> const char * {
+                    if (std::filesystem::current_path() != workspace)
+                        return "recurring review workspace moved during invoice staging";
+                    observedComparisons[link.closedAt] = comparisonDigest;
+                    if (const auto *problem = verifyChain()) return problem;
+                    if (!refreshClock()) return "local clock changed during invoice staging";
+                    return nullptr;
+                };
+                return stageDeclaredCycleInvoice(invoiceIntake->source, previous,
+                    {prior.declaration.opening.cycleBeginUtcMs, link.closedAt}, cutoff, now, previousDigest,
+                    lateReadingError, stopped, verifyTarget, report);
+            }
+        }
         if (withInvoices) {
             progress.closing = link.closedAt;
             auto &digest = observedComparisons[link.closedAt];
@@ -2652,7 +2752,8 @@ const char *rollDeclaredCycles(const std::filesystem::path &seed, const std::fil
                                                          withInvoices ? &invoiceDetails : nullptr,
                                                          archivedInvoices, historyRows)) return problem;
         if (existing + progress.saved >= maxRecurringHistory) {
-            if (planning || staging) return "archive replay limit reached; use the latest verified archive as the next seed";
+            if (planning || staging || invoiceIntake)
+                return "archive replay limit reached; use the latest verified archive as the next seed";
             progress.historyLimit = true;
             waiting = "archive replay limit reached; use the latest verified archive as the next seed";
             break;
@@ -2664,6 +2765,7 @@ const char *rollDeclaredCycles(const std::filesystem::path &seed, const std::fil
             const auto latest = latestCycleArchiveEnd(workspace, stopped);
             if (!latest) return "could not inspect recurring review archive names";
             if (planning || staging || *latest > link.closedAt) return problem;
+            if (invoiceIntake) return "invoice closing is not in the verified cycle chain";
             waiting = "No successor window available under the saved reset rule";
             break;
         }
@@ -2721,6 +2823,7 @@ const char *rollDeclaredCycles(const std::filesystem::path &seed, const std::fil
         DeclaredRateUpdate rateUpdate;
         DeclaredReadingsSlot selectedReadings = DeclaredReadingsSlot::Missing;
         if (state == LocalFileRead::Missing) {
+            if (invoiceIntake) return "invoice closing is not in the verified cycle chain";
             if (history || reconciling) {
                 waiting = "End of verified archive chain";
                 break;
@@ -3027,6 +3130,7 @@ const char *describeOctopusReadingsPlan(const MeterReview &prior, const Prepared
 
 const char *rollMeterCycles(const std::filesystem::path &seed, const std::filesystem::path &workspace,
                             const std::filesystem::path &readingsSource,
+                            const DeclaredInvoiceIntake *invoiceIntake,
                             int64_t requestedCutoff, int64_t now,
                             bool confirmImport,
                             const OctopusRateCaptureSource *source, const std::string &dns,
@@ -3084,6 +3188,7 @@ const char *rollMeterCycles(const std::filesystem::path &seed, const std::filesy
         return problem;
 
     const bool declared = !priorReview.supplier;
+    if (!declared && invoiceIntake) return "declared invoice staging requires a declared supply cycle";
     if (!declared && (mode == RecurringMode::DeclaredPlan || mode == RecurringMode::StageDeclaredReadings))
         return mode == RecurringMode::DeclaredPlan ? "the declared readings plan requires a declared supply cycle" :
                                                     "declared readings staging requires a declared supply cycle";
@@ -3108,7 +3213,7 @@ const char *rollMeterCycles(const std::filesystem::path &seed, const std::filesy
         return true;
     };
     if (declared)
-        return rollDeclaredCycles(seed, workspace, readingsSource, std::move(previous), std::move(priorReview),
+        return rollDeclaredCycles(seed, workspace, readingsSource, invoiceIntake, std::move(previous), std::move(priorReview),
                                   std::move(previousDigest),
                                   requestedCutoff, now, refreshClock, stopped, watch, mode, withInvoices, watchInvoices,
                                   std::move(periods), std::move(invoiceDetails),
@@ -3495,6 +3600,8 @@ int commandMeterBill(const MeterBillOptions &options, int argc, const char *cons
                   "canary-miner meter-bill --scheduled-readings-plan SEED.cmr\n"
                   "canary-miner meter-bill --next-declared-plan SEED.cmr [--as-of-utc-ms MS]\n"
                   "canary-miner meter-bill --stage-declared-readings SEED.cmr --intervals FILE [--as-of-utc-ms MS]\n"
+                  "canary-miner meter-bill --stage-declared-invoice SEED.cmr --cycle-end-utc-ms MS --invoice FILE\n"
+                  "    [--as-of-utc-ms MS]\n"
                   "canary-miner meter-bill --cycle-history SEED.cmr [--with-invoices]\n"
                   "canary-miner meter-bill --reconcile-invoices SEED.cmr\n"
                   "canary-miner meter-bill --import-octopus-pages DIR --tariff FILE --save-readings NAME.json\n"
@@ -3544,6 +3651,7 @@ int commandMeterBill(const MeterBillOptions &options, int argc, const char *cons
     const bool live = options.allowPublicRatesArg != 0;
     const bool reconciling = options.recurringMode == RecurringMode::ReconcileInvoices;
     const bool staging = options.recurringMode == RecurringMode::StageDeclaredReadings;
+    const bool stagingInvoice = options.recurringMode == RecurringMode::StageDeclaredInvoice;
     const bool watchInvoices = options.watchInvoicesArg != 0;
     NativeProcessLifetime captureLifetime;
     const std::function<bool()> stopped = [&] {
@@ -3558,6 +3666,7 @@ int commandMeterBill(const MeterBillOptions &options, int argc, const char *cons
             !options.rollForwardArg && !options.importPagesArg && !options.recurringModeArg) return 0;
         std::fputs(options.importPagesArg ? "meter-bill: Octopus page import stopped before publication\n" :
                    staging ? "meter-bill: readings staging stopped before publication\n" :
+                   stagingInvoice ? "meter-bill: invoice staging stopped before publication\n" :
                    options.recurringMode == RecurringMode::History ? "meter-bill: cycle history cancelled\n" :
                    reconciling ? "meter-bill: invoice reconciliation stopped; saved comparisons remain available\n" :
                    options.recurringModeArg ? "meter-bill: readings plan cancelled\n" :
@@ -3575,7 +3684,7 @@ int commandMeterBill(const MeterBillOptions &options, int argc, const char *cons
     try {
         const bool watching = options.watchArg != 0;
         const bool timed = live || options.rollForwardArg || options.recurringMode == RecurringMode::ScheduledReadings ||
-            options.recurringMode == RecurringMode::DeclaredPlan || staging ||
+            options.recurringMode == RecurringMode::DeclaredPlan || staging || stagingInvoice ||
             options.recurringMode == RecurringMode::History || reconciling;
         const auto started = timed ? market_detail::marketTradeClock() : market_detail::MarketSampleClock{};
         auto now = static_cast<int64_t>(timed ? started.second : market_detail::marketUtcClockMs());
@@ -3636,6 +3745,7 @@ int commandMeterBill(const MeterBillOptions &options, int argc, const char *cons
                                 options.recurringMode == RecurringMode::History ?
                                 "run cycle history in the seed archive's workspace" :
                                 staging ? "stage declared readings in the seed archive's workspace" :
+                                stagingInvoice ? "stage declared invoices in the seed archive's workspace" :
                                 "run the readings plan in the seed archive's workspace");
             }
             RecurringWorkspaceLease lease;
@@ -3644,6 +3754,7 @@ int commandMeterBill(const MeterBillOptions &options, int argc, const char *cons
                 if (!claimed) claimed = lease.acquire(*leasePath);
                 return claimed;
             };
+            const DeclaredInvoiceIntake invoiceIntake{paths->invoice, options.cycleEndUtcMs};
             RecurringCycleWatch watch;
             watch.lastSample = started;
             auto previousCheck = started;
@@ -3660,6 +3771,7 @@ int commandMeterBill(const MeterBillOptions &options, int argc, const char *cons
                 std::string report;
                 RecurringCycleProgress progress;
                 if (const auto *problem = rollMeterCycles(paths->archive, workspace, paths->intervals,
+                        stagingInvoice ? &invoiceIntake : nullptr,
                         options.reviewCutoffUtcMs, watching ? static_cast<int64_t>(sample.second) : now,
                         options.confirmImportArg != 0, live ? publicRates : nullptr, options.dnsServer,
                         captureLifetime, sample, stop, stopped, claimWorkspace, watching ? &watch : nullptr, options.recurringMode,
@@ -3673,10 +3785,11 @@ int commandMeterBill(const MeterBillOptions &options, int argc, const char *cons
                         std::fprintf(stderr, "meter-bill: this %s saved %zu invoice comparison%s\n",
                                      watching ? "check" : "run", progress.invoicesSaved,
                                      progress.invoicesSaved == 1 ? "" : "s");
-                    if (problem == uncertainReadingsStaging) return refuse(problem);
+                    if (problem == uncertainReadingsStaging || problem == uncertainInvoiceStaging) return refuse(problem);
                     return fail(problem);
                 }
-                if (((options.recurringModeArg && !staging) || watchInvoices) && stopped()) return stopResult();
+                if (((options.recurringModeArg && !staging && !stagingInvoice) || watchInvoices) && stopped())
+                    return stopResult();
                 if (!options.quietWatchArg && report != lastReport) {
                     if (std::fwrite(report.data(), 1, report.size(), stdout) != report.size() || std::fflush(stdout) != 0)
                         return 1;
