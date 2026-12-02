@@ -110,14 +110,24 @@ int main(){
         replaced(json,"\"measurement_basis\":\"gpu_board_proxy\"","\"measurement_basis\":\"whole_meter\""),replaced(json,"\"collect_energy\":true","\"collect_energy\":1"),
         replaced(json,"\"rate_per_kwh\":\"0.5\"","\"rate_per_kwh\":0.5"),replaced(json,"\"clock\":\"utc\"","\"clock\":\"named_iana\""),
         replaced(json,"\"schema_version\":1","\"schema_version\":1,\"tax_rule\":0"),replaced(json,"\"schema_version\":1","\"schema_version\":1,\"schema_version\":1")})CHECK(!parseElectricityPreferences(bad,&parsed,&error));
-    auto invalid=p;invalid.exclusionsAcknowledged=false;CHECK(!electricityPreferencesValid(invalid));
-    invalid=p;invalid.ratePerKwh.clear();CHECK(!electricityPreferencesValid(invalid));
-    invalid=p;invalid.ratePerKwh="0";CHECK(electricityPreferencesValid(invalid));
-    invalid=p;invalid.currency="USDT";CHECK(!electricityPreferencesValid(invalid));
-    invalid=p;invalid.country="bad\x1b[2J";CHECK(!electricityPreferencesValid(invalid));
-    invalid=p;invalid.fixedOffsetSeconds=3600;CHECK(!electricityPreferencesValid(invalid));invalid.fixedStandardTime=true;CHECK(electricityPreferencesValid(invalid));
-    invalid=p;invalid.maximumGapMs=500;CHECK(!electricityPreferencesValid(invalid));
-    invalid=p;invalid.effectiveThroughUtc=invalid.effectiveFromUtc;CHECK(!electricityPreferencesValid(invalid));
+    using Validation=ElectricityValidationError;
+    Validation reason=Validation::None;
+    const auto refused=[&](const ElectricityPreferences &candidate,Validation expected){
+        CHECK(!electricityPreferencesValid(candidate,nullptr,nullptr,&reason)&&reason==expected);
+    };
+    auto invalid=p;invalid.exclusionsAcknowledged=false;refused(invalid,Validation::MissingExclusions);
+    invalid=p;invalid.ratePerKwh.clear();refused(invalid,Validation::MissingDeclaration);
+    invalid=p;invalid.ratePerKwh="1e2";refused(invalid,Validation::InvalidRate);
+    invalid=p;invalid.ratePerKwh="0";CHECK(electricityPreferencesValid(invalid,nullptr,nullptr,&reason)&&reason==Validation::None);
+    invalid=p;invalid.currency="USDT";refused(invalid,Validation::InvalidCurrency);
+    invalid=p;invalid.country="bad\x1b[2J";refused(invalid,Validation::InvalidLabel);
+    invalid=p;invalid.fixedOffsetSeconds=3600;refused(invalid,Validation::InvalidOffset);
+    invalid.fixedStandardTime=true;CHECK(electricityPreferencesValid(invalid));
+    invalid=p;invalid.maximumGapMs=500;refused(invalid,Validation::InvalidInterval);
+    invalid=p;invalid.effectiveThroughUtc=invalid.effectiveFromUtc;refused(invalid,Validation::InvalidEffectiveRange);
+    invalid=p;invalid.effectiveThroughUtc=253402300800ULL;refused(invalid,Validation::InvalidUtc);
+    invalid=p;invalid.confirmedUtc=0;refused(invalid,Validation::MissingConfirmation);
+    CHECK(!confirmElectricityPreferences(&invalid,0,nullptr,nullptr,&reason)&&reason==Validation::ClockUnavailable&&invalid.confirmedUtc==0);
     {
         const auto root=std::filesystem::path(makeScratchDir("electricity-prefs")),file=root/"synthetic.json";
         ElectricityPreferencesStore store(file),stale(file);ElectricityPreferences loaded;

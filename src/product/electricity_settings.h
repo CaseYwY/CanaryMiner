@@ -7,75 +7,178 @@
 #include "electricity_value_messages.h"
 #include "electricity_context_messages.h"
 #include "electricity_tariff_messages.h"
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+#include "language_preferences.h"
+#include "native_review_delivery.h"
+#include "preference_save_notice.h"
+#endif
 #include <functional>
 namespace om {
 enum class ElectricitySettingsResult { None, Close, Quit };
 enum class ElectricitySettingsPage { Browse, Edit, TariffKey, Review, Leave };
 struct ElectricitySettingsContext {bool running=false,cliNoEnergy=false;ElectricityPreferences effective;};
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+enum class NativeElectricityNotice {
+    None, ConflictBaselineAccepted, ClockUnavailable, ActionUnavailable, NewVersionRequired,
+};
+#endif
 class ElectricitySettingsPanel {
    public:
     using Save=std::function<bool(ElectricityPreferences &,std::string *)>;
-    bool visible=false,replaceInput=true,inputRejected=false;unsigned field=0,reviewOffset=0;
+    using NoticeKey=i18n::ElectricityNoticeMessageKey;
+    using PanelKey=i18n::ElectricityPanelMessageKey;
+    bool visible=false,replaceInput=true,inputRejected=false;
+    unsigned field=0;
+    mutable unsigned reviewOffset=0;
     ElectricityPreferences active,draft;ElectricitySettingsContext context;
     ElectricitySettingsPage page=ElectricitySettingsPage::Browse;std::string input,message;
-    void open(ElectricityPreferences p,ElectricitySettingsContext c){active=draft=std::move(p);context=std::move(c);visible=true;field=reviewOffset=0;page=ElectricitySettingsPage::Browse;message.clear();}
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+    PreferenceSaveNotice saveNotice=PreferenceSaveNotice::None;
+    std::optional<std::string> renderNative(int columns,int rows,ColorLevel color,const LanguagePreferences &language)const;
+    uint64_t nativeReviewFrameMarker()const{return visible?nativeReviewDelivery_.marker():0;}
+    void observeNativeReviewFrame(uint64_t marker,int columns,int rows){nativeReviewDelivery_.observe(marker,columns,rows);}
+    void clearNativeViewport()const{nativeReviewDelivery_.clear();}
+    void confirmConflictBaseline(){nativeSpecialNotice_=NativeElectricityNotice::ConflictBaselineAccepted;}
+    void rejectNativeSave(NativeElectricityNotice notice){nativeSpecialNotice_=notice;}
+    void recordNativeSaveNotice(PreferenceSaveNotice notice){
+        // A known rejection consumes the owner's review token. Navigation
+        // within this draft cannot authorize another write.
+        if(notice==PreferenceSaveNotice::Rejected)nativeReopenRequired_=true;
+        saveNotice=nativeReopenRequired_?PreferenceSaveNotice::Rejected:notice;
+    }
+#endif
+    void open(ElectricityPreferences p,ElectricitySettingsContext c){
+        active=draft=std::move(p);context=std::move(c);visible=true;field=reviewOffset=0;page=ElectricitySettingsPage::Browse;
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+        clearNativeViewport();
+        nativeReviewWidth_=0;
+        nativeReopenRequired_=false;
+#endif
+        clearNotice();
+    }
+    void confirmSaved(ElectricityPreferences p){
+        active=draft=std::move(p);
+        page=ElectricitySettingsPage::Browse;
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+        clearNativeViewport();
+        nativeReopenRequired_=false;
+#endif
+        clearNotice();
+        notice(NoticeKey::Saved);
+    }
     bool dirty()const{return active!=draft;}
     static bool unsignedNumber(const std::string &s,uint64_t *value){
         if(s.empty()||s.size()>12||(s.size()>1&&s.front()=='0'))return false;
         uint64_t n=0;for(char c:s){if(c<'0'||c>'9')return false;n=n*10+static_cast<unsigned>(c-'0');}if(n>253402300799ULL)return false;*value=n;return true;
     }
-    ElectricitySettingsResult key(int key,const Save &save,uint64_t now){
-        using NoticeKey=i18n::ElectricityNoticeMessageKey;
+    ElectricitySettingsResult key(int key,const Save &save,uint64_t now,[[maybe_unused]] bool nativeReview=false){
         if(key==3)return ElectricitySettingsResult::Quit;
         if(page==ElectricitySettingsPage::Edit||page==ElectricitySettingsPage::TariffKey){
-            if(key==27){page=ElectricitySettingsPage::Browse;message.clear();}
+            if(key==27){page=ElectricitySettingsPage::Browse;clearNotice();}
             else if(key=='\r'||key=='\n'){
+                if(nativeReview&&inputRejected)return ElectricitySettingsResult::None;
                 if(page==ElectricitySettingsPage::TariffKey){
-                    if(inputRejected||!electricityLabel(input,128)){message=i18n::electricityPanelEnglish(i18n::ElectricityPanelMessageKey::PlanKeyInvalid);return ElectricitySettingsResult::None;}
+                    if(inputRejected||!electricityLabel(input,128)){notice(PanelKey::PlanKeyInvalid);return ElectricitySettingsResult::None;}
                     draft.sessionTariffKey=input;
                     if(!input.empty())draft.tariffEnabled=false;
-                    page=ElectricitySettingsPage::Browse;message.clear();
-                }else if(applyInput()){page=ElectricitySettingsPage::Browse;message.clear();}
+                    page=ElectricitySettingsPage::Browse;clearNotice();
+                }else if(applyInput()){page=ElectricitySettingsPage::Browse;clearNotice();}
             }
             else if(key==8||key==127){if(replaceInput)input.clear();else if(!input.empty())input.pop_back();replaceInput=false;inputRejected=false;}
-            else if(key>=32&&key<=126){if(replaceInput){input.clear();inputRejected=false;}replaceInput=false;
+            else if(key>=32&&key<=126){if(replaceInput){input.clear();if(!nativeReview)inputRejected=false;}replaceInput=false;
                 if(input.size()<(page==ElectricitySettingsPage::TariffKey?128u:64u))input+=static_cast<char>(key);
-                else{inputRejected=true;message=page==ElectricitySettingsPage::TariffKey?i18n::electricityPanelEnglish(i18n::ElectricityPanelMessageKey::PlanKeyTooLong):i18n::electricityNoticeEnglish(NoticeKey::InputTooLong);}}
-            else if(key>=128&&key<=255){inputRejected=true;message=i18n::electricityNoticeEnglish(NoticeKey::NonAscii);}
+                else {
+                    inputRejected=true;
+                    if(page==ElectricitySettingsPage::TariffKey)notice(PanelKey::PlanKeyTooLong);
+                    else notice(NoticeKey::InputTooLong);
+                }}
+            else if((key>=128&&key<=255) || (nativeReview&&key>0&&key<32)){
+                inputRejected=true;notice(NoticeKey::NonAscii);
+            }
             return ElectricitySettingsResult::None;
         }
         if(key=='q'||key=='Q')return ElectricitySettingsResult::Quit;
         if(page==ElectricitySettingsPage::Leave){
             if(key=='d'||key=='D'){draft=active;visible=false;return ElectricitySettingsResult::Close;}
             if(key==27)page=ElectricitySettingsPage::Browse;
-            else if(key=='\r'||key=='\n'||key==kKeyF2)page=ElectricitySettingsPage::Review;
+            else if(key=='\r'||key=='\n'||key==kKeyF2)beginReview(nativeReview,false);
         }else if(page==ElectricitySettingsPage::Review){
-            if(key==27)page=ElectricitySettingsPage::Browse;
-            else if(key==kKeyUp||key==kKeyPageUp)reviewOffset=reviewOffset?reviewOffset-1:0;
-            else if(key==kKeyDown||key==kKeyPageDown)reviewOffset=std::min(256u,reviewOffset+1);
+            if(key==27){
+                page=ElectricitySettingsPage::Browse;
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+                if(nativeReview){clearNativeViewport();clearNotice();}
+#endif
+            }
+            else if(key==kKeyUp||key==kKeyPageUp){
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+                if(nativeReview&&!nativeReviewDelivery_.delivered())return ElectricitySettingsResult::None;
+#endif
+                if(reviewOffset)--reviewOffset;
+            }
+            else if(key==kKeyDown||key==kKeyPageDown){
+                unsigned maximum=256;
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+                if(nativeReview){
+                    if(!nativeReviewDelivery_.delivered())return ElectricitySettingsResult::None;
+                    maximum=reviewMaximum_;
+                }
+#endif
+                reviewOffset=(std::min)(maximum,reviewOffset+1);
+            }
             else if(key=='\r'||key=='\n'||key==kKeyF2){
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+                if(nativeReview&&(nativeReopenRequired_||!nativeReviewDelivery_.canSave(reviewOffset)))
+                    return ElectricitySettingsResult::None;
+                if(nativeReview)clearNotice();
+#endif
                 auto candidate=draft;std::string error;SessionTariffProblem problem{};
-                if(!confirmElectricityPreferences(&candidate,now,&error,&problem)){
-                    using Key=i18n::ElectricityPanelMessageKey;
+                ElectricityValidationError validation=ElectricityValidationError::None;
+                if(!confirmElectricityPreferences(&candidate,now,&error,&problem,&validation)){
                     switch(problem){
-                        case SessionTariffProblem::InvalidKey:message=i18n::electricityPanelEnglish(Key::PlanKeyInvalid);break;
-                        case SessionTariffProblem::ConflictingSources:message=i18n::electricityPanelEnglish(Key::PlanConflict);break;
-                        case SessionTariffProblem::MissingConfirmation:message=i18n::electricityPanelEnglish(Key::PlanConfirmation);break;
+                        case SessionTariffProblem::InvalidKey:notice(PanelKey::PlanKeyInvalid);break;
+                        case SessionTariffProblem::ConflictingSources:notice(PanelKey::PlanConflict);break;
+                        case SessionTariffProblem::MissingConfirmation:notice(PanelKey::PlanConfirmation);break;
                         case SessionTariffProblem::None:message=error;break;
                     }
                     focusProblem();
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+                    nativeValidationError_=validation;
+                    clearNativeViewport();
+                } else if(nativeReview&&electricityDeclarationNeedsNewVersion(active,candidate)) {
+                    // Use the same saved-baseline rule as the store before
+                    // submitting. A failed store write would be unconfirmed.
+                    page=ElectricitySettingsPage::Browse;
+                    field=10;
+                    nativeSpecialNotice_=NativeElectricityNotice::NewVersionRequired;
+                    clearNativeViewport();
+#endif
+                } else if(save&&save(candidate,&error)) {
+                    confirmSaved(std::move(candidate));
+                } else {
+                    if(error.empty())notice(NoticeKey::SaveFailed);
+                    else message=error;
                 }
-                else if(save&&save(candidate,&error)){active=draft=std::move(candidate);page=ElectricitySettingsPage::Browse;message=i18n::electricityNoticeEnglish(NoticeKey::Saved);}
-                else message=error.empty()?i18n::electricityNoticeEnglish(NoticeKey::SaveFailed):error;
             }
         }else if(key==27){if(dirty())page=ElectricitySettingsPage::Leave;else{visible=false;return ElectricitySettingsResult::Close;}}
-        else if(key=='v'||key=='V'||key==kKeyF2){page=ElectricitySettingsPage::Review;reviewOffset=0;}
-        else if(key=='t'||key=='T'){input=draft.sessionTariffKey;replaceInput=true;inputRejected=false;message.clear();page=ElectricitySettingsPage::TariffKey;}
+        else if(key=='v'||key=='V'||key==kKeyF2)beginReview(nativeReview,true);
+        else if(key=='t'||key=='T'){input=draft.sessionTariffKey;replaceInput=true;inputRejected=false;clearNotice();page=ElectricitySettingsPage::TariffKey;}
         else if(key==kKeyDown||key=='\t')field=(field+1)%17;
         else if(key==kKeyUp||key==kKeyBackTab)field=(field+16)%17;
-        else if((key=='n'||key=='N')&&field==15){if(now&&now<=253402300799ULL){draft.effectiveFromUtc=now;message=i18n::electricityNoticeEnglish(NoticeKey::StampedNow);}}
+        else if((key=='n'||key=='N')&&field==15){
+            if(now&&now<=253402300799ULL){
+                draft.effectiveFromUtc=now;
+                clearNotice();
+                notice(NoticeKey::StampedNow);
+            }
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+            else if(nativeReview){
+                clearNotice();
+                nativeSpecialNotice_=NativeElectricityNotice::ClockUnavailable;
+            }
+#endif
+        }
         else if(key==' '||key=='\r'||key=='\n'){
-            message.clear();
+            clearNotice();
             if(field==0)draft.collectEnergy=!draft.collectEnergy;else if(field==1)draft.showEnergy=!draft.showEnergy;
             else if(field==4){draft.tariffEnabled=!draft.tariffEnabled;if(draft.tariffEnabled)draft.sessionTariffKey.clear();}
             else if(field==5)draft.exclusionsAcknowledged=!draft.exclusionsAcknowledged;
@@ -144,6 +247,52 @@ class ElectricitySettingsPanel {
         return text;
     }
    private:
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+    NativeReviewDelivery nativeReviewDelivery_{NativeReviewDomain::Electricity};
+    mutable unsigned reviewMaximum_=0;
+    mutable int nativeReviewWidth_=0;
+    bool nativeReopenRequired_=false;
+    std::optional<NoticeKey> nativeNotice_;
+    std::optional<PanelKey> nativePanelNotice_;
+    NativeElectricityNotice nativeSpecialNotice_=NativeElectricityNotice::None;
+    ElectricityValidationError nativeValidationError_=ElectricityValidationError::None;
+#endif
+    void notice(NoticeKey key){
+        message=i18n::electricityNoticeEnglish(key);
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+        nativeNotice_=key;
+        nativePanelNotice_.reset();
+#endif
+    }
+    void notice(PanelKey key){
+        message=i18n::electricityPanelEnglish(key);
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+        nativePanelNotice_=key;
+        nativeNotice_.reset();
+#endif
+    }
+    void clearNotice(){
+        message.clear();
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+        nativeNotice_.reset();
+        nativePanelNotice_.reset();
+        nativeSpecialNotice_=NativeElectricityNotice::None;
+        nativeValidationError_=ElectricityValidationError::None;
+        saveNotice=nativeReopenRequired_?PreferenceSaveNotice::Rejected:PreferenceSaveNotice::None;
+#endif
+    }
+    void beginReview([[maybe_unused]] bool nativeReview,bool resetLegacyOffset){
+        page=ElectricitySettingsPage::Review;
+        if(resetLegacyOffset)reviewOffset=0;
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+        if(nativeReview){
+            reviewOffset=0;
+            nativeReviewWidth_=0;
+            clearNativeViewport();
+            clearNotice();
+        }
+#endif
+    }
     static std::string effectiveLine(const ElectricityPreferences &p){using Key=i18n::ElectricityContextMessageKey;
         const bool from=p.effectiveFromUtc!=0,through=p.effectiveThroughUtc!=0;
         const auto key=from?(through?Key::EffectiveBoth:Key::EffectiveFrom):(through?Key::EffectiveThrough:Key::EffectiveUnset);
@@ -191,18 +340,17 @@ class ElectricitySettingsPanel {
         return i18n::electricityValueEnglish(key,arguments);
     }
     bool applyInput(){
-        using NoticeKey=i18n::ElectricityNoticeMessageKey;
-        if(inputRejected){message=i18n::electricityNoticeEnglish(NoticeKey::RejectedInput);return false;}
+        if(inputRejected){notice(NoticeKey::RejectedInput);return false;}
         if(field>=6&&field<=11){
-            if(!electricityLabel(input)){message=i18n::electricityNoticeEnglish(NoticeKey::InvalidLabel);return false;}
-            if(field==11&&!input.empty()&&(input.size()!=3||input.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ")!=std::string::npos)){message=i18n::electricityNoticeEnglish(NoticeKey::InvalidCurrency);return false;}
+            if(!electricityLabel(input)){notice(NoticeKey::InvalidLabel);return false;}
+            if(field==11&&!input.empty()&&(input.size()!=3||input.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ")!=std::string::npos)){notice(NoticeKey::InvalidCurrency);return false;}
             std::string *values[]={&draft.country,&draft.region,&draft.supplier,&draft.product,&draft.version,&draft.currency};*values[field-6]=input;return true;
         }
-        if(field==12){std::string normalized;if(!input.empty()&&!canonicalElectricityRate(input,&normalized)){message=i18n::electricityNoticeEnglish(NoticeKey::InvalidRate);return false;}draft.ratePerKwh=normalized;return true;}
+        if(field==12){std::string normalized;if(!input.empty()&&!canonicalElectricityRate(input,&normalized)){notice(NoticeKey::InvalidRate);return false;}draft.ratePerKwh=normalized;return true;}
         uint64_t number=0;const bool negative=field==14&&!input.empty()&&input.front()=='-';const auto digits=negative?input.substr(1):input;
-        if(!unsignedNumber(digits,&number)){message=i18n::electricityNoticeEnglish(NoticeKey::InvalidInteger);return false;}
-        if(field==2||field==3){if(number<500||number>60000){message=i18n::electricityNoticeEnglish(NoticeKey::InvalidInterval);return false;}(field==2?draft.recordIntervalMs:draft.maximumGapMs)=static_cast<unsigned>(number);}
-        else if(field==14){if(number>64800||number%60||(!draft.fixedStandardTime&&number)){message=i18n::electricityNoticeEnglish(NoticeKey::InvalidOffset);return false;}draft.fixedOffsetSeconds=static_cast<int>(number)*(negative?-1:1);}
+        if(!unsignedNumber(digits,&number)){notice(NoticeKey::InvalidInteger);return false;}
+        if(field==2||field==3){if(number<500||number>60000){notice(NoticeKey::InvalidInterval);return false;}(field==2?draft.recordIntervalMs:draft.maximumGapMs)=static_cast<unsigned>(number);}
+        else if(field==14){if(number>64800||number%60||(!draft.fixedStandardTime&&number)){notice(NoticeKey::InvalidOffset);return false;}draft.fixedOffsetSeconds=static_cast<int>(number)*(negative?-1:1);}
         else (field==15?draft.effectiveFromUtc:draft.effectiveThroughUtc)=number;
         return true;
     }

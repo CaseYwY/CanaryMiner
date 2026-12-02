@@ -222,6 +222,8 @@ if(TARGET canary_native_settings_language)
   target_link_libraries(test_preferences_settings PRIVATE canary_native_settings_language)
   add_test(NAME preferences_settings_native_manual_refusals COMMAND $<TARGET_FILE:test_preferences_settings> $<TARGET_FILE:canary_preferences_worker> native-manual-refusals WORKING_DIRECTORY ${R})
   set_tests_properties(preferences_settings_native_manual_refusals PROPERTIES TIMEOUT 60)
+  add_test(NAME preferences_settings_native_electricity_editor COMMAND $<TARGET_FILE:test_preferences_settings> $<TARGET_FILE:canary_preferences_worker> native-electricity-editor WORKING_DIRECTORY ${R})
+  set_tests_properties(preferences_settings_native_electricity_editor PROPERTIES TIMEOUT 60)
 endif()
 add_test(NAME preferences_settings_lost COMMAND $<TARGET_FILE:test_preferences_settings> $<TARGET_FILE:preferences_owner_fixture_1> lost WORKING_DIRECTORY ${R})
 add_test(NAME preferences_settings_cancel COMMAND $<TARGET_FILE:test_preferences_settings> $<TARGET_FILE:preferences_owner_fixture_5> cancel WORKING_DIRECTORY ${R})
@@ -2409,6 +2411,11 @@ if(CANARY_ENABLE_NATIVE_SETTINGS_LANGUAGE)
       $<TARGET_FILE:test_pearl_native_language_cli_host> ${native_language_test_driver}
       --supervisor $<TARGET_FILE:test_native_language_supervisor> --manual-reference-settings)
   set_tests_properties(native_manual_reference_terminal PROPERTIES TIMEOUT 120)
+  add_test(NAME native_electricity_settings_terminal
+    COMMAND ${Python3_EXECUTABLE} -B ${R}/tests/test_native_language_terminal.py
+      $<TARGET_FILE:test_pearl_native_language_cli_host> ${native_language_test_driver}
+      --supervisor $<TARGET_FILE:test_native_language_supervisor> --electricity-settings)
+  set_tests_properties(native_electricity_settings_terminal PROPERTIES TIMEOUT 120)
 endif()
 
 # Exact actual CLI entry, with a test-only caller that records its return before Windows CRT console detachment.

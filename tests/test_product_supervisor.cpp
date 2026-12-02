@@ -1233,8 +1233,17 @@ int testNativeDashboardLogLayout() {
 }
 
 class LanguageDashboardReader final : public DisplaySampleReader {
+    bool trackPowerTime_;
 public:
-    DisplaySampleReading read(size_t, const std::atomic<bool> &) override { return {}; }
+    explicit LanguageDashboardReader(bool trackPowerTime) : trackPowerTime_(trackPowerTime) {}
+    DisplaySampleReading read(size_t, const std::atomic<bool> &) override {
+        DisplaySampleReading reading;
+        if (trackPowerTime_) {
+            // The session can observe a gap at a real host-clock instant without any GPU reader or wattage.
+            reading.powerBegan = reading.powerFinished = displaySampleTime();
+        }
+        return reading;
+    }
 };
 
 class LanguageDashboardFleet final : public WorkerFleet {
@@ -1266,10 +1275,11 @@ public:
 };
 
 enum class ManualReferenceFixture { None, Shown, Suppressed };
+enum class ElectricityFixture { None, Active, Suppressed };
 
 int nativeLanguageDashboard(const std::filesystem::path &directory, const LanguageOverrides &overrides,
                             bool unicodeDevice, bool kryptexHongKong, bool runtimeControls,
-                            ManualReferenceFixture manualReference) {
+                            ManualReferenceFixture manualReference, ElectricityFixture electricity) {
     // Exercise the real dashboard and preference owner with a memory-only fleet and reader.
     const auto state = std::filesystem::absolute(directory);
     const auto languagePath = state / "language-preferences.json";
@@ -1291,6 +1301,11 @@ int nativeLanguageDashboard(const std::filesystem::path &directory, const Langua
         options.manualMarketPreferencesPath = (state / "manual-market-preferences.json").u8string();
         options.manualMarketFactory = makeManualMarketProjector;
         options.noMarket = manualReference == ManualReferenceFixture::Suppressed;
+    }
+    if (electricity != ElectricityFixture::None) {
+        options.electricityPreferencesPath = (state / "electricity-preferences.json").u8string();
+        options.energyFactory = makeSessionEnergyOwner;
+        options.noEnergy = electricity == ElectricityFixture::Suppressed;
     }
     if (runtimeControls) {
         const auto path = state / "runtime-preferences.json";
@@ -1333,10 +1348,10 @@ int nativeLanguageDashboard(const std::filesystem::path &directory, const Langua
             return reading;
         }
     };
-    options.displaySampleFactory = [kryptexHongKong](const std::vector<DisplaySampleTarget> &)
+    options.displaySampleFactory = [kryptexHongKong, electricity](const std::vector<DisplaySampleTarget> &)
         -> std::unique_ptr<DisplaySampleReader> {
         if (kryptexHongKong) return std::make_unique<PlaintextReader>();
-        return std::make_unique<LanguageDashboardReader>();
+        return std::make_unique<LanguageDashboardReader>(electricity != ElectricityFixture::None);
     };
     options.workerFleetFactory = [&launches](const SessionIntent &, SessionToken) {
         return std::make_unique<LanguageDashboardFleet>(launches);
@@ -1362,10 +1377,14 @@ int main(int argc, char **argv) {
             ? ManualReferenceFixture::Shown
             : cli.rest == std::vector<std::string>{"--fixture-manual-reference-no-market"}
                 ? ManualReferenceFixture::Suppressed : ManualReferenceFixture::None;
+        const auto electricity = cli.rest == std::vector<std::string>{"--fixture-electricity"}
+            ? ElectricityFixture::Active
+            : cli.rest == std::vector<std::string>{"--fixture-electricity-no-energy"}
+                ? ElectricityFixture::Suppressed : ElectricityFixture::None;
         if (!cli.rest.empty() && !unicodeDevice && !kryptexHongKong && !runtimeControls &&
-            manualReference == ManualReferenceFixture::None) return 85;
+            manualReference == ManualReferenceFixture::None && electricity == ElectricityFixture::None) return 85;
         return nativeLanguageDashboard(std::filesystem::u8path(argv[2]), cli.ov.presentation,
-                                       unicodeDevice, kryptexHongKong, runtimeControls, manualReference);
+                                       unicodeDevice, kryptexHongKong, runtimeControls, manualReference, electricity);
     }
 #endif
     if(argc==2&&std::string(argv[1])=="--market-reference-bridge-test"){

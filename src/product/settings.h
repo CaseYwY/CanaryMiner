@@ -54,6 +54,7 @@ class SettingsPanel {
     DisplaySaveNotice displaySaveNotice = DisplaySaveNotice::None;
     bool runtimeLoadUnavailable = false;
     bool manualLoadUnavailable = false;
+    bool electricityLoadUnavailable = false;
     bool gameLoadUnavailable = false;
     bool poolLoadUnavailable = false;
 #endif
@@ -86,6 +87,7 @@ class SettingsPanel {
         displaySaveNotice = DisplaySaveNotice::None;
         runtimeLoadUnavailable = false;
         manualLoadUnavailable = false;
+        electricityLoadUnavailable = false;
         gameLoadUnavailable = false;
         poolLoadUnavailable = false;
 #endif
@@ -109,12 +111,14 @@ class SettingsPanel {
     uint64_t nativeReviewFrameMarker() const {
         if (poolSecurity.visible) return poolSecurity.nativeMigrationFrameMarker();
         if (manual.visible) return manual.nativeReviewFrameMarker();
+        if (electricity.visible) return electricity.nativeReviewFrameMarker();
         if (runtime.visible && nativeRuntimeSettingsSection(runtime.section())) return runtime.nativeReviewFrameMarker();
         return 0;
     }
     void observeNativeReviewFrame(uint64_t marker, int columns, int rows) {
         if (poolSecurity.visible) poolSecurity.observeNativeMigrationFrame(marker, columns, rows);
         else if (manual.visible) manual.observeNativeReviewFrame(marker, columns, rows);
+        else if (electricity.visible) electricity.observeNativeReviewFrame(marker, columns, rows);
         else if (runtime.visible && nativeRuntimeSettingsSection(runtime.section()))
             runtime.observeNativeReviewFrame(marker, columns, rows);
     }
@@ -180,7 +184,12 @@ class SettingsPanel {
         if(energyReview.visible){updateEnergyReview();return energyReview.key(key,energyAccess)==EnergyReviewResult::Quit?SettingsResult::Quit:SettingsResult::None;}
         if(tariff.visible)return tariff.key(key,tariffSave,nowUtc)==TariffSettingsResult::Quit?SettingsResult::Quit:SettingsResult::None;
         if(credit.visible){updateCreditReview();return credit.key(key,creditAccess)==CreditReviewResult::Quit?SettingsResult::Quit:SettingsResult::None;}
-        if (electricity.visible) return electricity.key(key,electricitySave,nowUtc) == ElectricitySettingsResult::Quit ? SettingsResult::Quit : SettingsResult::None;
+        if (electricity.visible) {
+            const bool localized = nativeReview();
+            const auto result = electricity.key(key, electricitySave, nowUtc, localized);
+            if (localized && result == ElectricitySettingsResult::Close) message.clear();
+            return result == ElectricitySettingsResult::Quit ? SettingsResult::Quit : SettingsResult::None;
+        }
         if (manual.visible) {
             const bool localized = nativeReview();
             const auto result = manual.key(key, manualSave, nowUtc, localized);
@@ -345,7 +354,16 @@ class SettingsPanel {
         if(energyReview.visible)return energyReview.render(columns,rows,color);
         if(tariff.visible)return tariff.render(columns,rows,color);
         if(credit.visible)return credit.render(columns,rows,color);
-        if (electricity.visible) return electricity.render(columns,rows,color);
+        if (electricity.visible) {
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+            if (chinese) {
+                if (auto localized = electricity.renderNative(columns, rows, color, presentation->requested))
+                    return std::move(*localized);
+            }
+            electricity.clearNativeViewport();
+#endif
+            return electricity.render(columns, rows, color);
+        }
         if (manual.visible) {
 #if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
             if (chinese) {
