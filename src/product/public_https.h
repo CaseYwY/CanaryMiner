@@ -59,6 +59,7 @@ struct PublicHttpsLimits {
     std::chrono::steady_clock::time_point parentDeadline = std::chrono::steady_clock::time_point::max();
     // Parent only. Classifies a verified reply before cancellation or expiry discards its payload.
     bool (*isProviderStop)(PublicFeed,const PublicJsonResponse &) noexcept = nullptr;
+    bool requestObservationClock = false;  // Dashboard closing Pearl tip only.
 };
 enum class PublicHttpsStatus {
     Ok, Unavailable, InvalidRequest, Busy, Cancelled, Timeout, DestinationBlocked,
@@ -81,7 +82,13 @@ struct PublicJsonResponse {
     unsigned retryAfterSeconds = 0;
     std::optional<PublicAssetEvidence> assetEvidence{};  // parent-side evidence, outside the helper wire protocol
     bool providerStopObserved = false;  // parent-only fact retained without a canceled or expired payload
+    std::optional<uint64_t> observedMonoMs{};  // helper's original validation time, local to this boot
 };
+
+inline uint64_t publicObservationMonoMs(std::chrono::steady_clock::time_point time) {
+    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(time.time_since_epoch()).count();
+    return ms < 0 ? 0 : static_cast<uint64_t>(ms);
+}
 
 // No DNS, sockets or side effects. Conservative public-address and bounded JSON contracts.
 bool publicFeedUrl(const PublicJsonRequest &request, std::string *url);

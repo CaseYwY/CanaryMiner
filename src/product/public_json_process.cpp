@@ -62,26 +62,37 @@ bool validResponse(const PublicJsonResponse &r, size_t limit) {
 }
 }  // namespace
 
-bool encodePublicJsonResponse(const PublicJsonResponse &r, std::string *wire) {
-    if (!wire || !validResponse(r, 1024 * 1024)) return false;
-    *wire = "CMJSON1 " + std::to_string(static_cast<unsigned>(r.status)) + " " + std::to_string(r.httpStatus) + " " +
-        std::to_string(r.observedUtc) + " " + std::to_string(r.retryAfterSeconds) + " " + std::to_string(r.body.size()) + "\n" + r.body;
+bool encodePublicJsonResponse(const PublicJsonResponse &r, std::string *wire, bool requestObservationClock) {
+    const bool stamped = requestObservationClock && r.status == PublicHttpsStatus::Ok;
+    if (!wire || r.observedMonoMs.has_value() != stamped || !validResponse(r, 1024 * 1024)) return false;
+    *wire = (stamped ? "CMJSON2 " : "CMJSON1 ") + std::to_string(static_cast<unsigned>(r.status)) + " " +
+        std::to_string(r.httpStatus) + " " + std::to_string(r.observedUtc) + " " + std::to_string(r.retryAfterSeconds) +
+        " " + std::to_string(r.body.size()) + (stamped ? " " + std::to_string(*r.observedMonoMs) : "") + "\n" + r.body;
     return true;
 }
-bool decodePublicJsonResponse(const std::string &wire, size_t limit, PublicJsonResponse *response) {
+bool decodePublicJsonResponse(const std::string &wire, size_t limit, PublicJsonResponse *response, bool requestObservationClock) {
     if (!response || !limit || limit > 1024 * 1024 || wire.size() > limit + kWireHeader) return false;
     const auto end = wire.find('\n');
     if (end == std::string::npos || end > kWireHeader) return false;
     std::istringstream header(wire.substr(0, end));
     header.imbue(std::locale::classic());
     std::string magic, fields[5], extra;
-    if (!(header >> magic >> fields[0] >> fields[1] >> fields[2] >> fields[3] >> fields[4]) || magic != "CMJSON1" || header >> extra) return false;
+    if (!(header >> magic >> fields[0] >> fields[1] >> fields[2] >> fields[3] >> fields[4])) return false;
     uint64_t n[5] = {};
     for (unsigned i = 0; i < 5; ++i) if (!integer(fields[i], &n[i])) return false;
     if (!wireStatus(n[0]) || n[1] > 599 || n[3] > maxPublicRetryAfterSeconds || n[4] > limit || n[4] != wire.size() - end - 1)
         return false;
     PublicJsonResponse r;
     r.status = static_cast<PublicHttpsStatus>(n[0]); r.httpStatus = static_cast<long>(n[1]); r.observedUtc = n[2];
+    if (requestObservationClock && r.status == PublicHttpsStatus::Ok) {
+        uint64_t stamp = 0;
+        if (magic != "CMJSON2" || !(header >> extra) || !integer(extra, &stamp)) return false;
+        const std::string canonical = "CMJSON2 " + fields[0] + " " + fields[1] + " " + fields[2] + " " +
+            fields[3] + " " + fields[4] + " " + extra;
+        if (wire.compare(0, end, canonical) != 0) return false;
+        r.observedMonoMs = stamp;
+    } else if (magic != "CMJSON1") return false;
+    if (header >> extra) return false;
     r.retryAfterSeconds = static_cast<unsigned>(n[3]); r.body = wire.substr(end + 1);
     if (!validResponse(r, limit)) return false;
     *response = std::move(r); return true;
@@ -323,7 +334,8 @@ PublicJsonResponse PublicJsonProcessClient::get(const PublicJsonRequest &request
     if (impl_->busy.test_and_set()) { response.status = PublicHttpsStatus::Busy; return response; }
     struct Busy { Impl *p; ~Busy() { p->busy.clear(); } } busy{impl_.get()};
     std::string ignored;
-    if (!publicFeedUrl(request, &ignored) || (!limits.dnsServer.empty() && !validPublicDnsServer(limits.dnsServer)) ||
+    if (!publicFeedUrl(request, &ignored) || (limits.requestObservationClock && request.feed != PublicFeed::PearlMainnetTip) ||
+        (!limits.dnsServer.empty() && !validPublicDnsServer(limits.dnsServer)) ||
         limits.totalMs < 50 || limits.totalMs > 60000 || !limits.connectMs || limits.connectMs > limits.totalMs ||
         !limits.bodyBytes || limits.bodyBytes > 1024 * 1024 || limits.headerBytes < 64 || limits.headerBytes > 32768) {
         response.status = PublicHttpsStatus::InvalidRequest; return response;
@@ -354,9 +366,11 @@ PublicJsonResponse PublicJsonProcessClient::get(const PublicJsonRequest &request
             args.insert(args.end(), {page.product, std::string(1, page.region), std::to_string(page.page)});
         }
         if (!limits.dnsServer.empty()) args.push_back(limits.dnsServer);
+        if (limits.requestObservationClock) args.emplace_back(publicObservationClockArg);
         response.status = Impl::reserve(impl_.get());
         if (response.status != PublicHttpsStatus::Ok) return response;
         response = {};
+        const auto dispatched = std::chrono::steady_clock::now();
         if (!impl_->start(args, cancel, deadline)) {
             if (cancel.load()) response.status = PublicHttpsStatus::Cancelled;
             else if (nativeProcessUnresolved() || impl_->admission.invalidated()) response.status = PublicHttpsStatus::Unreaped;
@@ -378,8 +392,18 @@ PublicJsonResponse PublicJsonProcessClient::get(const PublicJsonRequest &request
                     if (!impl_->read(&wire, limit)) return response;
                     if (before == wire.size()) break;
                 }
-                if (!ok || !decodePublicJsonResponse(wire, limits.bodyBytes, &response) ||
+                // A legacy success can still carry a provider pause. Keep that metadata while refusing its payload.
+                const bool stampedWire = limits.requestObservationClock && wire.compare(0, 7, "CMJSON2") == 0;
+                if (!ok || !decodePublicJsonResponse(wire, limits.bodyBytes, &response, stampedWire) ||
                     !helperWireStatus(static_cast<unsigned>(response.status))) return PublicJsonResponse{};
+                if (limits.requestObservationClock && response.status == PublicHttpsStatus::Ok &&
+                    (!response.observedMonoMs || *response.observedMonoMs < publicObservationMonoMs(dispatched) ||
+                     *response.observedMonoMs > publicObservationMonoMs(std::chrono::steady_clock::now()))) {
+                    response.status = PublicHttpsStatus::InvalidObservationTime;
+                    response.body.clear();
+                    response.observedUtc = 0;
+                    response.observedMonoMs.reset();
+                }
                 const bool providerStop = limits.isProviderStop && limits.isProviderStop(request.feed,response);
                 const bool cancelled = cancel.load();
                 if (cancelled || std::chrono::steady_clock::now() >= deadline) {

@@ -129,6 +129,9 @@ int main() {
     std::atomic<bool> cancel{true};
     CHECK(client.get({}, cancel).status == PublicHttpsStatus::Cancelled);
     cancel = false;
+    PublicHttpsLimits clockLimits;
+    clockLimits.requestObservationClock = true;
+    CHECK(client.get({}, cancel, clockLimits).status == PublicHttpsStatus::InvalidRequest);
     CHECK(client.get({}, cancel, {0, 100}).status == PublicHttpsStatus::InvalidRequest);
     CHECK(client.get({}, cancel, {100, 50}).status == PublicHttpsStatus::InvalidRequest);
     CHECK(client.get({}, cancel, {100, 60001}).status == PublicHttpsStatus::InvalidRequest);

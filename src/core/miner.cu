@@ -1545,7 +1545,7 @@ int main(int argc, char **argv) {
             so.marketReferenceFactory = installedPublicTickerFactory(module, launch);
             if (launch.dashboard && !launch.suppressed && so.runtimeContext.effective.publicRewardRequested && publicRewardArg)
                 so.rewardReferenceFactory = installedMarketRewardFactory(module, so.runtimeContext.effective.rewardRefreshSeconds,
-                                                                        launch.dnsServer);
+                    so.runtimeContext.effective.rewardMaxObservationAgeSeconds, launch.dnsServer);
         }
         so.electricityPreferencesPath = (std::filesystem::u8path(cfg.stateDir) / "electricity-preferences.json").u8string();
         so.energyFactory = makeSessionEnergyOwner;

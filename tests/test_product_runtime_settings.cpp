@@ -102,21 +102,25 @@ static void storeTests(const std::filesystem::path &directory) {
     CHECK(parseRuntimePreferences("{\"schema_version\":1}", &value, &error) && value.workWaitMs == 0 && value.historyEnabled &&
           !value.economicModeRequested && !value.publicTickersRequested && value.marketRefresh == MarketRefresh{} &&
           value.economicMarketTiming == EconomicMarketTiming{} && !value.publicMarketCloudflareDoh &&
-          !value.publicRewardRequested && value.rewardRefreshSeconds == 300);
+          !value.publicRewardRequested && value.rewardRefreshSeconds == 300 && value.rewardMaxObservationAgeSeconds == 120);
     CHECK(value.marketRefresh.maxAttempts == 3 && value.marketRefresh.maxObservationAgeSeconds == 120);
-    for (unsigned age : {1u, 120u, 86400u}) {
-        const auto json = "{\"schema_version\":1,\"public_market_max_observation_age_seconds\":" + std::to_string(age) + "}";
-        CHECK(parseRuntimePreferences(json, &value, &error) && value.marketRefresh.maxObservationAgeSeconds == age);
-        const auto saved = runtimePreferencesJson(value);
-        CHECK((saved.find("public_market_max_observation_age_seconds") != std::string::npos) == (age != 120));
-        RuntimePreferences restored;
-        CHECK(parseRuntimePreferences(saved, &restored, &error) && restored == value);
-    }
-    for (const auto invalid : {"0", "86401", "-1", "1.5", "true", "\"120\"", "null", "18446744073709551615",
-                               "1,\"public_market_max_observation_age_seconds\":120"}) {
+    for (const std::string key : {"public_market_max_observation_age_seconds", "public_reward_max_observation_age_seconds"}) {
+        const auto prefix = "{\"schema_version\":1,\"" + key + "\":";
+        const bool reward = key == "public_reward_max_observation_age_seconds";
+        for (unsigned age : {1u, 120u, 86400u}) {
+            CHECK(parseRuntimePreferences(prefix + std::to_string(age) + "}", &value, &error));
+            CHECK(value.marketRefresh.maxObservationAgeSeconds == (reward ? 120 : age));
+            CHECK(value.rewardMaxObservationAgeSeconds == (reward ? age : 120));
+            CHECK(!value.publicRewardRequested && !value.economicModeRequested);
+            const auto saved = runtimePreferencesJson(value);
+            CHECK((saved.find(key) != std::string::npos) == (age != 120));
+            RuntimePreferences restored;
+            CHECK(parseRuntimePreferences(saved, &restored, &error) && restored == value);
+        }
         const auto prior = value;
-        const auto json = std::string("{\"schema_version\":1,\"public_market_max_observation_age_seconds\":") + invalid + "}";
-        CHECK(!parseRuntimePreferences(json, &value, &error) && value == prior);
+        for (const auto invalid : {"0", "86401", "-1", "1.5", "true", "\"120\"", "null", "18446744073709551615"})
+            CHECK(!parseRuntimePreferences(prefix + invalid + "}", &value, &error) && value == prior);
+        CHECK(!parseRuntimePreferences(prefix + "1,\"" + key + "\":120}", &value, &error) && value == prior);
     }
     for (unsigned attempts = 1; attempts <= 5; ++attempts) {
         const auto json = "{\"schema_version\":1,\"public_market_max_attempts\":" + std::to_string(attempts) + "}";
@@ -201,7 +205,8 @@ static void storeTests(const std::filesystem::path &directory) {
     std::filesystem::permissions(legacyPath, std::filesystem::perms::owner_read);
     RuntimePreferencesStore legacyStore(legacyPath);
     RuntimePreferences migrated;
-    CHECK(legacyStore.load(&migrated, &error) && migrated == value && migrated.marketRefresh.maxObservationAgeSeconds == 120);
+    CHECK(legacyStore.load(&migrated, &error) && migrated == value && migrated.marketRefresh.maxObservationAgeSeconds == 120 &&
+          migrated.rewardMaxObservationAgeSeconds == 120);
     {
         std::ifstream original(legacyPath, std::ios::binary);
         CHECK(std::string(std::istreambuf_iterator<char>(original), {}) == legacy);
@@ -209,6 +214,7 @@ static void storeTests(const std::filesystem::path &directory) {
     CHECK(!std::filesystem::exists(directory / "read-only-v1-runtime.json.lock"));
     std::filesystem::permissions(legacyPath, std::filesystem::perms::owner_write, std::filesystem::perm_options::add);
     value.marketRefresh.maxObservationAgeSeconds = 86400;
+    value.rewardMaxObservationAgeSeconds = 43;
     CHECK(store.save(value, &error));
     auto invalidRefresh = value;
     invalidRefresh.marketRefresh.hourSeconds = 0;
@@ -223,19 +229,23 @@ static void storeTests(const std::filesystem::path &directory) {
     invalidTiming.rewardRefreshSeconds = 59;
     CHECK(!store.save(invalidTiming, &error));
     invalidTiming = value;
+    invalidTiming.rewardMaxObservationAgeSeconds = 86401;
+    CHECK(!store.save(invalidTiming, &error));
+    invalidTiming = value;
     invalidTiming.economicMarketTiming.lookbackMinutes = 720;
     CHECK(!store.save(invalidTiming, &error));
     RuntimePreferencesStore second(path);
     RuntimePreferences loaded;
     CHECK(second.load(&loaded, &error) && loaded == value);
     CHECK(loaded.economicModeRequested && loaded.publicTickersRequested && loaded.publicMarketCloudflareDoh &&
-          loaded.publicRewardRequested && loaded.rewardRefreshSeconds == 86400);
+          loaded.publicRewardRequested && loaded.rewardRefreshSeconds == 86400 && loaded.rewardMaxObservationAgeSeconds == 43);
     value.workWaitMs = 50;
     value.economicModeRequested = false;
     value.publicTickersRequested = false;
     value.publicMarketCloudflareDoh = false;
     value.publicRewardRequested = false;
     value.rewardRefreshSeconds = 300;
+    value.rewardMaxObservationAgeSeconds = 120;
     value.marketRefresh = {};
     value.economicMarketTiming = {};
     CHECK(store.save(value, &error));
@@ -245,6 +255,7 @@ static void storeTests(const std::filesystem::path &directory) {
     CHECK(runtimePreferencesJson(loaded).find("public_tickers_requested") == std::string::npos);
     CHECK(runtimePreferencesJson(loaded).find("public_reward_requested") == std::string::npos);
     CHECK(runtimePreferencesJson(loaded).find("public_reward_refresh_seconds") == std::string::npos);
+    CHECK(runtimePreferencesJson(loaded).find("public_reward_max_observation_age_seconds") == std::string::npos);
     CHECK(runtimePreferencesJson(loaded).find("public_market_cloudflare_doh") == std::string::npos);
     CHECK(runtimePreferencesJson(loaded).find("public_quote_refresh_seconds") == std::string::npos);
     CHECK(runtimePreferencesJson(loaded).find("public_hour_refresh_seconds") == std::string::npos);
@@ -494,6 +505,8 @@ static void publicRewardTests(const std::filesystem::path &directory) {
     RuntimeContext context;
     context.cliNoMarket = true;
     const auto path = directory / "subsidy-runtime.json";
+    context.running = true;
+    context.effective.rewardMaxObservationAgeSeconds = 89;
     RuntimePreferencesStore store(path);
     openRuntimeControls(&root, &store, context);
     auto &panel = root.runtime;
@@ -513,21 +526,54 @@ static void publicRewardTests(const std::filesystem::path &directory) {
         panel.key(27, save);
     }
     edit("60");
+    panel.key(kKeyDown, save);
+    panel.key('\r', save);
+    CHECK(panel.render(90, 18, ColorLevel::None).find("index update must be within 30 minutes") != std::string::npos);
+    panel.key(27, save);
+    for (const auto *invalid : {"0", "86401", "1.5", "-1", "1x"}) {
+        edit(invalid);
+        CHECK(panel.page == RuntimeSettingsPage::EditRefresh && panel.message == "Enter 1 to 86400 s.");
+        CHECK(panel.draft.rewardMaxObservationAgeSeconds == 120);
+        panel.key(27, save);
+    }
+    edit("1");
+    const auto compact = panel.render(30, 12, ColorLevel::None);
+    CHECK(compact.find("> Max age 1s") != std::string::npos && compact.find("Run age 89s") != std::string::npos);
+    CHECK(compact.find("--allow-public-reward") != std::string::npos && compact.find("Polling unavailable") != std::string::npos);
+    for (bool suppressed : {false, true}) {
+        panel.context.cliNoMarket = suppressed;
+        std::string narrow = panel.render(20, 12, ColorLevel::None);
+        narrow.erase(std::remove(narrow.begin(), narrow.end(), '\n'), narrow.end());
+        CHECK(narrow.find("--allow-public-reward") != std::string::npos && narrow.find("--no-market") != std::string::npos);
+        CHECK(narrow.find("Polling unavailable") != std::string::npos && narrow.find("Run age 89s") != std::string::npos);
+    }
     panel.key('v', save);
     const auto review = panel.render(90, 18, ColorLevel::None);
     CHECK(review.find("Request off -> on") != std::string::npos && review.find("Refresh 300 -> 60 s") != std::string::npos);
+    CHECK(review.find("Maximum observation age 120 -> 1 s") != std::string::npos);
+    CHECK(panel.render(30, 12, ColorLevel::None).find("Age 120>1s") != std::string::npos);
     CHECK(review.find("--allow-public-reward") != std::string::npos && review.find("--no-market") != std::string::npos);
     CHECK(!std::filesystem::exists(path) && !panel.context.effective.publicRewardRequested);
     panel.key('\r', save);
     RuntimePreferences loaded;
     CHECK(store.load(&loaded, nullptr) && loaded == panel.active && loaded.publicRewardRequested && loaded.rewardRefreshSeconds == 60);
-    CHECK(!loaded.economicModeRequested && !loaded.publicTickersRequested && !panel.dirty());
+    CHECK(loaded.rewardMaxObservationAgeSeconds == 1 && panel.context.effective.rewardMaxObservationAgeSeconds == 89);
+    CHECK(loaded.marketRefresh.maxObservationAgeSeconds == 120 && !loaded.economicModeRequested && !loaded.publicTickersRequested && !panel.dirty());
+    edit("86400");
+    CHECK(panel.draft.rewardMaxObservationAgeSeconds == 86400);
+    panel.key(kKeyUp, save);
     edit("86400");
     CHECK(panel.draft.rewardRefreshSeconds == 86400);
     panel.key(27, save);
     CHECK(panel.key('d', save) == RuntimeSettingsResult::Close);
     openRuntimeControls(&root, &store, context);
     CHECK(panel.active == loaded && !panel.dirty());
+    panel.key(kKeyBackTab, save);
+    edit("120");
+    panel.key('v', save);
+    panel.key('\r', save);
+    CHECK(store.load(&loaded, nullptr) && loaded.rewardMaxObservationAgeSeconds == 120 && loaded.publicRewardRequested);
+    CHECK(runtimePreferencesJson(loaded).find("public_reward_max_observation_age_seconds") == std::string::npos);
 }
 
 static void independentTargets(const std::filesystem::path &directory) {

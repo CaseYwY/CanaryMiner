@@ -15,7 +15,7 @@ using market_detail::marketSampleClockContinuous;
 struct RewardSnapshot {
     std::optional<PearlSubsidyObservation> sample;
     MarketSampleClock completed{};
-    uint64_t observedUtc = 0;
+    MarketSampleClock observed{};
     std::string problem = "awaiting Blockbook sample";
     std::string providerDelay;
 };
@@ -26,10 +26,19 @@ bool providerPause(PublicFeed, const PublicJsonResponse &reply) noexcept {
 
 struct RewardClockFault {};
 
+bool rewardTimestampExpired(uint64_t timestampUtc, uint64_t limitSeconds, const MarketSampleClock &observed,
+                            const MarketSampleClock &now) {
+    const auto ageAtObservation = observed.second - timestampUtc;
+    return now.second - timestampUtc > limitSeconds ||
+           now.first - observed.first > (limitSeconds - ageAtObservation) * 1000;
+}
+
 class RewardRuntime final : public MarketReferenceSink {
 public:
-    RewardRuntime(MarketFetch fetch, unsigned refreshSeconds, std::string dnsServer, MarketClock clock)
-        : fetch_(std::move(fetch)), refreshSeconds_(refreshSeconds), dnsServer_(std::move(dnsServer)), clock_(std::move(clock)) {}
+    RewardRuntime(MarketFetch fetch, unsigned refreshSeconds, unsigned maxObservationAgeSeconds, std::string dnsServer,
+                  MarketClock clock)
+        : fetch_(std::move(fetch)), refreshSeconds_(refreshSeconds), maxObservationAgeSeconds_(maxObservationAgeSeconds),
+          dnsServer_(std::move(dnsServer)), clock_(std::move(clock)) {}
 
     ~RewardRuntime() override { stop(); }
 
@@ -37,6 +46,7 @@ public:
         if (attempted_) return false;
         attempted_ = true;
         if (cancel_ || !generation || !fetch_ || !clock_ || !validRewardRefreshSeconds(refreshSeconds_) ||
+            !validMarketObservationAgeSeconds(maxObservationAgeSeconds_) ||
             (!dnsServer_.empty() && !validPublicDnsServer(dnsServer_)) || !lifetime_.begin()) return false;
         try {
             const auto initial = clock_();
@@ -62,12 +72,12 @@ public:
         else if (terminalError) problem = terminalError;
         else if (!lifetime_.current()) problem = "helper ownership uncertain";
         else if (sample) {
-            const auto maxAgeMs = MarketFreshnessPolicy{}.maxObservationAgeMs;
-            if (!marketSampleClockContinuous(snapshot.completed, snapshot.completed, {mono, utc}))
+            const MarketSampleClock now{mono, utc};
+            if (!marketSampleClockContinuous(snapshot.completed, snapshot.completed, now))
                 problem = "invalid observation clock";
-            else if (utc - snapshot.observedUtc > maxAgeMs / 1000 || mono - snapshot.completed.first > maxAgeMs)
+            else if (rewardTimestampExpired(snapshot.observed.second, maxObservationAgeSeconds_, snapshot.observed, now))
                 problem = "stale Blockbook observation";
-            else if (utc - sample->indexUpdateUtc > maxRewardIndexAgeSeconds)
+            else if (rewardTimestampExpired(sample->indexUpdateUtc, maxRewardIndexAgeSeconds, snapshot.observed, now))
                 problem = "stale Blockbook index";
         }
         if (!problem.empty()) {
@@ -76,7 +86,7 @@ public:
             view.lines.push_back("Next block subsidy: " + formatPearlSubsidy(sample->nextBlockGrains) +
                                  " PRL | next height " + std::to_string(sample->tipHeight + 1));
             view.lines.emplace_back("Blockbook Pearl mainnet | tip/hash/tip verified | excluding fees");
-            view.lines.push_back("Closing observation UTC: " + std::to_string(snapshot.observedUtc) +
+            view.lines.push_back("Closing observation UTC: " + std::to_string(snapshot.observed.second) +
                                  " | index update UTC: " + std::to_string(sample->indexUpdateUtc));
         }
         if (!cancel_ && !terminalError && !snapshot.providerDelay.empty()) view.lines.push_back(std::move(snapshot.providerDelay));
@@ -125,6 +135,7 @@ private:
                 PublicHttpsLimits limits;
                 limits.dnsServer = dnsServer_;
                 limits.isProviderStop = providerPause;
+                limits.requestObservationClock = true;
                 unsigned retryAfter = 0;
                 bool ownershipFault = false, ambiguousDelay = false;
                 long httpStatus = 0;
@@ -158,7 +169,8 @@ private:
                         problem = assessMarketReward(capture, next.completed.second, sample);
                         if (!problem) {
                             next.sample = std::move(sample);
-                            next.observedUtc = capture.receipts.back().response.observedUtc;
+                            const auto &closing = capture.receipts.back().response;
+                            next.observed = {*closing.observedMonoMs, closing.observedUtc};
                         }
                     }
                 }
@@ -190,6 +202,7 @@ private:
 
     const MarketFetch fetch_;
     const unsigned refreshSeconds_;
+    const unsigned maxObservationAgeSeconds_;
     const std::string dnsServer_;
     const MarketClock clock_;
     NativeProcessLifetime lifetime_;
@@ -204,8 +217,9 @@ private:
 }  // namespace
 
 std::unique_ptr<MarketReferenceSink> makeMarketRewardRuntime(MarketFetch fetch, unsigned refreshSeconds,
-        std::string dnsServer, MarketClock clock) {
-    return std::make_unique<RewardRuntime>(std::move(fetch), refreshSeconds, std::move(dnsServer), std::move(clock));
+        unsigned maxObservationAgeSeconds, std::string dnsServer, MarketClock clock) {
+    return std::make_unique<RewardRuntime>(std::move(fetch), refreshSeconds, maxObservationAgeSeconds,
+                                           std::move(dnsServer), std::move(clock));
 }
 
 }  // namespace om

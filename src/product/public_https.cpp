@@ -290,7 +290,8 @@ PublicJsonResponse PublicJsonClient::get(const PublicJsonRequest &request, const
     struct Busy { Impl *value; ~Busy() { value->busy.clear(); } } busy{impl_.get()};
     PublicJsonResponse response;
     std::string url;
-    if (!publicFeedUrl(request, &url) || (!limits.dnsServer.empty() && !validPublicDnsServer(limits.dnsServer)) ||
+    if (!publicFeedUrl(request, &url) || (limits.requestObservationClock && request.feed != PublicFeed::PearlMainnetTip) ||
+        (!limits.dnsServer.empty() && !validPublicDnsServer(limits.dnsServer)) ||
         limits.totalMs < 50 || limits.totalMs > 60000 || !limits.connectMs || limits.connectMs > limits.totalMs ||
         !limits.bodyBytes || limits.bodyBytes > 1024 * 1024 || limits.headerBytes < 64 || limits.headerBytes > 32 * 1024) {
         response.status = PublicHttpsStatus::InvalidRequest; return response;
@@ -399,10 +400,16 @@ PublicJsonResponse PublicJsonClient::get(const PublicJsonRequest &request, const
         if (t.response.status == PublicHttpsStatus::Ok && !boundedPublicJson(t.response.body)) t.response.status = PublicHttpsStatus::InvalidJson;
         if (cancel.load()) t.response.status = PublicHttpsStatus::Cancelled;
         else if (std::chrono::steady_clock::now() >= deadline) t.response.status = PublicHttpsStatus::Timeout;
+        if (t.response.status == PublicHttpsStatus::Ok && limits.requestObservationClock)
+            t.response.observedMonoMs = publicObservationMonoMs(std::chrono::steady_clock::now());
         t.response.observedUtc = utcNow();
         if (t.response.status == PublicHttpsStatus::Ok && (!startedUtc || t.response.observedUtc < startedUtc || t.response.observedUtc > 253402300799ULL))
             t.response.status = PublicHttpsStatus::InvalidObservationTime;
-        if (t.response.status != PublicHttpsStatus::Ok) { t.response.body.clear(); t.response.observedUtc = 0; }
+        if (t.response.status != PublicHttpsStatus::Ok) {
+            t.response.body.clear();
+            t.response.observedUtc = 0;
+            t.response.observedMonoMs.reset();
+        }
 #ifdef CANARY_HTTPS_TESTING
         if (diagnostic[0]) std::fprintf(stderr, "fixture TLS diagnostic: %s\n", diagnostic);
 #endif

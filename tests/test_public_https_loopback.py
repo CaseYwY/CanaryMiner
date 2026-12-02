@@ -282,6 +282,10 @@ def main():
                                  ("/deep-json", "invalid-json"), ("/truncated", "network"), ("/slow-header", "timeout"), ("/slow-body", "timeout")):
                 case(server, path, status)
             case(server, "/rate-limit", "http-status", retry=3600)
+            for path, expected, scenario in (("/ok", "ok", 1), ("/http-error", "http-status", 4)):
+                if helper:
+                    (root / "reward-clock-scenario").write_text(f"{server.server_address[1]} {scenario}", encoding="ascii")
+                case(server, path, expected, mode="reward-clock")
             for scenario, delay in enumerate((19, 19, 19, 0, 3600, 3600, 3600, 3600, 30, 19, 3600, 19), 1):
                 case(server, f"/retry-{scenario}", "http-status", retry=delay)
             case(server, "/slow-header", "cancelled", mode="cancel")

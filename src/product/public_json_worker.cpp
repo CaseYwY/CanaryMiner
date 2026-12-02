@@ -22,10 +22,12 @@ int main(int argc, char **argv) {
     if (n[0] > static_cast<unsigned>(om::PublicFeed::MexcPearlPair) || n[1] > INT64_MAX ||
         n[2] > INT64_MAX || n[3] > 60000 || n[4] > 60000 || n[5] > 1024 * 1024 || n[6] > 32768) return 2;
     const auto feed = static_cast<om::PublicFeed>(n[0]);
+    const bool requestClock = feed == om::PublicFeed::PearlMainnetTip && argv[argc - 1] == om::publicObservationClockArg;
+    const int requestArgc = argc - (requestClock ? 1 : 0);
     const bool octopus = feed == om::PublicFeed::OctopusUnitRates || feed == om::PublicFeed::OctopusStandingCharges;
     const int resolver = octopus ? 11 : 8;
-    if (argc != resolver && argc != resolver + 1) return 2;
-    if (argc == resolver + 1 && !om::validPublicDnsServer(argv[resolver])) return 2;
+    if (requestArgc != resolver && requestArgc != resolver + 1) return 2;
+    if (requestArgc == resolver + 1 && !om::validPublicDnsServer(argv[resolver])) return 2;
 #if defined(_WIN32)
     if (_setmode(_fileno(stdout), _O_BINARY) == -1) return 2;
 #endif
@@ -48,10 +50,11 @@ int main(int argc, char **argv) {
         request.blockHeight = static_cast<uint32_t>(n[1]);
         request.fromUtc = 0;
     }
-    auto response = client.get(request, cancel,
-        {static_cast<unsigned>(n[3]), static_cast<unsigned>(n[4]), static_cast<size_t>(n[5]), static_cast<size_t>(n[6]),
-         argc == resolver + 1 ? argv[resolver] : ""});
+    om::PublicHttpsLimits limits{static_cast<unsigned>(n[3]), static_cast<unsigned>(n[4]), static_cast<size_t>(n[5]),
+                                 static_cast<size_t>(n[6]), requestArgc == resolver + 1 ? argv[resolver] : ""};
+    limits.requestObservationClock = requestClock;
+    auto response = client.get(request, cancel, limits);
     std::string wire;
-    if (!om::encodePublicJsonResponse(response, &wire)) return 2;
+    if (!om::encodePublicJsonResponse(response, &wire, requestClock)) return 2;
     return std::fwrite(wire.data(), 1, wire.size(), stdout) == wire.size() && std::fflush(stdout) == 0 ? 0 : 2;
 }

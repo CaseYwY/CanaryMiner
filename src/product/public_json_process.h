@@ -24,7 +24,9 @@ class PublicJsonProcessClient {
 };
 
 // Bounded versioned IPC, separate from provider JSON. No arbitrary text is emitted in error responses.
-bool encodePublicJsonResponse(const PublicJsonResponse &response, std::string *wire);
-bool decodePublicJsonResponse(const std::string &wire, size_t bodyLimit, PublicJsonResponse *response);
+inline constexpr std::string_view publicObservationClockArg = "--observation-clock";
+bool encodePublicJsonResponse(const PublicJsonResponse &response, std::string *wire, bool requestObservationClock = false);
+bool decodePublicJsonResponse(const std::string &wire, size_t bodyLimit, PublicJsonResponse *response,
+                             bool requestObservationClock = false);
 
 }  // namespace om

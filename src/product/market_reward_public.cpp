@@ -33,13 +33,14 @@ int sampleError(const char *message, int code = 3) {
 }  // namespace
 
 MarketReferenceFactory installedMarketRewardFactory(const std::filesystem::path &module, unsigned refreshSeconds,
-                                                  std::string dnsServer) {
+        unsigned maxObservationAgeSeconds, std::string dnsServer) {
     if (!interactiveRewardTerminal() || !validRewardRefreshSeconds(refreshSeconds) ||
+        !validMarketObservationAgeSeconds(maxObservationAgeSeconds) ||
         (!dnsServer.empty() && !validPublicDnsServer(dnsServer))) return {};
     const auto helper = installedPublicTickerHelper(module);
     if (helper.empty()) return {};
-    return [helper, refreshSeconds, dnsServer = std::move(dnsServer)] {
-        return makeMarketRewardRuntime(marketProcessFetch(helper), refreshSeconds, dnsServer);
+    return [helper, refreshSeconds, maxObservationAgeSeconds, dnsServer = std::move(dnsServer)] {
+        return makeMarketRewardRuntime(marketProcessFetch(helper), refreshSeconds, maxObservationAgeSeconds, dnsServer);
     };
 }
 
@@ -61,9 +62,11 @@ const char *collectMarketReward(const MarketRewardRequest &request, const Market
         if (stopped()) return "sample cancelled";
         const auto sent = clock();
         if (!marketSampleClockContinuous(initial, previous, sent)) return "local clock changed during the sample";
+        auto requestLimits = limits;
+        requestLimits.requestObservationClock = limits.requestObservationClock && capture.count == 2;
         auto response = sent.first - initial.first >= marketRewardSampleMs ||
             std::chrono::steady_clock::now() >= limits.parentDeadline ? marketSampleFailure(PublicHttpsStatus::Timeout) :
-            request(query, limits);
+            request(query, requestLimits);
         const auto received = clock();
         if (response.status == PublicHttpsStatus::Unreaped || !lifetime.permitted()) return "helper ownership uncertain";
         if (stopped()) return "sample cancelled";
@@ -75,6 +78,12 @@ const char *collectMarketReward(const MarketRewardRequest &request, const Market
         if (response.status == PublicHttpsStatus::Ok && (response.observedUtc < sent.second ||
             response.observedUtc > received.second || response.httpStatus != 200))
             return "invalid response observation time or HTTP status";
+        if (response.status == PublicHttpsStatus::Ok && requestLimits.requestObservationClock) {
+            if (!response.observedMonoMs) return "missing closing observation clock";
+            const MarketSampleClock observation{*response.observedMonoMs, response.observedUtc};
+            if (!marketSampleClockContinuous(sent, sent, observation) || !marketSampleClockContinuous(sent, observation, received))
+                return "invalid closing observation clock";
+        }
         const auto elapsed = received.first - initial.first;
         if (elapsed >= marketRewardSampleMs || std::chrono::steady_clock::now() >= limits.parentDeadline)
             response = marketSampleFailure(PublicHttpsStatus::Timeout);

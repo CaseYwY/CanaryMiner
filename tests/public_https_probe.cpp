@@ -14,6 +14,10 @@ int main(int argc, char **argv) {
     const bool dnsOverHttps = path.rfind("/doh-", 0) == 0;
     const auto dns = dnsOverHttps ? std::string(om::publicCloudflareDoh) : std::string();
     const std::string mode = argv[4];
+    om::PublicHttpsLimits limits{500, 800, 8192, 2048, dns};
+    limits.requestObservationClock = mode == "reward-clock";
+    om::PublicJsonRequest request;
+    if (limits.requestObservationClock) request.feed = om::PublicFeed::PearlMainnetTip;
     std::atomic<bool> cancel{false};
     const auto start = std::chrono::steady_clock::now();
     std::thread stop;
@@ -23,7 +27,7 @@ int main(int argc, char **argv) {
         auto client = om::PublicHttpsTestPeer::create(port, dnsOverHttps ? "/ok" : path, argv[3], mode == "wrong-name",
                                                      mode != "blocked", dnsOverHttps ? path : std::string());
         if (!client->available()) { if (stop.joinable()) stop.join(); return 3; }
-        result = client->get({}, cancel, {500, 800, 8192, 2048, dns});
+        result = client->get(request, cancel, limits);
     } else {
         const char *paths[] = {"/ok", "/chunked", "/redirect", "/http-error", "/html", "/compressed", "/conflict-header", "/large-header",
             "/large-body", "/chunked-large", "/bad-json", "/invalid-utf8", "/deep-json", "/truncated", "/slow-header", "/slow-body", "/rate-limit"};
@@ -43,7 +47,8 @@ int main(int argc, char **argv) {
         if (!scenario) { if (stop.joinable()) stop.join(); return 2; }
         om::PublicJsonProcessClient client(std::filesystem::absolute(argv[7]));
         const int64_t from = port * 60;
-        result = client.get({om::PublicFeed::GatePearlCandles, from, from + scenario * 60}, cancel, {500, 800, 8192, 2048, dns});
+        if (!limits.requestObservationClock) request = {om::PublicFeed::GatePearlCandles, from, from + scenario * 60};
+        result = client.get(request, cancel, limits);
     }
     if (stop.joinable()) stop.join();
     const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
@@ -51,6 +56,10 @@ int main(int argc, char **argv) {
     std::cout << om::publicHttpsStatusName(result.status) << " http=" << result.httpStatus
               << " body=" << result.body.size() << " retry=" << result.retryAfterSeconds << " elapsed_ms=" << ms << '\n';
     if (result.status != expected || ms > 2000) return 1;
+    if (result.observedMonoMs.has_value() != (limits.requestObservationClock && expected == om::PublicHttpsStatus::Ok))
+        return 1;
+    if (result.observedMonoMs && (*result.observedMonoMs < om::publicObservationMonoMs(start) ||
+        *result.observedMonoMs > om::publicObservationMonoMs(std::chrono::steady_clock::now()))) return 1;
     if (expected == om::PublicHttpsStatus::Ok) {
         if (result.body != "{\"fixture\":true}" || !result.observedUtc) return 1;
     } else if (!result.body.empty() || result.observedUtc) return 1;

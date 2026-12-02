@@ -788,10 +788,10 @@ def check_runtime_controls(cli, driver, root, saved_language):
         session.send(RIGHT * 3 + b"\t" + DOWN * 2)
         market_sections = (("Public ticker request", "Public tickers [off]"), ("Market refresh", "Latest"),
                            ("Economic market timing", "Lookback"), ("Market DNS", "System DNS"),
-                           ("Pearl block subsidy", "Request [off]"))
-        for index, (title, content) in enumerate(market_sections):
+                           ("Pearl block subsidy", "Request [off]", "Maximum observation age 120 s"))
+        for index, (title, *content) in enumerate(market_sections):
             session.send((DOWN if index else b"") + b"\r")
-            screen = session.until("CanaryMiner / " + title, content, missing=(ZH_RUNTIME,))
+            screen = session.until("CanaryMiner / " + title, *content, missing=(ZH_RUNTIME,))
             assert screen.isascii(), f"Market section {title!r} entered the localized runtime renderer"
             session.send(ESCAPE)
             session.until(ZH_SETTINGS)
