@@ -93,7 +93,13 @@ class TariffSettingsPanel {
         if(key==3){stopComparison();return TariffSettingsResult::Quit;}
         if(comparison_.visible) {
             if(key=='q'||key=='Q'){stopComparison();return TariffSettingsResult::Quit;}
-            comparison_.key(key,now);
+            comparison_.key(key,now,nativeReview);
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+            if(nativeReview&&!comparison_.visible){
+                nativeReplacementPending_=true;
+                clearNativeReviewFrame();
+            }
+#endif
             return TariffSettingsResult::None;
         }
 #if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
