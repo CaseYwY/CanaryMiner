@@ -55,6 +55,9 @@
 #include "restart_budget.h"
 #include "settings.h"
 #include "preferences_settings.h"
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+#include "native_dashboard.h"
+#endif
 #include "forecast_owner.h"
 #include "market_reference_sink.h"
 #include "energy_owner.h"
@@ -688,6 +691,9 @@ class Supervisor {
     std::deque<std::string> log_;
     std::deque<DashLogEntry> logEntries_;
     DashView view_;  // page, scroll and terminal size of the dashboard
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+    NativeDashboardLogLayout dashboardLogLayout_;
+#endif
     UiPreferences ui_;
     ManualMarketPreferences manualEffective_;
     ManualMarketProjector manualProjection_;
@@ -1237,7 +1243,7 @@ class Supervisor {
         view_.options = ui_;
         dash_detail::g_dashBoxRules = !g_asciiOnly;
         // Erase to the end of every line: a shorter line must not leave the previous frame's characters behind.
-        const std::string text = bootstrapPending_ ? std::string("Preferences PENDING\nInitial inspection\nWorkers not started\nQ/^C Stop\n[S] Settings later\n")+(settingsRequested_?"Settings requested\n":"") : settings_.visible ? (preferencesSettings_&&preferencesSettings_->overlay()?preferencesSettings_->render(view_.columns,view_.rows,view_.color):settings_.render(view_.columns, view_.rows, view_.color, &opt_.languageContext)) : renderDashboard(m, view_);
+        const std::string text = bootstrapPending_ ? std::string("Preferences PENDING\nInitial inspection\nWorkers not started\nQ/^C Stop\n[S] Settings later\n")+(settingsRequested_?"Settings requested\n":"") : settings_.visible ? (preferencesSettings_&&preferencesSettings_->overlay()?preferencesSettings_->render(view_.columns,view_.rows,view_.color):settings_.render(view_.columns, view_.rows, view_.color, &opt_.languageContext)) : renderDashboardForSession(m);
         std::string out;
         out.reserve(text.size() + 256);
         for (char ch : text) {
@@ -1245,6 +1251,16 @@ class Supervisor {
             out += ch;
         }
         if(output_)output_->submit("\x1b[H"+out+"\x1b[K\x1b[J",true);
+    }
+
+    std::string renderDashboardForSession(const DashModel &m) {
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+        if (opt_.languageContext.nativeTerminal) {
+            if (auto localized = renderChineseDashboard(m, view_, opt_.languageContext.requested, &dashboardLogLayout_))
+                return std::move(*localized);
+        }
+#endif
+        return renderDashboard(m, view_);
     }
 };
 

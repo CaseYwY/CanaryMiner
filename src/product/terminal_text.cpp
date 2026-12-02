@@ -1,6 +1,5 @@
 #include "terminal_text.h"
 #include "terminal_runs.h"
-#include "localization.h"
 #include <algorithm>
 #include <cstdint>
 #include <memory>
@@ -26,8 +25,7 @@ bool scalar(std::string_view text,std::size_t &at,uint32_t &cp){
     return !((count==1&&cp<0x80)||(count==2&&cp<0x800)||(count==3&&cp<0x10000)||cp>0x10ffff||(cp>=0xd800&&cp<=0xdfff));
 }
 bool renderSafe(std::string_view text){
-    if(!i18n::safeMessageText(text))return false;
-    for(std::size_t at=0;at<text.size();){uint32_t cp=0;if(!scalar(text,at,cp)||cp==0x061c||cp==0x200e||cp==0x200f)return false;}
+    for(std::size_t at=0;at<text.size();){uint32_t cp=0;if(!scalar(text,at,cp)||!terminalDisplayScalarSafe(cp))return false;}
     return true;
 }
 bool atomicLtr(const TerminalTextSpan &span){return span.invariant||span.atom==TerminalTextAtom::LeftToRight;}
@@ -61,8 +59,8 @@ TerminalTextLine asciiLine(const std::vector<TerminalTextSpan> &spans,const Term
 }
 #if defined(CANARY_TERMINAL_ICU)
 using Utf16=std::vector<UChar>;
-bool toUtf16(std::string_view text,Utf16 &out,std::vector<std::size_t> *offsets=nullptr){
-    if(text.size()>inputLimit)return false;
+bool toUtf16(std::string_view text,Utf16 &out,std::vector<std::size_t> *offsets=nullptr,std::size_t limit=inputLimit){
+    if(text.size()>limit)return false;
     Utf16 result;std::vector<std::size_t> map;
     for(std::size_t at=0;at<text.size();){const auto begin=at;uint32_t cp=0;if(!scalar(text,at,cp))return false;
         map.push_back(begin);if(cp<=0xffff)result.push_back(static_cast<UChar>(cp));else{cp-=0x10000;result.push_back(static_cast<UChar>(0xd800+(cp>>10)));map.push_back(begin);result.push_back(static_cast<UChar>(0xdc00+(cp&1023)));}}
@@ -252,6 +250,70 @@ bool wrapTerminalText(const std::vector<TerminalTextSpan> &spans,const TerminalT
 }
 bool wrapTerminalTextRuns(const std::vector<TerminalTextSpan> &spans,const TerminalTextPolicy &policy,std::size_t maximumLines,std::vector<TerminalTextRunLine> *out){
     return out&&wrapRows(spans,policy,maximumLines,true,out);
+}
+bool wrapLogicalTerminalRecord(std::string_view text, const TerminalTextPolicy &policy, std::vector<std::string> *out) {
+    if (!out || text.size() > terminalRecordByteLimit || policy.columns < 2 || policy.columns > 4096 ||
+        policy.order != TerminalTextOrder::Logical || policy.direction != TerminalTextDirection::Auto ||
+        (policy.ambiguousCells != 1 && policy.ambiguousCells != 2) || (policy.emojiCells != 1 && policy.emojiCells != 2))
+        return false;
+    std::vector<std::string> result;
+    if (ascii(text)) {
+        // Printable ASCII has one cell per byte and space opportunities. Limit the
+        // backward search to the candidate row, even for a long uninterrupted word.
+        std::size_t at = 0;
+        do {
+            auto count = std::min(text.size() - at, policy.columns);
+            if (at + count < text.size()) {
+                const auto space = text.substr(at, count).rfind(' ');
+                if (space != std::string_view::npos) count = space + 1;
+            }
+            result.emplace_back(text.substr(at, count));
+            at += count;
+        } while (at < text.size());
+    } else {
+#if defined(CANARY_TERMINAL_ICU)
+        Utf16 utf16;
+        std::vector<std::size_t> offsets;
+        std::vector<int32_t> graphemes, opportunities;
+        if (!renderSafe(text) || !toUtf16(text, utf16, &offsets, terminalRecordByteLimit) ||
+            !boundaries(utf16, graphemes) || !boundaries(utf16, opportunities, UBRK_LINE)) return false;
+        struct Unit { std::size_t begin, end, width; bool orphan, breakAfter; };
+        std::vector<Unit> units;
+        units.reserve(graphemes.size() - 1);
+        auto nextBreak = opportunities.begin();
+        for (std::size_t i = 1; i < graphemes.size(); ++i) {
+            const auto begin = graphemes[i - 1], end = graphemes[i];
+            const auto width = (end == begin + 1 && utf16[begin] < 0x80) ? 1 : cells(utf16, begin, end, policy);
+            while (nextBreak != opportunities.end() && *nextBreak < end) ++nextBreak;
+            units.push_back({offsets[begin], offsets[end], std::max(width, std::size_t(1)), width == 0,
+                             nextBreak != opportunities.end() && *nextBreak == end});
+        }
+        for (std::size_t at = 0; at < units.size();) {
+            auto end = at;
+            auto lastBreak = at;
+            std::size_t width = 0;
+            while (end < units.size() && units[end].width <= policy.columns - width) {
+                width += units[end].width;
+                if (units[end].breakAfter) lastBreak = end + 1;
+                ++end;
+            }
+            if (end == at) return false;
+            if (end < units.size() && lastBreak > at) end = lastBreak;
+            std::string row;
+            row.reserve(units[end - 1].end - units[at].begin);
+            for (; at < end; ++at) {
+                const auto &unit = units[at];
+                if (unit.orphan) row += '?';
+                else row.append(text.substr(unit.begin, unit.end - unit.begin));
+            }
+            result.push_back(std::move(row));
+        }
+#else
+        return false;
+#endif
+    }
+    *out = std::move(result);
+    return true;
 }
 bool padTerminalText(const std::vector<TerminalTextSpan> &spans,const TerminalTextPolicy &policy,TerminalTextAlignment alignment,TerminalTextLine *out){
     if(!out||static_cast<unsigned>(alignment)>1)return false;

@@ -27,6 +27,7 @@
 #include "ui_preferences.h"
 #include "financial_view.h"
 #include "market_view.h"
+#include "native_dashboard_labels.h"
 #include "energy_view.h"
 #include "accepted_history_view.h"
 
@@ -110,6 +111,7 @@ struct DashView {
     UiPreferences options;
     bool logFrozen = false, logScrollHeld = false;
     std::vector<DashLogEntry> frozenLog;
+    int localizedPageRows = 0, localizedPreviousRows = 0;
 };
 
 inline std::string utcIsoClock(time_t t);
@@ -190,6 +192,7 @@ inline Tone eventTone(const std::string &text) {
 struct Seg {
     std::string text;
     Tone tone = Tone::Plain;
+    bool atomic = false;
 };
 using Line = std::vector<Seg>;
 
@@ -258,22 +261,32 @@ inline void section(std::vector<Line> &out, const std::string &title, size_t w) 
 }
 
 /** The title line: the bird mark, then the version and the worker. */
-inline Line titleLine(const DashModel &m) {
+inline Line titleLine(const DashModel &m, bool chinese = false) {
+    if (chinese) return Line{Seg{"(o> ", birdTone(m)}, Seg{"CanaryMiner ", Tone::Canary},
+        Seg{m.version, Tone::Canary, true}, Seg{"  -  ", Tone::Canary}, Seg{m.worker, Tone::Canary, true}};
     return Line{Seg{"(o> ", birdTone(m)}, Seg{"CanaryMiner " + m.version + "  -  " + m.worker, Tone::Canary}};
 }
 
+inline std::vector<std::string> dashboardWords(const std::string &text, size_t width, bool chinese) {
+    if (chinese) return {text}; // ICU wraps the entire styled logical row.
+    return wrapText(text, width);
+}
+
 inline void appendDonationTransport(std::vector<Line> &out, const StatsPoolTransport &transport,
-                                    size_t width, const std::string &indent, bool showError) {
+                                    size_t width, const std::string &indent, bool showError, bool chinese = false) {
     const auto now = poolTransportNowMs();
-    for (const auto &line : wrapText(indent + donationTransportText(transport, now), width))
+    for (const auto &line : dashboardWords(indent + dashboardTransportText(chinese, transport, now, true), width, chinese))
         out.push_back(one(line, poolTransportTone(transport, now)));
-    const auto error = donationTransportErrorText(transport, now);
+    const auto error = dashboardTransportErrorText(chinese, transport, now, true);
     if (showError && !error.empty())
-        for (const auto &line : wrapText(indent + error, width)) out.push_back(one(line, Tone::Amber));
+        for (const auto &line : dashboardWords(indent + error, width, chinese)) out.push_back(one(line, Tone::Amber));
 }
 
 /** Main page: header, HARDWARE, SESSION SHARES, RECENT EVENTS. Widths: 80 drops Submitted and Retired; 100 and wider is full. */
-inline std::vector<Line> mainPage(const DashModel &m, size_t w, bool showEvents = true, bool showDonationLink = false) {
+inline std::vector<Line> mainPage(const DashModel &m, size_t w, bool showEvents = true, bool showDonationLink = false,
+                                  bool chinese = false) {
+    const auto label = [chinese](DashLabel key) { return std::string(dashboardLabel(chinese, key)); };
+    const auto wrap = [w,chinese](const std::string &text) { return dashboardWords(text, w, chinese); };
     const bool wide = w >= 100, full = w >= 79;
     std::vector<Line> out;
     double rate = 0, avg = 0, power = 0;
@@ -286,29 +299,38 @@ inline std::vector<Line> mainPage(const DashModel &m, size_t w, bool showEvents 
             havePower = true;
         }
     }
-    out.push_back(titleLine(m));
-    out.push_back(one("mining | PRL | Pool " + (m.poolEndpoint.empty() ? std::string("none") : m.poolEndpoint) + " | Worker " + m.worker));
+    out.push_back(titleLine(m, chinese));
+    const auto intro = label(DashLabel::Mining) + " | PRL | " + label(DashLabel::Pool) + " ";
+    const auto endpoint = m.poolEndpoint.empty() ? label(DashLabel::None) : m.poolEndpoint;
+    const auto workerLabel = " | " + label(DashLabel::Worker) + " ";
+    if (chinese) {
+        out.push_back(Line{Seg{intro}, Seg{endpoint, Tone::Plain, true}, Seg{workerLabel}, Seg{m.worker, Tone::Plain, true}});
+    } else {
+        out.push_back(one(intro + endpoint + workerLabel + m.worker));
+    }
     // The whole connection line takes the connection's tone, as in the private viewer.
-    out.push_back(Line{Seg{"Connection " + m.connection + " | Mining session " + hms(m.sessionSeconds), connectionTone(m.connection)}});
-    for (const auto &line : wrapText(poolTransportText(m.poolTransport), w)) out.push_back(one(line, poolTransportTone(m.poolTransport)));
-    const auto transportError=poolTransportErrorText(m.poolTransport);
-    if(!transportError.empty())for(const auto &line:wrapText(transportError,w))out.push_back(one(line,Tone::Amber));
-    if (m.donationWindowActive) appendDonationTransport(out, m.donationTransport, w, {}, true);
+    out.push_back(one(label(DashLabel::Connection) + " " + dashboardState(chinese, m.connection) +
+        " | " + label(DashLabel::MiningSession) + " " + hms(m.sessionSeconds), connectionTone(m.connection)));
+    for (const auto &line : wrap(dashboardTransportText(chinese, m.poolTransport, poolTransportNowMs())))
+        out.push_back(one(line, poolTransportTone(m.poolTransport)));
+    const auto transportError = dashboardTransportErrorText(chinese, m.poolTransport, poolTransportNowMs());
+    if (!transportError.empty()) for (const auto &line : wrap(transportError)) out.push_back(one(line, Tone::Amber));
+    if (m.donationWindowActive) appendDonationTransport(out, m.donationTransport, w, {}, true, chinese);
     if (m.forceResumeActive)
-        out.push_back(Line{Seg{"FORCE RESUME ON", Tone::Red},
-                           Seg{"  game/economic pause overridden; safety, cooling, fault and stop still win", Tone::Plain}});
+        out.push_back(Line{Seg{label(DashLabel::ForceResumeOn), Tone::Red},
+                           Seg{"  " + label(DashLabel::ForceResumeHelp), Tone::Plain}});
     else if (m.forceResumeAvailable)
-        out.push_back(Line{Seg{"Paused by game or economics.", Tone::Amber}, Seg{"  [R] Force resume", Tone::Plain}});
-    out.push_back(Line{Seg{"Current ", Tone::Plain}, Seg{fixed(rate, 2) + " TH/s", Tone::Canary},
-                       Seg{"    Session average ", Tone::Plain}, Seg{fixed(avg, 2) + " TH/s", Tone::Canary},
-                       Seg{"    GPU power ", Tone::Plain},
-                       Seg{havePower ? fixed(power, 0) + " W" : std::string("n/a"), havePower ? Tone::Plain : Tone::Dark}});
+        out.push_back(Line{Seg{label(DashLabel::Paused), Tone::Amber}, Seg{"  [R] " + label(DashLabel::ForceResume), Tone::Plain}});
+    out.push_back(Line{Seg{label(DashLabel::Current) + " ", Tone::Plain}, Seg{fixed(rate, 2) + " TH/s", Tone::Canary},
+                       Seg{"    " + label(DashLabel::SessionAverage) + " ", Tone::Plain}, Seg{fixed(avg, 2) + " TH/s", Tone::Canary},
+                       Seg{"    " + label(DashLabel::GpuPower) + " ", Tone::Plain},
+                       Seg{havePower ? fixed(power, 0) + " W" : label(DashLabel::PowerUnavailable), havePower ? Tone::Plain : Tone::Dark}});
     // The first minutes include connecting and kernel warm-up: say so instead of letting a low average alarm anyone.
-    out.push_back(m.sessionSeconds < 300 ? one("Allow about 5 minutes for the hashrate to stabilize.", Tone::Dark) : one(""));
+    out.push_back(m.sessionSeconds < 300 ? one(label(DashLabel::Warmup), Tone::Dark) : one(""));
 
     // HARDWARE: fixed-width columns; the state is last, so its colour never shifts a column.
-    section(out, "HARDWARE", w);
-    {
+    section(out, label(DashLabel::Hardware), w);
+    if (!chinese) {
         Line head{Seg{padRight("GPU", 14), Tone::Plain}, Seg{padLeft("Current TH/s", 12), Tone::Plain},
                   Seg{padLeft("Power", 9), Tone::Plain}, Seg{padLeft("Temp", 7), Tone::Plain}, Seg{padLeft("Fan", 6), Tone::Plain}};
         if (full) {
@@ -319,8 +341,19 @@ inline std::vector<Line> mainPage(const DashModel &m, size_t w, bool showEvents 
         out.push_back(head);
     }
     for (const DashGpu &g : m.gpus) {
-        const std::string label = shortName(g.name) + " #" + std::to_string(g.index);
-        Line row{cell(label, 14, false, Tone::Plain),
+        const std::string device = shortName(g.name) + " #" + std::to_string(g.index);
+        if (chinese) {
+            out.push_back(one(device, Tone::Canary));
+            out.push_back(one("  " + label(DashLabel::CurrentThs) + " " + fixed(g.rate, 2) +
+                " | " + label(DashLabel::Power) + " " + (g.powerW >= 0 ? fixed(g.powerW, 1) + " W" : "-") +
+                " | " + label(DashLabel::Temperature) + " " + (g.tempC >= 0 ? std::to_string(g.tempC) + " C" : "-") +
+                " | " + label(DashLabel::Fan) + " " + (g.fanPct >= 0 ? std::to_string(g.fanPct) + "%" : "-")));
+            out.push_back(Line{Seg{"  " + label(DashLabel::CoreMhz) + " " + (g.coreMhz ? commas(g.coreMhz) : "-") +
+                " | " + label(DashLabel::MemoryMhz) + " " + (g.memMhz ? commas(g.memMhz) : "-") +
+                " | " + label(DashLabel::State) + " ", Tone::Plain}, Seg{dashboardState(true, g.state), stateTone(g.state)}});
+            continue;
+        }
+        Line row{cell(device, 14, false, Tone::Plain),
                  cell(fixed(g.rate, 2), 12, true, g.rate > 0 ? Tone::Canary : Tone::Dark),
                  cell(g.powerW >= 0 ? fixed(g.powerW, 1) + " W" : std::string("-"), 9, true, g.powerW >= 0 ? Tone::Plain : Tone::Dark),
                  cell(g.tempC >= 0 ? std::to_string(g.tempC) + " C" : std::string("-"), 7, true, g.tempC >= 0 ? Tone::Plain : Tone::Dark),
@@ -336,52 +369,52 @@ inline std::vector<Line> mainPage(const DashModel &m, size_t w, bool showEvents 
     out.push_back(one(""));
 
     if (m.history.enabled) {
-        section(out, "ACCEPTED HISTORY (observed user shares)", w);
+        section(out, label(DashLabel::AcceptedHistory), w);
         const auto &h = m.history;
         if (!h.ready) {
-            for (const auto &part : wrapText("N/A: " + (h.error.empty() ? std::string("loading local history") : h.error), w))
+            for (const auto &part : wrap("N/A: " + (h.error.empty() ? label(DashLabel::LoadingHistory) : h.error)))
                 out.push_back(one(part, Tone::Amber));
         } else {
             const std::string history = "24h " + (h.clockAdjusted ? std::string("N/A") : commas(h.day)) +
                 " | 7d " + (h.clockAdjusted ? std::string("N/A") : commas(h.week)) +
-                " | 30d " + (h.clockAdjusted ? std::string("N/A") : commas(h.month)) + " | all local " + commas(h.all);
-            for (const auto &part : wrapText(history, w)) out.push_back(one(part, Tone::Canary));
-            for (const auto &part : wrapText("Collected since " + utcIsoClock(static_cast<time_t>(h.startedUtc)) +
-                    "; 1s observation resolution; donor shares excluded.", w)) out.push_back(one(part, Tone::Plain));
-            out.push_back(one("As of " + utcIsoClock(static_cast<time_t>(h.asOfUtc)), Tone::Dark));
+                " | 30d " + (h.clockAdjusted ? std::string("N/A") : commas(h.month)) + " | " + label(DashLabel::AllLocal) + " " + commas(h.all);
+            for (const auto &part : wrap(history)) out.push_back(one(part, Tone::Canary));
+            for (const auto &part : wrap(label(DashLabel::CollectedSince) + " " + utcIsoClock(static_cast<time_t>(h.startedUtc)) +
+                    label(DashLabel::HistoryResolution))) out.push_back(one(part, Tone::Plain));
+            out.push_back(one(label(DashLabel::AsOf) + " " + utcIsoClock(static_cast<time_t>(h.asOfUtc)), Tone::Dark));
             if (h.asOfUtc < h.startedUtc || h.asOfUtc - h.startedUtc < 30 * 86400 || h.gaps || h.clockAdjusted)
-                for (const auto &part : wrapText("Coverage: partial span/known observations" + std::string(h.gaps ? "; recovery/gap warning" : "") +
-                        (h.clockAdjusted ? "; clock adjusted, rolling totals unavailable" : ""), w)) out.push_back(one(part, Tone::Amber));
+                for (const auto &part : wrap(label(DashLabel::CoveragePartial) + (h.gaps ? label(DashLabel::RecoveryGap) : "") +
+                        (h.clockAdjusted ? label(DashLabel::ClockAdjusted) : ""))) out.push_back(one(part, Tone::Amber));
             if (h.gapFromUtc)
-                for (const auto &part : wrapText("Latest uncertain interval: " + utcIsoClock(static_cast<time_t>(h.gapFromUtc)) + " to " +
-                        utcIsoClock(static_cast<time_t>(h.gapToUtc)), w)) out.push_back(one(part, Tone::Amber));
+                for (const auto &part : wrap(label(DashLabel::UncertainInterval) + " " + utcIsoClock(static_cast<time_t>(h.gapFromUtc)) +
+                        " " + label(DashLabel::To) + " " + utcIsoClock(static_cast<time_t>(h.gapToUtc)))) out.push_back(one(part, Tone::Amber));
         }
         out.push_back(one(""));
     }
 
     for (const auto *source : {&m.publicMarket, &m.publicReward}) {
         if (!source->enabled) continue;
-        section(out, source->heading, w);
+        section(out, dashboardMarketHeading(chinese, source->heading), w);
         for (const auto &line : source->lines)
-            for (const auto &part : wrapText(line, w)) out.push_back(one(part));
+            for (const auto &part : wrap(line)) out.push_back(one(part));
         out.push_back(one(""));
     }
 
     if (m.energy.enabled) {
-        section(out,"SESSION GPU-BOARD ENERGY / DECLARED ENERGY-ONLY COST",w);
-        for(const auto &line:m.energy.lines)for(const auto &part:wrapText(line,w))out.push_back(one(part));
+        section(out, label(DashLabel::Energy), w);
+        for (const auto &line : m.energy.lines) for (const auto &part : wrap(line)) out.push_back(one(part));
         out.push_back(one(""));
     }
 
     if (m.finances.enabled) {
-        section(out, "PRODUCTION AND REFERENCE VALUATION", w);
+        section(out, label(DashLabel::Financial), w);
         for (const auto &line : financialViewLines(m.finances))
-            for (const auto &part : wrapText(line, w)) out.push_back(one(part));
+            for (const auto &part : wrap(line)) out.push_back(one(part));
         out.push_back(one(""));
     }
 
     // SESSION SHARES: per GPU, a TOTAL, then the donation (kept apart from the shares).
-    section(out, "SESSION SHARES", w);
+    section(out, label(DashLabel::SessionShares), w);
     auto shareHead = [&]() {
         Line head{cell("GPU", 14, false, Tone::Plain)};
         if (wide) head.push_back(cell("Submitted", 11, true, Tone::Plain));
@@ -393,8 +426,18 @@ inline std::vector<Line> mainPage(const DashModel &m, size_t w, bool showEvents 
         head.push_back(cell("Pending", 9, true, Tone::Plain));
         return head;
     };
-    auto shareRow = [&](const std::string &label, Tone labelTone, const StatsOutcomes &o) {
-        Line row{cell(label, 14, false, labelTone)};
+    auto appendShareRow = [&](const std::string &device, Tone labelTone, const StatsOutcomes &o) {
+        if (chinese) {
+            out.push_back(one(device, labelTone));
+            out.push_back(Line{Seg{"  " + label(DashLabel::Submitted) + " " + commas(o.submitted) + " | " +
+                label(DashLabel::Accepted) + " ", Tone::Plain}, Seg{commas(o.accepted), countTone(o.accepted, Tone::Canary)},
+                Seg{" | " + label(DashLabel::Retired) + " " + commas(o.guardRetired) + " | " +
+                    label(DashLabel::Stale) + " " + commas(o.localStale) + "/" + commas(o.stale), Tone::Plain}});
+            out.push_back(one("  " + label(DashLabel::Rejected) + " " + commas(o.rejected) + " | " +
+                label(DashLabel::Invalid) + " " + commas(o.hostInvalid) + " | " + label(DashLabel::Pending) + " " + commas(o.pending)));
+            return;
+        }
+        Line row{cell(device, 14, false, labelTone)};
         if (wide) row.push_back(cell(commas(o.submitted), 11, true, countTone(o.submitted, Tone::Plain)));
         row.push_back(cell(commas(o.accepted), 10, true, countTone(o.accepted, Tone::Canary)));
         if (wide) row.push_back(cell(commas(o.guardRetired), 9, true, countTone(o.guardRetired, Tone::Plain)));
@@ -402,9 +445,9 @@ inline std::vector<Line> mainPage(const DashModel &m, size_t w, bool showEvents 
         row.push_back(cell(commas(o.rejected), 10, true, countTone(o.rejected, Tone::Plain)));
         row.push_back(cell(commas(o.hostInvalid), 9, true, countTone(o.hostInvalid, Tone::Plain)));
         row.push_back(cell(commas(o.pending), 9, true, countTone(o.pending, Tone::Plain)));
-        return row;
+        out.push_back(std::move(row));
     };
-    out.push_back(shareHead());
+    if (!chinese) out.push_back(shareHead());
     StatsOutcomes total;
     for (const DashGpu &g : m.gpus) {
         const StatsOutcomes &o = g.outcomes;
@@ -416,59 +459,68 @@ inline std::vector<Line> mainPage(const DashModel &m, size_t w, bool showEvents 
         total.rejected += o.rejected;
         total.hostInvalid += o.hostInvalid;
         total.pending += o.pending;
-        out.push_back(shareRow(shortName(g.name) + " #" + std::to_string(g.index), Tone::Plain, o));
+        appendShareRow(shortName(g.name) + " #" + std::to_string(g.index), Tone::Plain, o);
     }
-    out.push_back(shareRow("TOTAL", Tone::Plain, total));
-    out.push_back(shareRow(m.donationOn ? "Donation" : "Donation (off)", Tone::Donation, m.donation));
-    for (const std::string &line : wrapText(
-             "Local stale was not sent. Rejected = pool rejections only. Donation = the developer donation, separate from your shares.", w))
+    appendShareRow(label(DashLabel::Total), Tone::Plain, total);
+    appendShareRow(label(m.donationOn ? DashLabel::Donation : DashLabel::DonationOff), Tone::Donation, m.donation);
+    for (const std::string &line : wrap(label(DashLabel::ShareFootnote)))
         out.push_back(one(line, Tone::Dark));
     if (showDonationLink) {
-        out.push_back(one("Developer donation", Tone::Donation));
+        out.push_back(one(label(DashLabel::DeveloperDonation), Tone::Donation));
         out.push_back(one("https://github.com/CaseYwY/CanaryMiner#developer-donation"));
     }
     out.push_back(one(""));
 
     if (showEvents) {
-        section(out, "RECENT EVENTS - UTC", w);
-        if (m.events.empty()) out.push_back(one("none yet", Tone::Dark));
+        section(out, label(DashLabel::RecentEvents), w);
+        if (m.events.empty()) out.push_back(one(label(DashLabel::NoneYet), Tone::Dark));
         for (const DashEvent &e : m.events) out.push_back(Line{Seg{e.utc, Tone::Dark}, Seg{"  ", Tone::Plain}, Seg{e.text, eventTone(e.text)}});
     }
     return out;
 }
 
 /** Details page: per GPU, the PCI bus, pool state, restarts and last error. */
-inline std::vector<Line> detailsPage(const DashModel &m, size_t w, const UiPreferences &options = UiPreferences{}) {
+inline std::vector<Line> detailsPage(const DashModel &m, size_t w, const UiPreferences &options = UiPreferences{},
+                                     bool chinese = false) {
+    const auto label = [chinese](DashLabel key) { return std::string(dashboardLabel(chinese, key)); };
     std::vector<Line> out;
-    section(out, "DETAILS", w);
-    if (m.gpus.empty()) out.push_back(one("no GPUs", Tone::Dark));
+    section(out, label(DashLabel::Details), w);
+    if (m.gpus.empty()) out.push_back(one(label(DashLabel::NoGpus), Tone::Dark));
     for (const DashGpu &g : m.gpus) {
-        if (options.detailsIdentity)
+        if (options.detailsIdentity && chinese) {
+            out.push_back(Line{Seg{shortName(g.name) + " #" + std::to_string(g.index), Tone::Canary, true},
+                Seg{"  pci ", Tone::Dark}, Seg{g.pciBus.empty() ? "-" : g.pciBus, Tone::Dark, true}});
+        } else if (options.detailsIdentity)
             out.push_back(Line{Seg{shortName(g.name) + " #" + std::to_string(g.index), Tone::Canary},
                                Seg{"  pci " + (g.pciBus.empty() ? std::string("-") : g.pciBus), Tone::Dark}});
         else out.push_back(one("GPU " + std::to_string(g.index), Tone::Canary));
-        Line state{Seg{"  State ", Tone::Plain}, Seg{g.state, stateTone(g.state)}};
-        if (options.detailsPool) state.push_back({"  Pool " + g.poolState, Tone::Plain});
-        if (options.detailsRestarts) state.push_back({"  Restarts " + std::to_string(g.restarts), Tone::Plain});
+        Line state{Seg{"  " + label(DashLabel::State) + " ", Tone::Plain}, Seg{dashboardState(chinese, g.state), stateTone(g.state)}};
+        if (options.detailsPool) state.push_back({"  " + label(DashLabel::Pool) + " " + dashboardPoolState(chinese, g.poolState), Tone::Plain});
+        if (options.detailsRestarts) state.push_back({"  " + label(DashLabel::Restarts) + " " + std::to_string(g.restarts), Tone::Plain});
         out.push_back(state);
-        if (options.detailsPool) for(const auto &line:wrapText("  "+poolTransportText(g.poolTransport),w))
+        if (options.detailsPool) for (const auto &line : dashboardWords("  " +
+                dashboardTransportText(chinese, g.poolTransport, poolTransportNowMs()), w, chinese))
             out.push_back(one(line,poolTransportTone(g.poolTransport)));
-        const auto transportError=poolTransportErrorText(g.poolTransport);
-        if(options.detailsErrors&&!transportError.empty())for(const auto &line:wrapText("  "+transportError,w))out.push_back(one(line,Tone::Amber));
+        const auto transportError = dashboardTransportErrorText(chinese, g.poolTransport, poolTransportNowMs());
+        if (options.detailsErrors && !transportError.empty())
+            for (const auto &line : dashboardWords("  " + transportError, w, chinese)) out.push_back(one(line, Tone::Amber));
         if (options.detailsPool && g.donationWindowActive)
-            appendDonationTransport(out, g.donationTransport, w, "  ", options.detailsErrors);
+            appendDonationTransport(out, g.donationTransport, w, "  ", options.detailsErrors, chinese);
         const bool faulty = g.state == "Error" || g.state == "Restarting";
         if (options.detailsErrors)
-            out.push_back(one("  Last error: " + (faulty && !g.detail.empty() ? g.detail : std::string("none")), faulty ? Tone::Amber : Tone::Dark));
+            out.push_back(one("  " + label(DashLabel::LastError) + " " + (faulty && !g.detail.empty() ? g.detail : label(DashLabel::None)),
+                faulty ? Tone::Amber : Tone::Dark));
         out.push_back(one(""));
     }
     return out;
 }
 
 /** Log page: the redacted worker output, newest last. */
-inline std::vector<Line> logPage(const std::vector<DashLogEntry> &entries, size_t w, const UiPreferences &options) {
+inline std::vector<Line> logPage(const std::vector<DashLogEntry> &entries, size_t w, const UiPreferences &options,
+                                 bool chinese = false) {
+    const auto label = [chinese](DashLabel key) { return std::string(dashboardLabel(chinese, key)); };
     std::vector<Line> out;
-    section(out, "WORKER OUTPUT (redacted)", w);
+    section(out, label(DashLabel::WorkerOutput), w);
     std::vector<const DashLogEntry *> selected;
     for (const auto &entry : entries) {
         const bool unknown = entry.severity == DashLogSeverity::Unclassified;
@@ -476,14 +528,15 @@ inline std::vector<Line> logPage(const std::vector<DashLogEntry> &entries, size_
                              (options.logSeverity == 2 && entry.severity == DashLogSeverity::Error);
         if (unknown ? options.logUnclassified : matches) selected.push_back(&entry);
     }
-    if (selected.empty()) out.push_back(one(entries.empty() ? "none yet" : "no matching entries (raw lines are unclassified)", Tone::Dark));
+    if (selected.empty()) out.push_back(one(label(entries.empty() ? DashLabel::NoneYet : DashLabel::NoMatchingEntries), Tone::Dark));
     const size_t from = selected.size() > options.logRows ? selected.size() - options.logRows : 0;
     for (size_t i = from; i < selected.size(); ++i) {
         const auto &entry = *selected[i];
         const auto &time = options.logIsoTime ? entry.isoUtc : entry.utc;
-        const std::string prefix = options.logTimestamps ? "[" + (time.empty() ? std::string("time unavailable") : time) + "] " : "";
+        const std::string prefix = options.logTimestamps ? "[" + (time.empty() ? label(DashLabel::TimeUnavailable) : time) + "] " : "";
         const Tone tone = entry.severity == DashLogSeverity::Error ? Tone::Red : entry.severity == DashLogSeverity::Warning ? Tone::Amber : Tone::Plain;
-        for (const std::string &part : wrapText(prefix + entry.text, w)) out.push_back(one(part, tone));
+        if (chinese) out.push_back(Line{Seg{prefix, tone, true}, Seg{entry.text, tone}});
+        else for (const std::string &part : wrapText(prefix + entry.text, w)) out.push_back(one(part, tone));
     }
     return out;
 }
@@ -515,12 +568,9 @@ inline std::string utcIsoClock(time_t t) {
     return b;
 }
 
-/**
- * Full-screen frame for `view`. The page scrolls inside the terminal rows; the row counter, the data age and the key list stay
- * at the bottom, and the title closes the frame. `view.scroll` is clamped to the page. Colour follows `view.color`.
- */
-inline std::string renderDashboard(const DashModel &input, DashView &view) {
-    using namespace dash_detail;
+namespace dash_detail {
+
+inline DashModel dashboardModelForView(const DashModel &input, DashView &view) {
     DashModel m = input;
     if (view.hideWorker) m.worker = "[hidden]";
     if ((view.page == DashPage::Details && !view.options.detailsEnabled) || (view.page == DashPage::Log && !view.options.logEnabled)) {
@@ -535,6 +585,27 @@ inline std::string renderDashboard(const DashModel &input, DashView &view) {
         view.frozenLog = m.logEntries;
         view.logFrozen = true;
     }
+    return m;
+}
+
+inline std::size_t dashboardFirstRow(DashView &view, std::size_t count, std::size_t budget) {
+    const auto maxScroll = static_cast<int>(count > budget ? count - budget : 0);
+    if (view.page == DashPage::Log && view.options.logFollow && !view.logScrollHeld) view.scroll = maxScroll;
+    view.scroll = std::clamp(view.scroll, 0, maxScroll);
+    return static_cast<std::size_t>(view.scroll);
+}
+
+} // namespace dash_detail
+
+/**
+ * Full-screen frame for `view`. The page scrolls inside the terminal rows; the row counter, the data age and the key list stay
+ * at the bottom, and the title closes the frame. `view.scroll` is clamped to the page. Colour follows `view.color`.
+ */
+inline std::string renderDashboard(const DashModel &input, DashView &view) {
+    using namespace dash_detail;
+    view.localizedPageRows = 0;
+    view.localizedPreviousRows = 0;
+    const DashModel m = dashboardModelForView(input, view);
     const size_t W = static_cast<size_t>(view.columns < 60 ? 60 : view.columns);
     const std::vector<Line> body = view.page == DashPage::Details ? detailsPage(m, W, view.options)
                                    : view.page == DashPage::Log    ? logPage(view.logFrozen ? view.frozenLog : m.logEntries, W, view.options)
@@ -556,11 +627,7 @@ inline std::string renderDashboard(const DashModel &input, DashView &view) {
     const long extra = static_cast<long>(1 + dataRows.size() + 1);
     size_t budget = n;
     if (view.rows > 0) budget = static_cast<size_t>(std::max<long>(1, static_cast<long>(view.rows) - 1 - extra));
-    const size_t maxScroll = n > budget ? n - budget : 0;
-    if (view.page == DashPage::Log && view.options.logFollow && !view.logScrollHeld) view.scroll = static_cast<int>(maxScroll);
-    if (view.scroll < 0) view.scroll = 0;
-    if (static_cast<size_t>(view.scroll) > maxScroll) view.scroll = static_cast<int>(maxScroll);
-    const size_t from = static_cast<size_t>(view.scroll);
+    const size_t from = dashboardFirstRow(view, n, budget);
     const size_t to = std::min(n, from + budget);
 
     std::string out;
@@ -576,7 +643,8 @@ inline std::string renderDashboard(const DashModel &input, DashView &view) {
 /** Applies one key to the view. False when the key means nothing here (Q is the caller's: it stops the run). */
 inline bool handleDashKey(DashView &view, int key) {
     using namespace dash_detail;
-    const int page = view.rows > 0 ? std::max(1, view.rows - 6) : 10;
+    const int page = view.localizedPageRows > 0 ? view.localizedPageRows
+        : view.rows > 0 ? std::max(1, view.rows - 6) : 10;
     switch (key) {
         case 'd':
         case 'D':
@@ -608,7 +676,8 @@ inline bool handleDashKey(DashView &view, int key) {
         case kKeyDown: view.scroll += 1; return true;  // the renderer clamps it to the page
         case kKeyPageUp:
             if (view.page == DashPage::Log) view.logScrollHeld = true;
-            view.scroll = std::max(0, view.scroll - page); return true;
+            view.scroll = std::max(0, view.scroll - (view.localizedPreviousRows > 0 ? view.localizedPreviousRows : page));
+            return true;
         case kKeyPageDown: view.scroll += page; return true;
         default: return false;
     }

@@ -67,7 +67,7 @@ if(CANARY_ENABLE_TERMINAL_ICU)
   endforeach()
 endif()
 
-option(CANARY_ENABLE_NATIVE_SETTINGS_LANGUAGE "Enable Chinese Settings in native UTF-8 terminals" OFF)
+option(CANARY_ENABLE_NATIVE_SETTINGS_LANGUAGE "Enable Chinese Settings and Dashboard in native UTF-8 terminals" OFF)
 if(CANARY_ENABLE_NATIVE_SETTINGS_LANGUAGE)
   if(NOT CANARY_ENABLE_TERMINAL_ICU)
     message(FATAL_ERROR "Native Settings language requires the explicit ICU backend")
@@ -92,6 +92,7 @@ if(CANARY_ENABLE_NATIVE_SETTINGS_LANGUAGE)
   add_library(canary_native_settings_language STATIC
     "${CMAKE_SOURCE_DIR}/src/product/native_settings_text.cpp"
     "${CMAKE_SOURCE_DIR}/src/product/native_settings_panel.cpp"
+    "${CMAKE_SOURCE_DIR}/src/product/native_dashboard.cpp"
     "${CMAKE_SOURCE_DIR}/src/product/native_language_editor.cpp")
   target_compile_features(canary_native_settings_language PUBLIC cxx_std_17)
   target_compile_definitions(canary_native_settings_language PUBLIC CANARY_NATIVE_SETTINGS_LANGUAGE=1)

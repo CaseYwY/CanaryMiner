@@ -24,6 +24,12 @@
 #include "../src/product/meter_archive_reader.h"
 #include "../src/product/manual_market.h"
 #include "product_test_util.h"
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+#include "../src/product/console_output_protocol.h"
+#include "../src/product/native_dashboard.h"
+#include "../src/product/product_cli.h"
+#include "../src/product/redact.h"
+#endif
 
 using namespace om;
 
@@ -1064,6 +1070,168 @@ static void testTransportAggregation() {
 
 #if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
 namespace {
+int testNativeDashboardLogLayout() {
+    LanguagePreferences preferences;
+    preferences.language = "zh-Hans";
+    preferences.textOrder = TerminalTextOrder::Logical;
+
+    const auto retainsLine = [&](const std::string &line, int columns) {
+        DashModel model;
+        model.logEntries.push_back({line, {}, {}, DashLogSeverity::Unclassified});
+        DashView view;
+        view.page = DashPage::Log;
+        view.columns = columns;
+        view.rows = 256;
+        auto frame = renderChineseDashboard(model, view, preferences);
+        if (!frame) return false;
+        frame->erase(std::remove(frame->begin(), frame->end(), '\n'), frame->end());
+        return frame->find(line) != std::string::npos;
+    };
+
+    std::string narrowLine;
+    for (int word = 0; word < 138; ++word) narrowLine += "abcdefghijkl ";
+    CHECK_MSG("20-column log retains the full 1794-byte printable line", retainsLine(narrowLine, 20));
+
+    const std::string tail = u8" 终端 end-of-8192-byte-log";
+    const std::string maximumLine = std::string(8192 - tail.size(), 'x') + tail;
+    CHECK_MSG("dashboard retains the full 8192-byte worker log including its tail", retainsLine(maximumLine, 120));
+
+    std::string redactable;
+    for (int option = 0; option < 910; ++option) redactable += "--pass x ";
+    redactable += "OK";
+    const Redactor redactor;
+    const auto expanded = "GPU 0: " + redactor.apply(redactable);
+    CHECK(redactable.size() == 8192 && expanded.size() > 16384);
+    CHECK_MSG("dashboard retains the complete redacted record after expansion", retainsLine(expanded, 120));
+
+    DashModel malformed;
+    std::string malformedLine = u8"raw\x1b[31m 登录";
+    malformedLine.push_back(static_cast<char>(0xff));
+    malformedLine += u8"\u202e 结束";
+    malformed.logEntries.push_back({malformedLine, {}, {}, DashLogSeverity::Unclassified});
+    DashView safeView;
+    safeView.page = DashPage::Log;
+    const auto safeFrame = renderChineseDashboard(malformed, safeView, preferences);
+    CHECK_MSG("worker log replaces controls and malformed bytes while keeping printable UTF-8",
+              safeFrame && safeFrame->find(u8"raw?[31m 登录?? 结束") != safeFrame->npos &&
+              safeFrame->find('\x1b') == safeFrame->npos && safeFrame->find('\xff') == safeFrame->npos &&
+              safeFrame->find(u8"\u202e") == safeFrame->npos);
+
+    std::string combiningLine;
+    for (int cell = 0; cell < 160; ++cell) combiningLine += u8"a\u0301\u0301\u0301\u0301\u0301";
+    DashModel model;
+    const std::string newest = " newest-200";
+    const auto padding = std::string(1800 - combiningLine.size() - newest.size(), 'x');
+    for (int index = 0; index < 200; ++index) {
+        const auto suffix = index == 199 ? newest : std::string(newest.size(), 'x');
+        model.logEntries.push_back({combiningLine + padding + suffix, {}, {}, DashLogSeverity::Unclassified});
+    }
+
+    DashView view;
+    view.page = DashPage::Log;
+    view.columns = 240;
+    view.rows = 256;
+    const auto following = renderChineseDashboard(model, view, preferences);
+    CHECK_MSG("byte-limited following frame shows the newest log line", following && following->find(newest) != following->npos);
+    view.logScrollHeld = true;
+    view.scroll = 0;
+    const auto first = renderChineseDashboard(model, view, preferences);
+    CHECK_MSG("manual scroll starts above the newest log line", first && first->find(newest) == first->npos);
+    CHECK(handleDashKey(view, kKeyPageDown));
+    const auto later = renderChineseDashboard(model, view, preferences);
+    CHECK_MSG("Page Down can reach newest log line in a byte-limited frame", later && later->find(newest) != later->npos);
+    if (following && first && later) {
+        for (const auto *frame : {&*following, &*first, &*later}) {
+            const auto rows = std::count(frame->begin(), frame->end(), '\n');
+            CHECK(frame->size() + 3 * static_cast<std::size_t>(rows) + 9 <= consoleOutputLimit);
+        }
+    }
+
+    const auto recordTag = [](int index) { return "[page-record-" + std::to_string(index) + "]"; };
+    const auto checkAdjacentPages = [&](const DashModel &records, int columns, int rows, const std::string &scenario) {
+        DashView pageView;
+        pageView.page = DashPage::Log;
+        pageView.columns = columns;
+        pageView.rows = rows;
+        NativeDashboardLogLayout cache;
+        const auto visible = [&] {
+            const auto frame = renderChineseDashboard(records, pageView, preferences, &cache);
+            std::vector<int> indices;
+            if (frame) for (int index = 0; index < 200; ++index)
+                if (frame->find(recordTag(index)) != frame->npos) indices.push_back(index);
+            return indices;
+        };
+
+        const auto tailPage = visible();
+        CHECK_MSG((scenario + ": following shows the end of the log").c_str(),
+                  !tailPage.empty() && tailPage.front() > 0 && tailPage.back() == 199);
+        CHECK(handleDashKey(pageView, kKeyPageUp));
+        const auto previousPage = visible();
+        CHECK_MSG((scenario + ": Page Up shows the immediately preceding record").c_str(),
+                  !tailPage.empty() && !previousPage.empty() && previousPage.front() < tailPage.front() &&
+                  std::find(previousPage.begin(), previousPage.end(), tailPage.front() - 1) != previousPage.end());
+        CHECK(handleDashKey(pageView, kKeyPageDown));
+        const auto nextPage = visible();
+        CHECK_MSG((scenario + ": Page Down advances with no gap").c_str(),
+                  !previousPage.empty() && !nextPage.empty() && nextPage.front() > previousPage.front() &&
+                  nextPage.front() <= previousPage.back() + 1);
+        if (!nextPage.empty() && nextPage.back() < 199) {
+            CHECK(handleDashKey(pageView, kKeyPageDown));
+            const auto lastPage = visible();
+            CHECK_MSG((scenario + ": Page Down reaches the bottom while follow is held").c_str(),
+                      !lastPage.empty() && lastPage.front() > nextPage.front() &&
+                      lastPage.front() <= nextPage.back() + 1 && lastPage.back() == 199);
+        }
+    };
+
+    std::string denseCell = "a";
+    for (int mark = 0; mark < 19; ++mark) denseCell += u8"\u0301";
+    std::string denseRecord;
+    for (int cell = 0; cell < 200; ++cell) denseRecord += denseCell;
+    DashModel mixedPages, shortPages;
+    for (int index = 0; index < 200; ++index) {
+        const auto tag = recordTag(index);
+        shortPages.logEntries.push_back({tag, {}, {}, DashLogSeverity::Unclassified});
+        mixedPages.logEntries.push_back({index < 150 ? tag + " " + denseRecord : tag, {}, {}, DashLogSeverity::Unclassified});
+    }
+    checkAdjacentPages(mixedPages, 240, 256, "mixed byte-limited log");
+    checkAdjacentPages(shortPages, 240, 15, "row-limited log with follow control");
+    checkAdjacentPages(shortPages, 28, 24, "narrow log with wrapped held status");
+
+    DashModel ring;
+    const std::string evicted = "evicted-log-record";
+    const std::string repeated = "A repeated record wraps at the narrow width";
+    ring.logEntries.assign(200, {repeated, {}, {}, DashLogSeverity::Unclassified});
+    ring.logEntries.front().text = evicted;
+    DashView ringView;
+    ringView.page = DashPage::Log;
+    ringView.columns = 80;
+    ringView.rows = 256;
+    NativeDashboardLogLayout cache;
+    const auto original = renderChineseDashboard(ring, ringView, preferences, &cache);
+    CHECK(original && original->find(evicted) != original->npos);
+    if (original) {
+        const auto at = original->find(repeated);
+        CHECK(at != original->npos && original->find(repeated, at + repeated.size()) != original->npos);
+    }
+    CHECK(renderChineseDashboard(ring, ringView, preferences, &cache) == original);
+
+    auto coldView = ringView;
+    const std::string added = "added-log-record";
+    ring.logEntries.erase(ring.logEntries.begin());
+    ring.logEntries.push_back({added, {}, {}, DashLogSeverity::Unclassified});
+    const auto updated = renderChineseDashboard(ring, ringView, preferences, &cache);
+    CHECK(updated && updated->find(added) != updated->npos && updated->find(evicted) == updated->npos);
+    CHECK(updated == renderChineseDashboard(ring, coldView, preferences));
+
+    ringView.columns = 20;
+    coldView = ringView;
+    const auto resized = renderChineseDashboard(ring, ringView, preferences, &cache);
+    CHECK(resized && resized != updated);
+    CHECK(resized == renderChineseDashboard(ring, coldView, preferences));
+    return finishTests("native dashboard log layout");
+}
+
 class LanguageDashboardReader final : public DisplaySampleReader {
 public:
     DisplaySampleReading read(size_t, const std::atomic<bool> &) override { return {}; }
@@ -1072,6 +1240,7 @@ public:
 class LanguageDashboardFleet final : public WorkerFleet {
     unsigned &launches_;
     bool stopped_ = false;
+    bool emittedLog_ = false;
 public:
     explicit LanguageDashboardFleet(unsigned &launches) : launches_(launches) {}
     bool start(unsigned slots, GameGuardTime) override { return slots == 1; }
@@ -1087,12 +1256,17 @@ public:
         view.exitCode = stopped_ ? 0 : -1;
         return view;
     }
-    std::vector<std::string> takeLines(unsigned) override { return {}; }
+    std::vector<std::string> takeLines(unsigned) override {
+        if (launches_ == 0 || emittedLog_) return {};
+        emittedLog_ = true;
+        return {"Accepted +1 / Error"};
+    }
     void requestStop() override { stopped_ = true; }
     void stop() override {}
 };
 
-int nativeLanguageDashboard(const std::filesystem::path &directory) {
+int nativeLanguageDashboard(const std::filesystem::path &directory, const LanguageOverrides &overrides,
+                            bool unicodeDevice) {
     // Exercise the real dashboard and preference owner with a memory-only fleet and reader.
     const auto state = std::filesystem::absolute(directory);
     const auto languagePath = state / "language-preferences.json";
@@ -1101,12 +1275,15 @@ int nativeLanguageDashboard(const std::filesystem::path &directory) {
     options.dashboard = options.noEnergy = options.noMarket = true;
     options.donationOn = false;
     options.seeds = {seed(0)};
+    if (unicodeDevice) options.seeds.front().name = u8"显卡测试一二三四五六";
     options.exe = "unused synthetic worker";
     options.stop = &fixtureSignalStop;
     options.uiPreferencesPath = (state / "ui-preferences.json").u8string();
     options.languagePreferencesPath = languagePath.u8string();
     LanguagePreferencesStore store(languagePath);
-    if (!store.load(&options.languageContext.requested, nullptr)) return 85;
+    LanguagePreferences saved;
+    if (!store.load(&saved, nullptr) || !applyLanguageOverrides(saved, overrides, &options.languageContext.requested)) return 85;
+    options.languageContext.cliOverrides = overrides.ascii || overrides.language || overrides.formattingLocale;
     options.displaySampleFactory = [](const std::vector<DisplaySampleTarget> &) {
         return std::make_unique<LanguageDashboardReader>();
     };
@@ -1122,8 +1299,15 @@ int nativeLanguageDashboard(const std::filesystem::path &directory) {
 
 int main(int argc, char **argv) {
 #if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
-    if (argc == 3 && std::string(argv[1]) == "--native-language-dashboard-test")
-        return nativeLanguageDashboard(std::filesystem::u8path(argv[2]));
+    if (argc == 2 && std::string(argv[1]) == "--native-language-dashboard-layout-test")
+        return testNativeDashboardLogLayout();
+    if (argc >= 3 && std::string(argv[1]) == "--native-language-dashboard-test") {
+        CliParse cli;
+        if (!parseProductCli(argc - 2, argv + 2, &cli, nullptr)) return 85;
+        const bool unicodeDevice = cli.rest == std::vector<std::string>{"--fixture-unicode-device"};
+        if (!cli.rest.empty() && !unicodeDevice) return 85;
+        return nativeLanguageDashboard(std::filesystem::u8path(argv[2]), cli.ov.presentation, unicodeDevice);
+    }
 #endif
     if(argc==2&&std::string(argv[1])=="--market-reference-bridge-test"){
         if(!platformInit())return 83;
