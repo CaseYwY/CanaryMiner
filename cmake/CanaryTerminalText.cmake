@@ -96,6 +96,7 @@ if(CANARY_ENABLE_NATIVE_SETTINGS_LANGUAGE)
     "${CMAKE_SOURCE_DIR}/src/product/native_pool_security_settings.cpp"
     "${CMAKE_SOURCE_DIR}/src/product/native_runtime_settings.cpp"
     "${CMAKE_SOURCE_DIR}/src/product/native_manual_market_settings.cpp"
+    "${CMAKE_SOURCE_DIR}/src/product/native_market_readiness_settings.cpp"
     "${CMAKE_SOURCE_DIR}/src/product/native_electricity_settings.cpp"
     "${CMAKE_SOURCE_DIR}/src/product/native_energy_authorization_settings.cpp"
     "${CMAKE_SOURCE_DIR}/src/product/native_tariff_settings.cpp"

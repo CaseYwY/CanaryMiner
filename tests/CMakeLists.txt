@@ -2414,6 +2414,11 @@ if(CANARY_ENABLE_NATIVE_SETTINGS_LANGUAGE)
       $<TARGET_FILE:test_pearl_native_language_cli_host> ${native_language_test_driver}
       --supervisor $<TARGET_FILE:test_native_language_supervisor> --manual-reference-settings)
   set_tests_properties(native_manual_reference_terminal PROPERTIES TIMEOUT 120)
+  add_test(NAME native_market_readiness_terminal
+    COMMAND ${Python3_EXECUTABLE} -B ${R}/tests/test_native_language_terminal.py
+      $<TARGET_FILE:test_pearl_native_language_cli_host> ${native_language_test_driver}
+      --supervisor $<TARGET_FILE:test_native_language_supervisor> --market-readiness)
+  set_tests_properties(native_market_readiness_terminal PROPERTIES TIMEOUT 90)
   add_test(NAME native_electricity_settings_terminal
     COMMAND ${Python3_EXECUTABLE} -B ${R}/tests/test_native_language_terminal.py
       $<TARGET_FILE:test_pearl_native_language_cli_host> ${native_language_test_driver}
@@ -2886,6 +2891,9 @@ endforeach()
 foreach(target test_product_settings test_product_display test_product_runtime_settings test_product_history canary_settings_preview test_manual_market test_credit_review credit_review_fixture)
   target_link_libraries(${target} PRIVATE canary_economics)
 endforeach()
+if(TARGET canary_native_settings_language)
+  target_link_libraries(test_product_settings PRIVATE canary_native_settings_language)
+endif()
 add_test(NAME product_history_clock_boundary COMMAND $<TARGET_FILE:test_product_history> --async-clock-boundary)
 set_tests_properties(product_history_clock_boundary PROPERTIES TIMEOUT 20)
 

@@ -311,6 +311,62 @@ static void panelTests() {
     CHECK(p.render(60,12,ColorLevel::None).find("Public feeds 1/6") != std::string::npos);
 }
 
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+static void nativeMarketReadinessContext() {
+    using Key = i18n::MarketReadinessMessageKey;
+    const auto label = [](Key key) { return i18n::marketReadinessMessage("zh-Hans", key).text; };
+    CHECK(i18n::marketReadinessMessage("zh-Hans", Key::BuildOn).locale == "zh-Hans");
+    const RuntimePreferences defaults;
+    CHECK(!defaults.economicModeRequested && !defaults.publicTickersRequested &&
+          !defaults.publicRewardRequested && !defaults.publicMarketCloudflareDoh);
+
+    SettingsPanel panel;
+    panel.open(UiPreferences{});
+    panel.group = 3;
+    panel.field = 1;
+    panel.groupsFocused = false;
+    LanguageSettingsContext presentation;
+    presentation.nativeTerminal = true;
+    presentation.requested.language = "zh-Hans";
+    presentation.requested.textOrder = TerminalTextOrder::Logical;
+    unsigned writes = 0;
+    const auto save = [&](const UiPreferences &, std::string *) {
+        ++writes;
+        return false;
+    };
+    const auto key = [&](int code) {
+        return panel.key(code, save, {}, {}, 0, {}, {}, {}, {}, {}, &presentation);
+    };
+    const auto frame = [&] { return panel.render(60, 12, ColorLevel::None, &presentation); };
+    CHECK(frame().find(label(Key::Entry)) != std::string::npos);
+    CHECK(key('\r') == SettingsResult::None && panel.marketReadiness.visible);
+
+    panel.marketReadiness.setContext(true, false);
+    const auto available = frame();
+    CHECK(available.find("Gate PEARL_USDT") != std::string::npos);
+    CHECK(available.find(label(Key::BuildOn)) != std::string::npos);
+    CHECK(available.find("--no-market") == std::string::npos);
+    CHECK(available.find(label(Key::Approval)) != std::string::npos);
+    CHECK(available.find(label(Key::Credit)) != std::string::npos);
+
+    panel.marketReadiness.setContext(true, true);
+    const auto suppressed = frame();
+    CHECK(suppressed.find(label(Key::BuildOn)) != std::string::npos);
+    CHECK(suppressed.find("--no-market") != std::string::npos);
+    CHECK(suppressed.find(label(Key::Approval)) != std::string::npos);
+    key('v');
+    key('\r');
+    CHECK(panel.marketReadiness.visible && !panel.dirty() && !writes);
+
+    presentation.requested.textOrder = TerminalTextOrder::Ascii;
+    const auto english = frame();
+    CHECK(english == panel.render(60, 12, ColorLevel::None));
+    CHECK(english.find("HTTPS build on") != std::string::npos && english.find("CLI: --no-market") != std::string::npos);
+    CHECK(key(27) == SettingsResult::None && !panel.marketReadiness.visible && panel.field == 1);
+    CHECK(!panel.dirty() && !writes);
+}
+#endif
+
 static void storeTests() {
     UiPreferences p;
     std::string error;
@@ -395,6 +451,9 @@ int main() {
     decoderTests();
     savedMeterBillTests();
     panelTests();
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+    nativeMarketReadinessContext();
+#endif
     storeTests();
     diagnosticOpenTests();
     return finishTests("product_settings");

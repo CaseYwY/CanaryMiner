@@ -218,7 +218,7 @@ class SettingsPanel {
         }
         if (marketReadiness.visible) {
             if (key == 3 || key == 'q' || key == 'Q') return SettingsResult::Quit;
-            marketReadiness.key(key);
+            marketReadiness.key(key, nativeReview());
             return SettingsResult::None;
         }
         if (runtime.visible) {
@@ -416,7 +416,15 @@ class SettingsPanel {
 #endif
             return manual.render(columns, rows, color);
         }
-        if (marketReadiness.visible) return marketReadiness.render(columns, rows, color);
+        if (marketReadiness.visible) {
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+            if (chinese) {
+                if (auto localized = marketReadiness.renderNative(columns, rows, color, presentation->requested))
+                    return std::move(*localized);
+            }
+#endif
+            return marketReadiness.render(columns, rows, color);
+        }
         if (runtime.visible) {
 #if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
             if (chinese && nativeRuntimeSettingsSection(runtime.section())) {
