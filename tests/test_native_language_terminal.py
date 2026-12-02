@@ -41,6 +41,16 @@ ZH_GAME_REVIEW = "仅审阅 game-preferences.json"
 ZH_GAME_SAVED = "已保存游戏默认值"
 ZH_GAME_LEAVE = "未保存的游戏默认值"
 EN_GAME = "Games / saved defaults"
+EN_RUNTIME = "CanaryMiner / Runtime controls"
+ZH_RUNTIME = "运行控制"
+ZH_RUNTIME_REVIEW = "仅审阅 runtime-preferences.json"
+ZH_RUNTIME_END = "[运行设置审阅结束]"
+ZH_RUNTIME_SAVED = "已保存运行默认值。"
+ZH_RUNTIME_ECONOMY_SAVED = "已保存经济模式请求。"
+ZH_RUNTIME_LEAVE = "未保存的运行默认值"
+ZH_RUNTIME_WAIT = "配置的主机等待："
+ZH_RUNTIME_HISTORY = "配置的历史采集："
+ZH_RUNTIME_ECONOMY = "经济模式请求"
 EN_POOL = "Pools / TLS declarations"
 ZH_POOL = "矿池 / TLS 声明"
 ZH_POOL_REVIEW = "仅审阅 pool-security-preferences.json"
@@ -631,6 +641,216 @@ def check_dashboard_game_settings(cli, driver, supervisor, root, saved_language,
     assert json.loads(game.read_bytes()) == dict(json.loads(saved_game), mode="coexist")
     assert language.read_bytes() == saved_language
     assert not (language.parent / "ui-preferences.json").exists()
+
+
+def open_runtime(session, *, history=False, chinese=True):
+    session.until(ZH_SETTINGS if chinese else EN_SETTINGS)
+    session.send(RIGHT * (8 if history else 1) + b"\t" + (DOWN if history else b"") + b"\r")
+    session.until(ZH_RUNTIME if chinese else EN_RUNTIME)
+
+
+def make_runtime_fixture(directory, saved_language, configured=None):
+    config, language = make_config(directory)
+    language.write_bytes(saved_language)
+    runtime = language.parent / "runtime-preferences.json"
+    if configured is not None:
+        runtime.write_bytes((json.dumps(dict(schema_version=1, **configured)) + "\n").encode("ascii"))
+    return config, runtime
+
+
+def check_runtime_controls(cli, driver, root, saved_language):
+    config, runtime = make_runtime_fixture(root / "runtime controls and history", saved_language)
+    state = runtime.parent
+    history = state / "accepted-history.sqlite3"
+    originals = {config: config.read_bytes(), state / "language-preferences.json": saved_language,
+                 history: b"existing history fixture"}
+    history.write_bytes(originals[history])
+
+    with Session(cli, driver, config, columns=120, rows=42) as session:
+        open_runtime(session)
+        session.until(f"> {ZH_RUNTIME_WAIT}0 ms", f"{ZH_RUNTIME_HISTORY}开启",
+                      f"{ZH_RUNTIME_ECONOMY} [关闭]", "没有活动挖矿会话", missing=(EN_RUNTIME,))
+        range_error = "请输入 0 到 1000 ms 的整数"
+        reedit = "按 Esc 重新编辑。"
+        for keys, visible, error in ((b"qdls", "qdls", range_error), (b"1001", "1001", range_error),
+                                     (b"1\t2", "12", reedit), ("31２".encode("utf-8"), "31", reedit),
+                                     (b"00000", "00000", range_error)):
+            session.send(b"\r" + keys + b"\r")
+            session.until(f"> {visible}_", error, "[Ctrl+C]", missing=(ZH_RUNTIME_REVIEW,))
+            assert not runtime.exists()
+            session.send(ESCAPE)
+            session.until(f"> {ZH_RUNTIME_WAIT}0 ms", missing=("[Ctrl+C]",))
+        session.send(b"\r321\rv")
+        session.until(ZH_RUNTIME_REVIEW, "主机等待：0 ms -> 321 ms", "下次明确启动", ZH_RUNTIME_END)
+        assert not runtime.exists(), "opening Runtime Review saved the draft"
+        session.send(b"\r")
+        session.until(ZH_RUNTIME_SAVED, f"> {ZH_RUNTIME_WAIT}321 ms")
+        session.quit()
+    assert json.loads(runtime.read_bytes()) == {"schema_version": 1, "work_wait_ms": 321, "history_enabled": True}
+
+    with Session(cli, driver, config, columns=120, rows=42) as session:
+        open_runtime(session, history=True)
+        session.until(f"> {ZH_RUNTIME_HISTORY}开启", f"{ZH_RUNTIME_WAIT}321 ms", f"{ZH_RUNTIME_ECONOMY} [关闭]")
+        session.send(b" v")
+        session.until(ZH_RUNTIME_REVIEW, "历史采集：开启 -> 关闭", ZH_RUNTIME_END)
+        assert json.loads(runtime.read_bytes())["history_enabled"] is True
+        session.send(b"\r")
+        session.until(ZH_RUNTIME_SAVED, f"> {ZH_RUNTIME_HISTORY}关闭")
+        session.send(UP + b"\r0\rv")
+        session.until(ZH_RUNTIME_REVIEW, "主机等待：321 ms -> 0 ms", ZH_RUNTIME_END)
+        assert json.loads(runtime.read_bytes())["work_wait_ms"] == 321
+        session.send(b"\r")
+        session.until(ZH_RUNTIME_SAVED, f"> {ZH_RUNTIME_WAIT}0 ms")
+        default_off = runtime.read_bytes()
+        assert json.loads(default_off) == {"schema_version": 1, "work_wait_ms": 0, "history_enabled": False}
+
+        session.send(b"\t\t v")
+        session.until(ZH_RUNTIME_REVIEW, f"{ZH_RUNTIME_ECONOMY}：关闭 -> 开启",
+                      "启用需要合格的币价和电费数据", "--no-market", ZH_RUNTIME_END)
+        assert runtime.read_bytes() == default_off
+        session.send(b"\r")
+        session.until(ZH_RUNTIME_ECONOMY_SAVED, f"> {ZH_RUNTIME_ECONOMY} [开启]", "--no-market")
+        assert json.loads(runtime.read_bytes()) == dict(json.loads(default_off), economic_mode_requested=True)
+        session.send(b" v")
+        session.until(ZH_RUNTIME_REVIEW, f"{ZH_RUNTIME_ECONOMY}：开启 -> 关闭", ZH_RUNTIME_END)
+        session.send(b"\r")
+        session.until(ZH_RUNTIME_ECONOMY_SAVED, f"> {ZH_RUNTIME_ECONOMY} [关闭]")
+        assert runtime.read_bytes() == default_off
+
+        session.send(UP + b" ")
+        session.until(f"> {ZH_RUNTIME_HISTORY}开启")
+        session.send(ESCAPE)
+        session.until(ZH_RUNTIME_LEAVE, "[D]", "[Esc]")
+        session.send(b"d")
+        session.until(ZH_SETTINGS)
+        session.quit()
+    assert runtime.read_bytes() == default_off
+
+    with Session(cli, driver, config, ("--ascii-ui",), columns=120, rows=42) as session:
+        open_runtime(session, history=True, chinese=False)
+        session.until("Configured host wait: 0 ms", "> Configured history collection: off", "Economy req [off]")
+        session.send(b"v")
+        session.until("Review runtime-preferences.json only", "No changes.")
+        session.quit(ascii_only=True)
+    assert runtime.read_bytes() == default_off
+
+    with Session(cli, driver, config, columns=120, rows=42) as session:
+        session.until(ZH_SETTINGS)
+        session.send(RIGHT * 3 + b"\t" + DOWN * 2)
+        market_sections = (("Public ticker request", "Public tickers [off]"), ("Market refresh", "Latest"),
+                           ("Economic market timing", "Lookback"), ("Market DNS", "System DNS"),
+                           ("Pearl block subsidy", "Request [off]"))
+        for index, (title, content) in enumerate(market_sections):
+            session.send((DOWN if index else b"") + b"\r")
+            screen = session.until("CanaryMiner / " + title, content, missing=(ZH_RUNTIME,))
+            assert screen.isascii(), f"Market section {title!r} entered the localized runtime renderer"
+            session.send(ESCAPE)
+            session.until(ZH_SETTINGS)
+        session.quit()
+    assert runtime.read_bytes() == default_off
+    for path, expected in originals.items():
+        assert path.read_bytes() == expected
+    for name in ("ui-preferences.json", "game-preferences.json", "pool-security-preferences.json",
+                 "manual-market-preferences.json"):
+        assert not (state / name).exists(), f"runtime controls touched {name}"
+
+
+def check_runtime_receipts(cli, driver, root, saved_language):
+    config, runtime = make_runtime_fixture(root / "runtime conflict", saved_language,
+                                           {"work_wait_ms": 125, "history_enabled": True})
+    original = runtime.read_bytes()
+    newer = b'{"schema_version":1,"work_wait_ms":333,"history_enabled":true}\n'
+    columns, rows = 40, 12
+    pending = "滚至末尾后保存。"
+    save = "[Enter] 保存"
+    with Session(cli, driver, config, columns=columns, rows=rows) as session:
+        open_runtime(session)
+        session.until("> 等待：125 ms")
+        session.send(b"\r400\rv")
+        screen = session.until(ZH_RUNTIME_REVIEW, pending, missing=(save, ZH_RUNTIME_END))
+        assert_fits(screen, columns, rows)
+        session.send(b"\r" + DOWN)
+        screen = session.until(pending, changed_from=screen, missing=(save, ZH_RUNTIME_END))
+        assert runtime.read_bytes() == original, "early Enter saved a partial Runtime Review"
+        for _ in range(45):
+            assert_fits(screen, columns, rows)
+            if ZH_RUNTIME_END in screen:
+                break
+            session.send(PAGE_DOWN)
+            screen = session.until(changed_from=screen)
+        else:
+            raise AssertionError("narrow Runtime Review never reached its end marker")
+        assert save in screen and runtime.read_bytes() == original
+        session.send(PAGE_UP + b"\r")
+        session.until(pending, missing=(save, ZH_RUNTIME_END))
+        assert runtime.read_bytes() == original, "moving away from the review end must disarm Save"
+        session.send(PAGE_DOWN)
+        session.until(ZH_RUNTIME_END, save)
+        runtime.write_bytes(newer)
+        session.send(b"\r")
+        status = ("保存未确认。", "请放大窗口以检查。")
+        hidden = ("I Inspect", "R Reveal", "schema_version", ZH_RUNTIME_SAVED)
+        assert_fits(session.until(*status, missing=hidden), columns, rows)
+        session.send(b"r\r")
+        assert_fits(session.until(*status, missing=hidden), columns, rows)
+        session.send(ESCAPE)
+        session.terminal.finish()
+    assert runtime.read_bytes() == newer
+
+    config, runtime = make_runtime_fixture(root / "damaged runtime preferences", saved_language)
+    malformed = b'{"schema_version":1,"work_wait_ms":"not a number"}\n'
+    runtime.write_bytes(malformed)
+    with Session(cli, driver, config, columns=120, rows=42) as session:
+        session.until(ZH_SETTINGS)
+        session.send(RIGHT + b"\t\r")
+        session.until(ZH_SETTINGS, "无法读取运行设置。原有文件保留。",
+                      missing=(ZH_RUNTIME_REVIEW, "not a number"))
+        session.quit()
+    assert runtime.read_bytes() == malformed
+
+
+def check_dashboard_runtime(cli, driver, supervisor, root, saved_language):
+    config, runtime = make_runtime_fixture(root / "dashboard runtime controls", saved_language,
+                                           {"work_wait_ms": 125, "history_enabled": True})
+    original = runtime.read_bytes()
+    frozen = ("当前主机等待：0 ms（CLI 覆盖）", "当前历史：开启（启动默认值）")
+    with Session(cli, driver, config, ("--fixture-runtime-controls",), columns=120, rows=42,
+                 supervisor=supervisor) as session:
+        session.until(ZH_DASHBOARD_HARDWARE, ZH_DASHBOARD_SETTINGS)
+        session.send(b"s")
+        open_runtime(session, history=True)
+        session.until(*frozen, f"{ZH_RUNTIME_WAIT}125 ms", f"> {ZH_RUNTIME_HISTORY}开启",
+                      f"{ZH_RUNTIME_ECONOMY} [关闭]")
+        session.send(b" " + UP + b"\r777\rv")
+        session.until(ZH_RUNTIME_REVIEW, "主机等待：125 ms -> 777 ms", "历史采集：开启 -> 关闭", *frozen,
+                      "等待 0 ms", "历史 关闭", ZH_RUNTIME_END)
+        assert runtime.read_bytes() == original
+        session.send(b"\r")
+        session.until(ZH_RUNTIME_SAVED, *frozen, f"{ZH_RUNTIME_WAIT}777 ms", f"{ZH_RUNTIME_HISTORY}关闭")
+        session.send(ESCAPE)
+        session.until(ZH_SETTINGS)
+        session.send(ESCAPE)
+        session.until(ZH_DASHBOARD_HARDWARE, ZH_DASHBOARD_SETTINGS)
+        session.quit()
+    assert json.loads(runtime.read_bytes()) == {"schema_version": 1, "work_wait_ms": 777, "history_enabled": False}
+
+
+def runtime_settings(cli, driver=None, supervisor=None):
+    saved_language = (json.dumps({
+        "schema_version": 1, "language": "zh-Hans", "formatting_locale": "en", "digits": "latin",
+        "text_order": "logical", "direction": "auto", "ambiguous_cells": 1, "emoji_cells": 2, "grouping": True,
+    }) + "\n").encode("ascii")
+    with tempfile.TemporaryDirectory(prefix="canary-native-runtime-") as directory:
+        root = Path(directory)
+        check_runtime_controls(cli, driver, root, saved_language)
+        check_runtime_receipts(cli, driver, root, saved_language)
+        if supervisor:
+            check_dashboard_runtime(cli, driver, supervisor, root, saved_language)
+
+    terminal = "Windows ConPTY" if driver else "Linux PTY"
+    running = ", frozen running defaults" if supervisor else ""
+    print(f"{terminal}: localized runtime controls/history, exact input, review, receipts, "
+          f"economy default off, ASCII and Market isolation{running} passed")
 
 
 def pool_rule(mode="unchanged", tls="", tcp="", consent=False):
@@ -1226,8 +1446,12 @@ if __name__ == "__main__":
         parser.add_argument("driver", type=Path)
     parser.add_argument("--supervisor", type=Path)
     parser.add_argument("--rejecting-preferences-helper", type=Path)
+    parser.add_argument("--runtime-settings", action="store_true")
     args = parser.parse_args()
     driver = getattr(args, "driver", None)
-    main(args.cli.resolve(strict=True), driver.resolve(strict=True) if driver else None,
-         args.supervisor.resolve(strict=True) if args.supervisor else None,
-         args.rejecting_preferences_helper.resolve(strict=True) if args.rejecting_preferences_helper else None)
+    entries = (args.cli.resolve(strict=True), driver.resolve(strict=True) if driver else None,
+               args.supervisor.resolve(strict=True) if args.supervisor else None)
+    if args.runtime_settings:
+        runtime_settings(*entries)
+    else:
+        main(*entries, args.rejecting_preferences_helper.resolve(strict=True) if args.rejecting_preferences_helper else None)

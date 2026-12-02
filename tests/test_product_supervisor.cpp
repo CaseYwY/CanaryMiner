@@ -1266,7 +1266,7 @@ public:
 };
 
 int nativeLanguageDashboard(const std::filesystem::path &directory, const LanguageOverrides &overrides,
-                            bool unicodeDevice, bool kryptexHongKong) {
+                            bool unicodeDevice, bool kryptexHongKong, bool runtimeControls) {
     // Exercise the real dashboard and preference owner with a memory-only fleet and reader.
     const auto state = std::filesystem::absolute(directory);
     const auto languagePath = state / "language-preferences.json";
@@ -1284,6 +1284,17 @@ int nativeLanguageDashboard(const std::filesystem::path &directory, const Langua
     options.poolSecurityPreferencesPath = (state / "pool-security-preferences.json").u8string();
     options.gameContext.running = true;
     options.gameContext.effective = GamePreferences{};
+    if (runtimeControls) {
+        const auto path = state / "runtime-preferences.json";
+        RuntimePreferences defaults;
+        if (!RuntimePreferencesStore(path).load(&defaults, nullptr)) return 87;
+        options.runtimePreferencesPath = path.u8string();
+        options.runtimeContext.running = true;
+        options.runtimeContext.cliWorkWait = 0;
+        options.runtimeContext.cliNoMarket = true;
+        options.runtimeContext.effective = effectiveRuntimePreferences(defaults, options.runtimeContext);
+        options.resolvedWorkWait = options.runtimeContext.effective.workWaitMs;
+    }
     if (kryptexHongKong) {
         std::ifstream input(state.parent_path() / "config.json", std::ios::binary);
         if (!input) return 87;
@@ -1338,8 +1349,10 @@ int main(int argc, char **argv) {
         if (!parseProductCli(argc - 2, argv + 2, &cli, nullptr)) return 85;
         const bool unicodeDevice = cli.rest == std::vector<std::string>{"--fixture-unicode-device"};
         const bool kryptexHongKong = cli.rest == std::vector<std::string>{"--fixture-kryptex-hk"};
-        if (!cli.rest.empty() && !unicodeDevice && !kryptexHongKong) return 85;
-        return nativeLanguageDashboard(std::filesystem::u8path(argv[2]), cli.ov.presentation, unicodeDevice, kryptexHongKong);
+        const bool runtimeControls = cli.rest == std::vector<std::string>{"--fixture-runtime-controls"};
+        if (!cli.rest.empty() && !unicodeDevice && !kryptexHongKong && !runtimeControls) return 85;
+        return nativeLanguageDashboard(std::filesystem::u8path(argv[2]), cli.ov.presentation,
+                                       unicodeDevice, kryptexHongKong, runtimeControls);
     }
 #endif
     if(argc==2&&std::string(argv[1])=="--market-reference-bridge-test"){
