@@ -44,27 +44,38 @@ int nativeReview() {
         CHECK(frame.has_value());
         return frame.value_or(std::string{});
     };
+    const auto present=[&] {
+        const auto frame=render();
+        const auto marker=panel.nativeReviewFrameMarker();
+        CHECK(marker!=0);
+        panel.observeNativeReviewFrame(marker,columns,rows);
+        return frame;
+    };
+    const auto open=[&] { panel.open(initial); present(); };
     panel.open(initial);
+    key('i');
+    CHECK(!panel.reveal);
+    present();
     key('e');
     CHECK(panel.page==EnergyAuthorizationPage::Review&&panel.reviewedCommand.devices==original);
     access.selectedDevices={replacement};
-    CHECK(render().find(original.front())==std::string::npos);
+    CHECK(present().find(original.front())==std::string::npos);
     key('i');
     const auto revealed=render();
     CHECK(revealed.find(original[0])!=std::string::npos&&revealed.find(original[1])!=std::string::npos);
     CHECK(revealed.find(replacement)==std::string::npos);
     const auto display=panel.nativeReviewFrameMarker();
-    CHECK(display!=0);
+    CHECK(display!=0&&!panel.nativeReviewNeedsInputDrain());
     panel.observeNativeReviewFrame(display,columns-1,rows);
     key(' ');
     CHECK(!panel.acknowledged);
     panel.observeNativeReviewFrame(display,columns,rows);
     key(' ');
-    CHECK(panel.acknowledged);
+    CHECK(panel.acknowledged&&!panel.nativeReviewNeedsInputDrain());
     key('\r');
     CHECK(!submissions&&panel.page==EnergyAuthorizationPage::Review);
     auto resized=panel.renderNative(columns,rows+1,ColorLevel::None,access,language);
-    CHECK(resized.has_value()&&resized->find(u8"[Space] 确认")!=std::string::npos);
+    CHECK(resized.has_value()&&resized->find(u8"[Space] 确认")!=std::string::npos&&!panel.nativeReviewNeedsInputDrain());
     panel.observeNativeReviewFrame(panel.nativeReviewFrameMarker(),columns,rows+1);
     key('\r');
     CHECK(!submissions&&panel.page==EnergyAuthorizationPage::Review);
@@ -73,16 +84,27 @@ int nativeReview() {
     key(' ');
     render();
     const auto confirmedDisplay=panel.nativeReviewFrameMarker();
-    CHECK(confirmedDisplay!=0&&confirmedDisplay!=display);
+    CHECK(confirmedDisplay!=0&&confirmedDisplay!=display&&panel.nativeReviewNeedsInputDrain());
     panel.observeNativeReviewFrame(confirmedDisplay,columns,rows);
     key(kKeyF2);
     CHECK(!submissions&&panel.page==EnergyAuthorizationPage::Review);
     key('\r');
     CHECK(submissions==1&&panel.submittedTicket==9&&panel.submittedGeneration==7);
+    CHECK(!panel.nativeReviewNeedsInputDrain());
+
+    open();
+    key(' ');
+    key('v');
+    CHECK(panel.page==EnergyAuthorizationPage::Review&&!panel.nativeReviewNeedsInputDrain());
+    key('\r');
+    CHECK(submissions==1);
+    CHECK(present().find(u8"[Enter] 提交")!=std::string::npos&&panel.nativeReviewNeedsInputDrain());
+    key(27);
 
     access.selectedDevices=original;
-    panel.open(initial);
+    open();
     key('e');
+    present();
     key('i');
     render();
     const auto stale=panel.nativeReviewFrameMarker();
@@ -121,14 +143,31 @@ int nativeReview() {
     CHECK(panel.draftPolicy.persistenceAuthorized&&!panel.reveal);
     CHECK(submissions==1);
 
-    panel.open(initial);
+    open();
     key('i');
     CHECK(panel.reveal&&render().find(original.front())!=std::string::npos);
     panel.update(changed);
     key('i');
     CHECK(!panel.reveal&&render().find(original.front())==std::string::npos);
+    CHECK(panel.nativeReviewNeedsInputDrain());
 
-    panel.open(initial);
+    open();
+    const auto previouslyHidden=panel.nativeReviewFrameMarker();
+    panel.update(replaced);
+    key('i');
+    CHECK(!panel.reveal);
+    render();
+    const auto nowHidden=panel.nativeReviewFrameMarker();
+    CHECK(nowHidden!=0&&nowHidden!=previouslyHidden&&panel.nativeReviewNeedsInputDrain());
+    panel.observeNativeReviewFrame(previouslyHidden,columns,rows);
+    key('i');
+    CHECK(!panel.reveal&&panel.nativeReviewNeedsInputDrain());
+    panel.observeNativeReviewFrame(nowHidden,columns,rows);
+    CHECK(!panel.nativeReviewNeedsInputDrain());
+    key('i');
+    CHECK(panel.reveal);
+
+    open();
     key('e');
     render();
     panel.update({});
@@ -140,6 +179,14 @@ int nativeReview() {
     key('i');
     CHECK(!panel.reveal);
     CHECK(key(27)==EnergyAuthorizationPanelResult::Close&&!panel.visible);
+
+    panel.open(initial);
+    auto small=panel.renderNative(columns,10,ColorLevel::None,access,language);
+    CHECK(small.has_value()&&small->find("[Esc]")!=std::string::npos&&panel.nativeReviewFrameMarker()!=0);
+    panel.observeNativeReviewFrame(panel.nativeReviewFrameMarker(),columns,10);
+    key('i');
+    CHECK(!panel.reveal);
+    CHECK(key(27)==EnergyAuthorizationPanelResult::Close);
 
     std::vector<std::string> fullSelection;
     for(unsigned i=1;i<=64;++i){
@@ -162,9 +209,10 @@ int nativeReview() {
         CHECK(frame.has_value());
         return frame.value_or(std::string{});
     };
-    panel.open(initial);
+    open();
     key('e');
     CHECK(renderShort().find("GPU-dddddddd")==std::string::npos);
+    panel.observeNativeReviewFrame(panel.nativeReviewFrameMarker(),columns,shortRows);
     access.selectedDevices={replacement};
     key('i');
     bool reachedEnd=false;

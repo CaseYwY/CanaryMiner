@@ -116,6 +116,9 @@ class SettingsPanel {
         if (runtime.visible && nativeRuntimeSettingsSection(runtime.section())) return runtime.nativeReviewFrameMarker();
         return 0;
     }
+    bool nativeReviewNeedsInputDrain() const {
+        return !poolSecurity.visible&&energyAuthorization.nativeReviewNeedsInputDrain();
+    }
     void observeNativeReviewFrame(uint64_t marker, int columns, int rows) {
         if (poolSecurity.visible) poolSecurity.observeNativeMigrationFrame(marker, columns, rows);
         else if (energyAuthorization.visible) energyAuthorization.observeNativeReviewFrame(marker, columns, rows);

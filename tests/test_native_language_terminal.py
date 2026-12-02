@@ -1643,7 +1643,20 @@ def authorization_review_end(session, screen, *, columns=None, rows=None):
     raise AssertionError("Energy authorization Review never reached its delivered final screen")
 
 
-def private_authorization_review(session, action, title, *, expected_absent=None):
+def settled_authorization_confirmation(session, previous, file=None, original=None, *, wait_seconds=0.20):
+    confirmed = session.until(ZH_AUTHORIZATION_END, ZH_AUTHORIZATION_SUBMIT, changed_from=previous, join_rows=True)
+    # Let the terminal owner complete its acknowledgement and drain before sending a fresh key.
+    deadline = time.monotonic() + wait_seconds
+    while time.monotonic() < deadline:
+        session.terminal.screen()
+        if file is not None:
+            actual = file.read_bytes() if file.exists() else None
+            assert actual == original, "buffered Enter submitted the authorization"
+        time.sleep(0.02)
+    return confirmed
+
+
+def private_authorization_end(session, action, title):
     session.send(action)
     hidden = session.until(title, join_rows=True)
     assert AUTHORIZATION_UUID not in hidden and AUTHORIZATION_OTHER_UUID not in hidden
@@ -1652,10 +1665,15 @@ def private_authorization_review(session, action, title, *, expected_absent=None
     final, _ = authorization_review_end(session, first)
     assert ZH_AUTHORIZATION_ACKNOWLEDGE in authorization_screen_text(final), final
     assert ZH_AUTHORIZATION_SUBMIT not in authorization_screen_text(final), final
+    return final
+
+
+def private_authorization_review(session, action, title, *, expected_absent=None):
+    final = private_authorization_end(session, action, title)
     if expected_absent is not None:
         assert not expected_absent.exists()
     session.send(b" ")
-    session.until(ZH_AUTHORIZATION_END, ZH_AUTHORIZATION_SUBMIT, changed_from=final, join_rows=True)
+    settled_authorization_confirmation(session, final, expected_absent)
     session.send(b"\r")
 
 
@@ -1702,6 +1720,7 @@ def check_energy_authorization_enabled(cli, driver, root, *, supervisor=None):
         frame = session.until("REVIEW SAVE", join_rows=True)
         final, _ = authorization_review_end(session, frame)
         assert ZH_AUTHORIZATION_SUBMIT in authorization_screen_text(final)
+        settled_authorization_confirmation(session, None, file)
         session.send(ESCAPE)
         session.until("审阅已取消", join_rows=True)
         assert not file.exists()
@@ -1734,8 +1753,15 @@ def check_energy_authorization_enabled(cli, driver, root, *, supervisor=None):
         session.until(ZH_AUTHORIZATION_END, ZH_AUTHORIZATION_ACKNOWLEDGE, missing=(ZH_AUTHORIZATION_SUBMIT,),
                       join_rows=True)
         assert not file.exists()
-        session.send(b" ")
-        session.until(ZH_AUTHORIZATION_END, ZH_AUTHORIZATION_SUBMIT, changed_from=final, join_rows=True)
+        # One write exceeds the POSIX decoder's batch size or the Windows helper's
+        # single-key poll. None of these Enter keys were sent after confirmation.
+        session.send(b" " + b"\r" * (32 if driver else 320))
+        confirmed = settled_authorization_confirmation(session, final, file)
+        session.send(UP)
+        back = session.until("已确认。滚至末尾。", changed_from=confirmed, missing=(ZH_AUTHORIZATION_END,), join_rows=True)
+        assert not file.exists()
+        session.send(DOWN)
+        settled_authorization_confirmation(session, back, file)
         if driver is None:
             session.terminal.resize(columns, 10)
             short = session.until("12", missing=(ZH_AUTHORIZATION_SUBMIT,), join_rows=True)
@@ -1748,7 +1774,7 @@ def check_energy_authorization_enabled(cli, driver, root, *, supervisor=None):
             session.send(b"\r")
             assert not file.exists()
             session.send(b" ")
-            session.until(ZH_AUTHORIZATION_END, ZH_AUTHORIZATION_SUBMIT, changed_from=end, join_rows=True)
+            settled_authorization_confirmation(session, end, file)
         session.send(b"\r")
         session.until(ZH_AUTHORIZATION_SAVED, join_rows=True)
         registered = authorization_document(file, enrolled=2, enabled=False)
@@ -1764,10 +1790,10 @@ def check_energy_authorization_enabled(cli, driver, root, *, supervisor=None):
         enrolled = file.read_bytes()
         session.send(b" ")
         session.until(ZH_AUTHORIZATION_ON)
-        session.send(b"v")
+        session.send(b"v" + b"\r" * (32 if driver else 320))
         final, _ = authorization_review_end(session, session.until("REVIEW SAVE"))
         assert ZH_AUTHORIZATION_SUBMIT in authorization_screen_text(final)
-        assert file.read_bytes() == enrolled
+        settled_authorization_confirmation(session, None, file, enrolled, wait_seconds=0.65)
         session.send(b"\r")
         session.until(ZH_AUTHORIZATION_SAVED, ZH_AUTHORIZATION_INACTIVE)
         saved = authorization_document(file, enrolled=2, enabled=True)
@@ -1804,6 +1830,17 @@ def check_energy_authorization_enabled(cli, driver, root, *, supervisor=None):
     assert corrupt.read_bytes() == invalid_bytes
     assert not list(corrupt.parent.glob("energy-history.*.db"))
 
+    stop_config, stop_language = energy_authorization_config(root / "buffered stop")
+    with Session(cli, driver, stop_config, columns=116, rows=52,
+                 command=[cli, "settings", "--config", stop_config, "--no-market"]) as session:
+        open_energy_authorization(session)
+        session.until(ZH_AUTHORIZATION_OFF, "IDLE")
+        private_authorization_end(session, b"e", "REVIEW ENROLLMENT")
+        session.send(b" " + b"\r" * (32 if driver else 320) + b"q")
+        raw = session.terminal.finish()
+        assert b"Settings closed. No mining was started." in raw
+        assert not (stop_language.parent / "energy-persistence.json").exists()
+
 
 def check_energy_authorization_running(cli, driver, supervisor, config, file):
     start_path = file.parent / "fixture-worker-starts.txt"
@@ -1829,6 +1866,7 @@ def check_energy_authorization_running(cli, driver, supervisor, config, file):
                 session.send(b"v")
                 final, _ = authorization_review_end(session, session.until("REVIEW SAVE"))
                 assert ZH_AUTHORIZATION_SUBMIT in authorization_screen_text(final)
+                settled_authorization_confirmation(session, None, file, file.read_bytes())
                 session.send(b"\r")
                 session.until(ZH_AUTHORIZATION_SAVED, capture)
                 saved = authorization_document(file, enrolled=2, enabled=requested)

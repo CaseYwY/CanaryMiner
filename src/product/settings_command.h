@@ -79,9 +79,15 @@ inline int runSettingsCommand(const std::string &stateDir, volatile sig_atomic_t
 #if defined(_WIN32)
             const auto input=output->pollKey();const int key=input.key;
 #elif defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
-            const bool reviewing=panel.nativeReviewFrameMarker()!=0;
+            const auto reviewMarker=panel.nativeReviewFrameMarker();
+            const bool reviewing=reviewMarker!=0;
             const auto display=reviewing?output->snapshot():ConsoleOutputSnapshot{};
             const auto size=reviewing?terminalSize({0,0}):TerminalSize{};
+            if(reviewing&&display.acceptedScreenMarker==reviewMarker&&panel.nativeReviewNeedsInputDrain()){
+                const auto stopped=keys.drainScreenInput(reviewMarker);
+                if(!stopped){result=3;quit=true;break;}
+                if(*stopped){quit=true;break;}
+            }
             const auto input=keys.pollWithContext(display.acceptedScreenMarker,size);const int key=input.key;
 #else
             const int key=keys.poll();
@@ -152,10 +158,16 @@ inline int runSettingsCommand(const std::string &stateDir, volatile sig_atomic_t
         const auto text=initial?"Preferences PENDING - NOT Saved\nInitial idle inspection\nNo mining is started\nQ/^C Stop; Esc Close\n":
             overlay?preferences.render(columns,rows,color):panel.render(columns,rows,color,&preferences.context.language);
         uint64_t screenMarker=0;
+        bool drainInput=false;
 #if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
-        if(!initial&&!overlay)screenMarker=panel.nativeReviewFrameMarker();
+        if(!initial&&!overlay){
+            screenMarker=panel.nativeReviewFrameMarker();
+#if defined(_WIN32)
+            drainInput=panel.nativeReviewNeedsInputDrain();
 #endif
-        if(!output->submit(settingsFrameBytes(text),true,screenMarker)){result=3;break;}
+        }
+#endif
+        if(!output->submit(settingsFrameBytes(text),true,screenMarker,drainInput)){result=3;break;}
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
     }
     }catch(...){result=3;}

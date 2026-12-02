@@ -151,7 +151,7 @@ std::optional<std::string> EnergyAuthorizationPanel::renderNative(int columns, i
     setNativeReviewGeometry(columns, rows);
     const auto previous = nativeReviewDelivery_.beginFrame();
     const auto publishNonReview = [&] {
-        return !nativeNonReviewFrameRequired_ || nativeReviewDelivery_.publish(previous, columns, rows, 0, 0, false);
+        return nativeReviewDelivery_.publish(previous, columns, rows, 0, 0, false);
     };
     if (field >= i18n::energyAuthorizationFieldKeys().size() || rows == 1) return std::nullopt;
 
@@ -163,11 +163,12 @@ std::optional<std::string> EnergyAuthorizationPanel::renderNative(int columns, i
             if (!text.append(header, "请增宽终端。", Tone::Canary)) return std::nullopt;
         } else if (!appendPanel(text, header, PanelKey::ShortTitle, Tone::Canary) ||
                    !appendPanel(text, header, PanelKey::ShortResize)) return std::nullopt;
-        if (nativeNonReviewFrameRequired_) {
-            if (!text.appendControls(footer, {{"[Q]", "停止"}})) return std::nullopt;
-        } else if (!appendPanel(text, footer, PanelKey::ShortKeys)) return std::nullopt;
+        if (page == Page::Review) {
+            if (!appendPanel(text, footer, PanelKey::ShortKeys)) return std::nullopt;
+        } else if (!text.appendControls(footer, {{"[Esc]", "返回"}, {"[Q]", "停止"}})) return std::nullopt;
         if (footer.size() > limit) footer.erase(footer.begin(), footer.end() - limit);
         if (header.size() + footer.size() > limit) header.resize(limit - footer.size());
+        if (page != Page::Review && !publishNonReview()) return std::nullopt;
         return frame(header, {}, {}, footer, 0, 0);
     }
 

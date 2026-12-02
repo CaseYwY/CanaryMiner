@@ -32,7 +32,7 @@ struct ConsoleOutputSnapshot {
 };
 class ConsoleOutput {
     using Clock=std::chrono::steady_clock;
-    struct Job {std::string bytes;Clock::time_point admitted;bool screen=false;uint64_t screenMarker=0;};
+    struct Job {std::string bytes;Clock::time_point admitted;bool screen=false;uint64_t screenMarker=0;bool drainInput=false;};
     std::filesystem::path helper_;
     const SessionIntent &intent_;SessionToken token_;ConsoleOutputPolicy policy_;
     NativeProcessLifetime life_;mutable std::mutex mutex_;std::mutex lifecycle_;
@@ -59,7 +59,7 @@ class ConsoleOutput {
         return !cancel_.load();
     }
     LocalTaskStatus exchange(DuplexTaskProcess &process,uint64_t ticket,const Job &job,const std::atomic<bool> &cancel,unsigned timeout,bool terminal=false){
-        std::string wire;if(!encodeConsoleOutput(ticket,job.bytes,&wire))return LocalTaskStatus::Invalid;
+        std::string wire;if(!encodeConsoleOutput(ticket,job.bytes,&wire,job.drainInput))return LocalTaskStatus::Invalid;
         const auto valid=[&]{const auto age=Clock::now()-job.admitted;return age>=Clock::duration::zero()&&age<std::chrono::milliseconds(timeout);};
         if(cancel.load()||!life_.current())return life_.current()?LocalTaskStatus::Cancelled:LocalTaskStatus::Unreaped;
         if(!valid())return LocalTaskStatus::Timeout;
@@ -82,7 +82,7 @@ class ConsoleOutput {
                     if(cancel.load()||!life_.current())return life_.current()?LocalTaskStatus::Cancelled:LocalTaskStatus::Unreaped;
                     if(key&&keys_.size()>=64)return LocalTaskStatus::Invalid;
                     view_.observeTerminalSize(columns,rows);
-                    // The helper reads the key before writing this job. It belongs to the previous screen.
+                    // Ordinary keys precede the write. Protected writes can return only a screen-independent stop key.
                     if(key)keys_.push_back({key,view_.acceptedScreenMarker,{static_cast<int>(columns),static_cast<int>(rows)}});
                 }
                 return LocalTaskStatus::Ok; // accepted by the native output operation, not proof a human saw it
@@ -142,6 +142,7 @@ class ConsoleOutput {
             {std::lock_guard<std::mutex> lock(mutex_);
                 if(status!=LocalTaskStatus::Ok){if(!cancel_.load())revoke(ConsoleOutputState::Faulted,status);}
                 else if(!cancel_.load()&&life_.current()){view_.state=ConsoleOutputState::Ready;view_.transport=status;view_.issued=view_.accepted=1;}}
+            uint64_t drainedScreenMarker=0;
             while(status==LocalTaskStatus::Ok){
                 Job job;uint64_t ticket=0;bool have=false;
                 {std::unique_lock<std::mutex> lock(mutex_);
@@ -162,6 +163,8 @@ class ConsoleOutput {
                     }
                     continue;
                 }
+                // A coalesced paint cannot consume the drain for a frame the helper has not written.
+                if(job.screenMarker==drainedScreenMarker)job.drainInput=false;
                 status=exchange(process,ticket,job,cancel_,policy_.operationTimeoutMs,policy_.terminalInput);
                 {std::lock_guard<std::mutex> lock(mutex_);
                     view_.inFlight=false;
@@ -170,6 +173,7 @@ class ConsoleOutput {
                         view_.accepted=ticket;
                         view_.outputAccepted=view_.outputAccepted||!job.bytes.empty();
                         if(job.screen)view_.acceptedScreenMarker=job.screenMarker;
+                        if(job.drainInput)drainedScreenMarker=job.screenMarker;
                     }
                 }
             }
@@ -198,16 +202,18 @@ class ConsoleOutput {
         attempted_=true;cancel_=false;started_=Clock::now();view_.state=ConsoleOutputState::Starting;
         try{thread_=std::thread([this]{run();});return true;}catch(...){view_.settled=true;revoke(ConsoleOutputState::Faulted,LocalTaskStatus::Unavailable);return false;}
     }
-    bool submit(std::string bytes,bool screen=false,uint64_t screenMarker=0){
+    bool submit(std::string bytes,bool screen=false,uint64_t screenMarker=0,bool drainInput=false){
         std::lock_guard<std::mutex> lock(mutex_);
         if(foreign()||!current())return false;
-        if(bytes.empty()||bytes.size()>consoleOutputLimit){revoke(ConsoleOutputState::Faulted,LocalTaskStatus::Invalid);return false;}
+        if(bytes.empty()||bytes.size()>consoleOutputLimit||(drainInput&&(!screen||!screenMarker||!policy_.terminalInput))){
+            revoke(ConsoleOutputState::Faulted,LocalTaskStatus::Invalid);return false;
+        }
         try{
             const auto began=Clock::now();const bool replace=screen&&!queue_.empty()&&queue_.back().screen;
             const auto old=replace?queue_.back().bytes.size():0;
             if((!replace&&queue_.size()>=32)||view_.queuedBytes-old+bytes.size()>1048576){revoke(ConsoleOutputState::Faulted,LocalTaskStatus::Invalid);return false;}
-            if(replace){queue_.back()=Job{std::move(bytes),began,true,screenMarker};view_.queuedBytes-=old;view_.queuedBytes+=queue_.back().bytes.size();}
-            else{queue_.push_back(Job{std::move(bytes),began,screen,screenMarker});view_.queuedBytes+=queue_.back().bytes.size();}
+            if(replace){queue_.back()=Job{std::move(bytes),began,true,screenMarker,drainInput};view_.queuedBytes-=old;view_.queuedBytes+=queue_.back().bytes.size();}
+            else{queue_.push_back(Job{std::move(bytes),began,screen,screenMarker,drainInput});view_.queuedBytes+=queue_.back().bytes.size();}
             view_.queued=queue_.size();wake_.notify_one();return true;
         }catch(...){revoke(ConsoleOutputState::Faulted,LocalTaskStatus::Unavailable);return false;}
     }

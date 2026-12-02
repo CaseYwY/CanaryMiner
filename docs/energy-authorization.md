@@ -60,8 +60,9 @@ These leases serialize individual operations, not the lifetime of an active coll
 - Queued and persisted confirmation are distinct. A changed owner revision cancels review, and a changed saved baseline cannot silently rebase an old dirty draft. Enrollment-fixed retention fields are read-only. Saved/effective capture and CLI override are separate labels.
 
 In the Chinese preview, the terminal must deliver each scrolled review before advancing. For enrollment, confirmation
-or unknown-result acknowledgement, press **I** in Review, read to the final row, press **Space** and wait for the
-updated review before pressing **Enter**. Changing terminal size clears that acknowledgement. Enrollment shows the
+or unknown-result acknowledgement, press **I** in Review, read to the final row, then press **Space**. When the review
+reaches the submission prompt, it clears queued input and waits for a fresh **Enter**. Changing terminal size clears
+the private acknowledgement. Enrollment shows the
 exact device list captured when Review started. Unsupported numeric input and a tenth digit leave the draft unchanged.
 After leaving Review or an owner change, wait for the replacement page to reach the terminal before sending commands.
 
