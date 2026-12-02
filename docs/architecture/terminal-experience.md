@@ -24,7 +24,7 @@ canary-miner config preview --input - --json
 canary-miner config apply --input - --json
 ```
 
-In this proposal, `--input -` reads a JSON document from stdin. The preview identifies the target, base revision, changed fields and when they will take effect. Apply consumes the reviewed change and reports the resulting revision.
+In this proposal, `--input -` reads a JSON document from stdin. The preview identifies the target, base revision, changed fields and when they will take effect. Apply verifies that the target, base revision, fields and typed values match the preview. A mismatch requires a fresh preview, even if the revision is current. A successful apply reports the resulting revision.
 
 The first end-to-end workflow uses one setting with a known default. An agent reads the subsidy maximum age, previews a change from 120 to 410 seconds and inspects the diff. A second read still shows 120. After applying the reviewed change, a new process and the TUI both show 410. Resetting to 120 restores the sparse default. If a person edits the same settings after preview, the agent receives a conflict and can read the new revision. Repeat on Windows and Linux with the source and economic mode off.
 
