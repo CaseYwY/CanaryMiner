@@ -37,6 +37,7 @@ namespace om {
 
 enum class SettingsPage { Browse, Review, Leave };
 enum class SettingsResult { None, Close, Quit, OpenRuntime, OpenManualMarket, OpenElectricity, OpenTariff, OpenGame, OpenPoolSecurity, OpenLanguage };
+enum class DisplaySaveNotice { None, NotAdmitted, Rejected, Unconfirmed };
 
 class SettingsPanel {
    public:
@@ -48,6 +49,9 @@ class SettingsPanel {
     SettingsPage page = SettingsPage::Browse;
     UiPreferences active, draft;
     std::string message;
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+    DisplaySaveNotice displaySaveNotice = DisplaySaveNotice::None;
+#endif
     RuntimeSettingsPanel runtime;
     GameSettingsPanel game;
     PoolSecuritySettingsPanel poolSecurity;
@@ -73,6 +77,9 @@ class SettingsPanel {
         page = SettingsPage::Browse;
         reviewOffset = 0;
         message.clear();
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+        displaySaveNotice = DisplaySaveNotice::None;
+#endif
         runtime.visible = false;
         game.visible = false;
         poolSecurity.visible=false;
@@ -113,12 +120,14 @@ class SettingsPanel {
     void updateBillingReview(){if(billingReview.visible)billingReview.sync(billingAccess);}
     void stopBillingReview(){meterArchive.close();billingReview.key(3,billingAccess);}
 
-    SettingsResult key(int key, const Save &save, const RuntimeSettingsPanel::Save &runtimeSave = {}, const ManualMarketSettingsPanel::Save &manualSave = {}, uint64_t nowUtc = 0, const ElectricitySettingsPanel::Save &electricitySave = {}, const TariffSettingsPanel::Save &tariffSave = {}, const GameSettingsPanel::Save &gameSave = {}, const PoolSecuritySettingsPanel::Save &poolSave = {},const LanguageSettingsPanel::Save &languageSave={}) {
-        const auto result=routeKey(key,save,runtimeSave,manualSave,nowUtc,electricitySave,tariffSave,gameSave,poolSave,languageSave);
+    SettingsResult key(int key, const Save &save, const RuntimeSettingsPanel::Save &runtimeSave = {}, const ManualMarketSettingsPanel::Save &manualSave = {}, uint64_t nowUtc = 0, const ElectricitySettingsPanel::Save &electricitySave = {}, const TariffSettingsPanel::Save &tariffSave = {}, const GameSettingsPanel::Save &gameSave = {}, const PoolSecuritySettingsPanel::Save &poolSave = {}, const LanguageSettingsPanel::Save &languageSave = {},
+                       const LanguageSettingsContext *presentation = nullptr) {
+        const auto result=routeKey(key,save,runtimeSave,manualSave,nowUtc,electricitySave,tariffSave,gameSave,poolSave,languageSave,presentation);
         if(result==SettingsResult::Quit)stopBillingReview();
         return result;
     }
-    SettingsResult routeKey(int key,const Save &save,const RuntimeSettingsPanel::Save &runtimeSave,const ManualMarketSettingsPanel::Save &manualSave,uint64_t nowUtc,const ElectricitySettingsPanel::Save &electricitySave,const TariffSettingsPanel::Save &tariffSave,const GameSettingsPanel::Save &gameSave,const PoolSecuritySettingsPanel::Save &poolSave,const LanguageSettingsPanel::Save &languageSave){
+    SettingsResult routeKey(int key,const Save &save,const RuntimeSettingsPanel::Save &runtimeSave,const ManualMarketSettingsPanel::Save &manualSave,uint64_t nowUtc,const ElectricitySettingsPanel::Save &electricitySave,const TariffSettingsPanel::Save &tariffSave,const GameSettingsPanel::Save &gameSave,const PoolSecuritySettingsPanel::Save &poolSave,const LanguageSettingsPanel::Save &languageSave,
+                            [[maybe_unused]] const LanguageSettingsContext *presentation = nullptr) {
         if(language.visible)return language.key(key,languageSave)==LanguageSettingsResult::Quit?SettingsResult::Quit:SettingsResult::None;
         if(poolSecurity.visible)return poolSecurity.key(key,poolSave)==PoolSecuritySettingsResult::Quit?SettingsResult::Quit:SettingsResult::None;
         if(game.visible)return game.key(key,gameSave)==GameSettingsResult::Quit?SettingsResult::Quit:SettingsResult::None;
@@ -145,7 +154,8 @@ class SettingsPanel {
         }
         if (page == SettingsPage::Review) {
 #if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
-            const int pageStep = localizedReview_ ? 1 : 5;
+            const int pageStep = presentation && presentation->nativeTerminal &&
+                canRenderChineseSettings(presentation->requested) ? 1 : 5;
 #else
             const int pageStep = 5;
 #endif
@@ -158,6 +168,9 @@ class SettingsPanel {
                 if (save && save(draft, &error)) {
                     active = draft;
                     message = i18n::settingsEnglish(i18n::SettingsMessageKey::Saved);
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+                    displaySaveNotice = DisplaySaveNotice::None;
+#endif
                     page = SettingsPage::Browse;
                 } else message = error.empty() ? i18n::settingsEnglish(i18n::SettingsMessageKey::SaveFailed) : error;
             }
@@ -244,7 +257,6 @@ class SettingsPanel {
     std::string render(int columns, int rows, ColorLevel color,
                        [[maybe_unused]] const LanguageSettingsContext *presentation = nullptr) const {
 #if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
-        localizedReview_ = false;
         const bool nativeTerminal = presentation && presentation->nativeTerminal;
         const bool chinese = nativeTerminal && canRenderChineseSettings(presentation->requested);
         if (language.visible) {
@@ -270,10 +282,7 @@ class SettingsPanel {
         if (runtime.visible) return runtime.render(columns, rows, color);
 #if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
         if (chinese) {
-            if (auto localized = renderNative(columns, rows, color, presentation->requested)) {
-                localizedReview_ = page == SettingsPage::Review;
-                return std::move(*localized);
-            }
+            if (auto localized = renderNative(columns, rows, color, presentation->requested)) return std::move(*localized);
         }
 #endif
         using namespace dash_detail;
@@ -333,7 +342,6 @@ class SettingsPanel {
    private:
 #if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
     std::optional<std::string> renderNative(int columns, int rows, ColorLevel color, const LanguagePreferences &) const;
-    mutable bool localizedReview_ = false;
 #endif
     static i18n::UiFieldMessageKey severityKey(unsigned value) {
         using Key = i18n::UiFieldMessageKey;

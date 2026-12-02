@@ -15,6 +15,19 @@ TerminalSegment fieldValue(i18n::UiFieldMessageKey key, Tone tone) {
     return {{std::string(i18n::uiFieldMessage("zh-Hans", key).text), i18n::uiFieldEnglish(key)}, tone};
 }
 
+const char *displaySaveText(DisplaySaveNotice status, bool compact = false) {
+    switch (status) {
+        case DisplaySaveNotice::NotAdmitted:
+            return compact ? "保存未受理。" : "显示设置保存未受理。草稿保留。";
+        case DisplaySaveNotice::Rejected:
+            return compact ? "保存被拒绝。" : "显示设置保存被拒绝。草稿保留，请重新打开后再保存。";
+        case DisplaySaveNotice::Unconfirmed:
+            return compact ? "保存未确认。" : "显示设置的保存结果未确认。请检查后再操作。";
+        default:
+            return nullptr;
+    }
+}
+
 void appendMessageRows(std::vector<std::string> &rows, const TerminalMessageRows &message,
                        ColorLevel color, Tone tone, std::string_view marker = {}) {
     for (const auto &row : message.rows) {
@@ -143,6 +156,7 @@ std::optional<std::string> SettingsPanel::renderNative(int columns, int rows, Co
 
     const auto notice = [&]() -> std::string {
         if (message.empty()) return "简体中文为机器辅助译稿。";
+        if (const auto *text = displaySaveText(displaySaveNotice)) return text;
         for (const auto key : {Key::Saved, Key::SaveFailed})
             if (message == i18n::settingsEnglish(key)) return chinese(key);
         using ActionKey = i18n::SettingsActionMessageKey;
@@ -165,7 +179,8 @@ std::optional<std::string> SettingsPanel::renderNative(int columns, int rows, Co
     if (header.size() + footer.size() + essentialRows > maximumRows) return std::nullopt;
     if (!message.empty() && header.size() + footer.size() + essentialRows + noticeRows.size() > maximumRows) {
         noticeRows.clear();
-        const char *summary = message == i18n::settingsEnglish(Key::Saved) ? "已保存。" :
+        const auto *summary = displaySaveText(displaySaveNotice, true);
+        if (!summary) summary = message == i18n::settingsEnglish(Key::Saved) ? "已保存。" :
             message == i18n::settingsEnglish(Key::SaveFailed) ? "保存失败。" :
             page == SettingsPage::Review ? "保存未确认。" : "请放大查看状态。";
         if (!layout.append(noticeRows, summary)) return std::nullopt;

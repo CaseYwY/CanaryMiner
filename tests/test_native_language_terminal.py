@@ -2,6 +2,7 @@
 
 Pass the built or installed CLI path, followed by native_language_conpty on Windows.
 Pass --supervisor with the optional synthetic Dashboard fixture binary.
+Pass --rejecting-preferences-helper with the optional typed save-refusal fixture.
 The test uses a private config and state directory with market and energy disabled.
 """
 
@@ -12,6 +13,7 @@ import os
 from pathlib import Path
 import queue
 import re
+import shutil
 import signal
 import subprocess
 import tempfile
@@ -199,12 +201,13 @@ class Session:
     def send(self, keys):
         self.terminal.send(keys)
 
-    def until(self, *labels, missing=(), changed_from=None):
+    def until(self, *labels, missing=(), changed_from=None, join_rows=False):
         deadline = time.monotonic() + TIMEOUT
         while True:
             screen = self.terminal.screen().decode("utf-8")
-            if (screen != changed_from and all(label in screen for label in labels)
-                    and all(label not in screen for label in missing)):
+            visible = "".join(line.strip() for line in screen.splitlines()) if join_rows else screen
+            if (screen != changed_from and all(label in visible for label in labels)
+                    and all(label not in visible for label in missing)):
                 assert "\ufffd" not in screen, repr(screen)
                 return screen
             if self.terminal.process.poll() is not None or time.monotonic() >= deadline:
@@ -342,7 +345,11 @@ def check_presentation(cli, driver, root, saved_language):
     )
     with Session(cli, driver, narrow_config, columns=columns, rows=rows) as session:
         session.until(ZH_SETTINGS, "< 显示 >")
-        session.send(display_edits + LEFT * 3 + b" " + RIGHT + details_edits + RIGHT + log_edits + b"v")
+        session.send(display_edits + LEFT * 3 + b" " + RIGHT + details_edits + RIGHT + log_edits)
+        session.until("> 跟随新输出 [ ]")
+        session.send(b"v" + PAGE_DOWN)
+        assert_fits(session.until("[Enter/F2] 保存", review_labels[1], missing=(review_labels[0],)), columns, rows)
+        session.send(PAGE_UP)
         screen = session.until("[Enter/F2] 保存", review_labels[0])
         seen = set()
         for _ in review_labels:
@@ -389,6 +396,37 @@ def check_presentation(cli, driver, root, saved_language):
         session.terminal.finish()
     assert narrow_ui.read_bytes() == external
     assert narrow_language.read_bytes() == saved_language
+
+
+def check_presentation_refusal(cli, driver, helper, root, saved_language):
+    # The real executable discovers helpers alongside itself. Only this private copy uses the fixture.
+    binaries = root / "rejecting preferences helper"
+    binaries.mkdir()
+    fixture_cli = binaries / cli.name
+    shutil.copy2(cli, fixture_cli)
+    shutil.copy2(helper, binaries / ("canary_preferences_worker.exe" if driver else "canary_preferences_worker"))
+    for columns, rows, notice in ((100, 36, "显示设置保存被拒绝。草稿保留"), (20, 12, "保存被拒绝。")):
+        config, language = make_config(root / f"refused preference save {columns}")
+        language.write_bytes(saved_language)
+        ui = language.parent / "ui-preferences.json"
+        with Session(fixture_cli, driver, config, columns=columns, rows=rows) as session:
+            session.until("< 显示 >", "500 ms")
+            session.send(b"\t v")
+            session.until("[Enter/F2] 保存", "500 ms", "1000 ms")
+            session.send(b"\r")
+            assert_fits(session.until("等待显示设置", "[Q]", "[Esc]"), columns, rows)
+            assert not ui.exists()
+            # Release after the parent displays the pending receipt state, independent of timing.
+            (language.parent / "fixture-release-ui-save").touch()
+            # The full notice may fit as several physical lines even in the narrow frame.
+            assert_fits(session.until(notice, "[Enter/F2] 保存", "500 ms", "1000 ms",
+                                      missing=("已保存。", "Preference operation refused"), join_rows=True), columns, rows)
+            assert not ui.exists()
+            session.send(ESCAPE)
+            session.until("> 显示刷新", "1000 ms")
+            session.quit(chinese_ui=columns > 20)
+        assert not ui.exists()
+        assert language.read_bytes() == saved_language
 
 
 def check_dashboard(cli, driver, supervisor, root, saved):
@@ -491,7 +529,7 @@ def check_dashboard(cli, driver, supervisor, root, saved):
         assert preferences.read_bytes() == stored
 
 
-def main(cli, driver=None, supervisor=None):
+def main(cli, driver=None, supervisor=None, rejecting_helper=None):
     with tempfile.TemporaryDirectory(prefix="canary-native-language-") as directory:
         root = Path(directory)
         config, preferences = make_config(root / "ordinary settings")
@@ -602,6 +640,8 @@ def main(cli, driver=None, supervisor=None):
         for name in ("ui-preferences.json", "runtime-preferences.json", "pool-security-preferences.json"):
             assert not (preferences.parent / name).exists(), f"language editor touched {name}"
         check_presentation(cli, driver, root, saved)
+        if rejecting_helper:
+            check_presentation_refusal(cli, driver, rejecting_helper, root, saved)
         if supervisor:
             check_dashboard(cli, driver, supervisor, root, saved)
 
@@ -619,7 +659,9 @@ if __name__ == "__main__":
     if os.name == "nt":
         parser.add_argument("driver", type=Path)
     parser.add_argument("--supervisor", type=Path)
+    parser.add_argument("--rejecting-preferences-helper", type=Path)
     args = parser.parse_args()
     driver = getattr(args, "driver", None)
     main(args.cli.resolve(strict=True), driver.resolve(strict=True) if driver else None,
-         args.supervisor.resolve(strict=True) if args.supervisor else None)
+         args.supervisor.resolve(strict=True) if args.supervisor else None,
+         args.rejecting_preferences_helper.resolve(strict=True) if args.rejecting_preferences_helper else None)
