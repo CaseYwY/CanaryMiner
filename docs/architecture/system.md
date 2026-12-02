@@ -5,7 +5,7 @@
 
 ## Architecture direction
 
-Keep the portable policy/data layer host-side in the existing C++ product structure. Do not turn the renderer into a controller, copy a personal Python wrapper into production, change kernel mathematics, or require a GUI/browser runtime. Dependency/backend choices not yet reviewed are explicitly open in [decisions.md](decisions.md).
+Pearl Diver is the successor product. Its main program is written in Rust and owns the TUI, CLI, configuration, data, policies and multi-GPU supervision as those functions migrate. The C++/CUDA worker retains device contexts, stream and batch execution, Pearl proofs, Stratum, pool TLS and donation sessions. The existing native product implementation and the module map below serve as a compatibility reference. Each data store has one writer throughout the handover.
 
 ```text
 User / launcher / CLI / terminal settings
@@ -31,6 +31,8 @@ Restricted optional helper -> owned hardware controls only (separate opt-in)
 ## Modules
 
 ### M-UI
+
+For P-15 the full-screen workspace and the human and machine CLI are clients of the same typed operations. M-UI owns navigation, presentation, argument and stream formatting. M-CONFIG owns validation, revision checks and atomic settings writes. M-SUPERVISOR owns session actions and their existing authorization and lifecycle rules.
 
 Owns pure rendering, keyboard context/focus, staged edits and read-only presentation snapshots. Current anchors are `dashboard.h`, `settings.h`, `terminal_keys.h` and `status_view.h`. It never fetches prices, tunes a GPU, runs a benchmark or mutates the income ledger directly.
 

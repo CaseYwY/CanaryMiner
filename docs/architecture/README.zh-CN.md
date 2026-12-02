@@ -1,5 +1,9 @@
 # 架构书：中文执行入口
 
+**开发重心转至 Pearl Diver。** Rust 接管产品主程序，现有 C++/CUDA 矿工继续负责 GPU 执行与矿池会话。CanaryMiner 逐步转入原生后端维护、兼容修复和候选版回退。下面的 P-15 在 Pearl Diver 交付，先迁只读 CLI 与离线电费复算。
+
+**最终产品界面（P-15，待开发）。** 日常入口采用类似 OpenCode 的全屏 TUI。用键盘在会话概览、设备、日志和设置之间切换，通过命令面板查找当前可用的动作。脚本和 agent 使用非交互 CLI：读取带版本的 JSON 状态，通过标准输入预览修改，再按已审阅的版本提交并回读。两种入口共用校验、授权和生效规则，经济模式默认关闭。首个跨入口验收用例是修改补贴有效期，并在重启后从 TUI 和 CLI 读到同一结果。[交互契约与验收示例](terminal-experience.md#final-product-interface-p-15-planned)
+
 英文主文档面向公开仓库；这里帮助快速确认要求，具体合同以对应编号为准。**架构设计不等于功能已实现。**
 
 **当前交付规则：一个可独立使用的模块完成正常入口接入和声明范围内的测试后，单独提交，再开始下一个模块。** 不把底层类、辅助进程或合成测试入口当成整个模块已经可用。现状见[代码进度核查](progress-audit.md)，执行门槛见[模块交付规则](execution-plan.md#module-delivery-rule-current-user-instruction)。所有已知需人工提供的资料、授权及验收操作集中列在[人工输入与操作清单](owner-actions.zh-CN.md)；不要求提前提供私密资料。
@@ -91,7 +95,7 @@ P-08g补上[隔离保存的持久化授权与私有身份登记](../energy-autho
 | [data-and-calculations.md](data-and-calculations.md) | 收入、估值、时间、能耗和电费公式，缺失数据处理 |
 | [terminal-experience.md](terminal-experience.md) | 主面板、设置、D/L、多语言交互细节 |
 | [testing.md](testing.md) | 所有测试族与发布门槛，不把待测项目写成通过 |
-| [execution-plan.md](execution-plan.md) | P-01至P-14的依赖、验收和交接步骤 |
+| [execution-plan.md](execution-plan.md) | P-01 至 P-15 的依赖、验收和交接步骤 |
 | [decisions.md](decisions.md) | 已定／待定决策，保留变更原因 |
 | [电价调研](../research/international-electricity-billing.md) | 10个司法辖区、29个一手来源、34个合成测试规格及限制 |
 

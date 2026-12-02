@@ -19,6 +19,9 @@ Each row is a testable requirement, not a checklist of already implemented featu
 | R-UI-006 | Configure Details fields and Log level, rows, timestamps and follow behaviour; distinguish display filtering from storage retention. | M-UI | P-02 | T-UI | DONE |
 | R-UI-007 | Show configured/effective/CLI-overridden values and live/re-evaluate/reconnect/permission change classes; detect external config changes. | M-CONFIG | P-03 | T-CONFIG | PARTIAL |
 | R-UI-008 | Preserve focus and readable content on resize, short terminals, no-color/plain output and text editing; never trigger global shortcuts inside text fields. | M-UI | P-02 | T-UI | PARTIAL |
+| R-UI-009 | Provide a full-screen idle workspace and session views with keyboard navigation, contextual command search, visible activity and stop controls. | M-UI | P-15 | T-UI, T-INTERFACE | PLANNED |
+| R-CLI-001 | Provide documented noninteractive commands for the supported workspace operations with stable exit behavior. Preserve existing invocations and output contracts. | M-UI | P-15 | T-INTERFACE | PLANNED |
+| R-CLI-002 | Let agents discover, read, preview, apply and read back supported settings through versioned JSON on pipes, with revision conflicts, shared validation, activation and privacy rules. | M-CONFIG | P-15 | T-INTERFACE, T-CONFIG | PLANNED |
 | R-HIST-001 | Show rolling 24h, 7d, 30d and all-local-history accepted counts; show collection start/coverage and missing intervals. | M-HISTORY | P-04 | T-HISTORY | DONE |
 | R-HIST-002 | Count acknowledged accepted user shares only; exclude developer-donation shares and never convert share count directly into income. | M-HISTORY | P-04 | T-HISTORY | DONE |
 | R-HIST-003 | Preserve history across restarts with counter-generation/deduplication rules, bounded storage, crash recovery and explicit corruption handling. | M-HISTORY | P-04 | T-HISTORY | DONE |

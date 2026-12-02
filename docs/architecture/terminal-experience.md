@@ -1,5 +1,35 @@
 # Terminal dashboard and settings contract
 
+## Final product interface (P-15, planned)
+
+The primary interactive experience will be a full-screen, keyboard-driven TUI. Use OpenCode's searchable command palette and navigation between views as interaction references. For CanaryMiner the objects are mining sessions, devices, pools, logs and settings. A user opening the idle workspace can inspect settings before deciding whether to start a session. See the [OpenCode TUI](https://opencode.ai/docs/cli/tui/) and its [scriptable CLI entry](https://opencode.ai/docs/cli/).
+
+| Entry | What a user or agent can do when P-15 ships |
+|---|---|
+| Interactive workspace | Open an explicit idle TUI entry, select an available session, and switch between Main, Details, Log and Settings. A searchable command palette lists actions available in the current context and their shortcuts. Preserve focus and draft edits on resize. Show the current session, stop action and keyboard help even when space is limited. |
+| Human CLI | Run documented commands without a terminal, read status or configuration, preview a change, apply it explicitly and check the result. Publish human-readable help and meaningful exit codes. Keep existing commands, flags, launchers, raw status JSON and redirected run output compatible. |
+| Agent CLI | Discover supported operations and their input/output schemas. Read a versioned snapshot of visible state, capabilities and editable settings. Submit a scoped JSON change on stdin, receive its validated diff and activation timing, apply against the reviewed revision and read back the result. |
+
+TUI and CLI actions use the same typed readers, validation, save targets and session owners. Opening the workspace, reading settings and previewing changes are idle operations. A saved preference and a live action have distinct effects and permissions. Economic mode defaults off. Existing admission rules still govern mining, public sources, hardware and private exports.
+
+In machine mode, stdout carries one UTF-8 JSON result for a single operation. It includes the schema version, outcome and either typed data or a stable error code. Diagnostic text goes to stderr. Pipes must work with redirected stdin/stdout, without keypresses, prompts, terminal escape sequences or translated field names. Report saved and effective values separately, including pending activation and unavailable data. Return a conflict on stale writes and preserve unrelated settings. Use the existing privacy rules for fields and diagnostics.
+
+Proposed Pearl Diver command spellings for this workflow:
+
+```text
+pearl-diver tui
+pearl-diver capabilities --json
+pearl-diver config read --domain runtime --json
+pearl-diver config preview --input - --json
+pearl-diver config apply --input - --json
+```
+
+In this proposal, `--input -` reads a JSON document from stdin. The preview identifies the target, base revision, changed fields and when they will take effect. Apply verifies that the target, base revision, fields and typed values match the preview. A mismatch requires a fresh preview, even if the revision is current. A successful apply reports the resulting revision.
+
+The first end-to-end workflow uses one setting with a known default. An agent reads the subsidy maximum age, previews a change from 120 to 410 seconds and inspects the diff. A second read still shows 120. After applying the reviewed change, a new process and the TUI both show 410. Resetting to 120 restores the sparse default. If a person edits the same settings after preview, the agent receives a conflict and can read the new revision. Repeat on Windows and Linux with the source and economic mode off.
+
+These entries describe planned behavior. Today's supervised Dashboard, idle `settings` command, `status --json` and per-command JSON results are starting points. Deliver the interactive entry separately from the existing default `run` invocation. The noninteractive workflow must support common tasks without screen scraping or editing a live store behind its owner.
+
 ## Pages and ownership
 
 Main, Details, Log and Settings are native terminal pages, not an independent GUI. The renderer consumes snapshots; network and privileged work never runs from a render callback. Keep a noninteractive CLI/config path and an idle settings command.

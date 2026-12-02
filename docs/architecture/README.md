@@ -1,5 +1,7 @@
 # CanaryMiner desktop automation: architecture book
 
+Product development is moving to **Pearl Diver**, with a Rust main program and the existing C++/CUDA worker. CanaryMiner enters gradual maintenance and remains the native reference and rollback target. The planned [P-15 product interface](terminal-experience.md#final-product-interface-p-15-planned) pairs a full-screen terminal workspace with noninteractive CLI commands and versioned JSON reads and writes for agents.
+
 **Architecture version:** 1.1. **State:** accepted product requirements plus a proposed, staged architecture. An architecture requirement is not an implemented feature.
 
 **Implementation baseline:** `ab208e8` adds native terminal settings and four presentation preferences. It is a fork development commit, not an upstream release. The dashboard-metrics branch starts from that baseline. Read the implementation ledger before executing work.

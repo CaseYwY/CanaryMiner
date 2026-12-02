@@ -5,6 +5,12 @@
 
 All fixtures are synthetic. Acceptance specifications are not passing runtime evidence. Tests must state their measurement/OS/toolchain scope; CPU stubs, WSL, fake launchers and short mining runs cannot substitute for native GPU/game/release qualification.
 
+## T-INTERFACE
+
+P-15 acceptance pairs an ordinary Windows ConPTY or Linux PTY session with a separate CLI process using pipes. In the TUI, open the idle workspace, switch views, filter available commands, return to an edit, resize, and reach help and stop. Verify unavailable actions show the reason. For the CLI, exercise help, human-readable status and error exits with redirected streams. Check existing launch and output behavior.
+
+For the machine interface, use the advertised schema to validate a successful read, a preview, an apply receipt and a new-process readback. Compare the saved value and activation timing with the TUI. Keep the base revision current and try to apply the 410-second preview with a different valid value, then with a different valid target. Require a structured rejection in each case. From a new process, verify the values and revisions of both targets are unchanged, the session is idle and economic mode is off. Exercise invalid input, an unsupported version, a stale revision after another writer saves, and a repeated application of the same change. Require deterministic outcomes, no extra writes or side effects, and schema-valid JSON on stdout. Send diagnostics only to stderr and check both streams for sensitive data. The [subsidy settings walkthrough](terminal-experience.md#final-product-interface-p-15-planned) is the first cross-interface case. These checks are planned.
+
 ## T-UI
 
 [P-14z](../console-io.md) reproduces retained native stdout writes through actual idle and Supervisor paths, then tests memory-only stop, child retirement, exact output/order/coalescing, inherited-role/descriptor limits, timeout/fault/no-retry and fixed sibling admission. Linux observes fd-1 write barriers before Q/SIGINT and requires actual exit before output release. Owned Windows headless ConPTY tests separate explicit actual application-return receipts and worker/helper retirement from later CRT/OS/terminal-host exit; unobserved input permits safe refusal 3/8, not fabricated intentional-stop success. Healthy footers, one worker start, redaction and unchanged originals remain required. CPU tests do not qualify physical consoles or hard native/kernel/callback deadlines.
