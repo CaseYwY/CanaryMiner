@@ -219,7 +219,8 @@ std::optional<std::string> GameSettingsPanel::renderNative(int columns, int rows
     };
     std::size_t first = 0;
     if (page == GameSettingsPage::Review) {
-        first = std::min(static_cast<std::size_t>(reviewOffset), body.size() > budget ? body.size() - budget : 0);
+        reviewMaximum_ = static_cast<unsigned>(body.size() > budget ? body.size() - budget : 0);
+        first = std::min(reviewOffset, reviewMaximum_);
         reviewOffset = static_cast<unsigned>(first);
     } else if (page == GameSettingsPage::Browse && focusEnd > budget) {
         first = focus;

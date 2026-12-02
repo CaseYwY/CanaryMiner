@@ -531,6 +531,11 @@ def check_game_settings(cli, driver, root, saved_language):
         else:
             raise AssertionError("narrow Game Review never reached its end marker")
         assert seen == sections, f"long Game target was lost in review: {sections - seen}"
+        end = "End of game defaults" if "End of game defaults" in screen else "游戏默认值结束"
+        session.send(PAGE_DOWN * 4 + PAGE_UP)
+        assert_fits(session.until(ZH_GAME_REVIEW, missing=(end,), changed_from=screen), columns, rows)
+        session.send(PAGE_DOWN)
+        assert_fits(session.until(ZH_GAME_REVIEW, end), columns, rows)
         assert not narrow_game.exists()
         session.send(b"\r")
         session.until(ZH_GAME_SAVED, "目标：", missing=(ZH_GAME_REVIEW,))
@@ -547,6 +552,42 @@ def check_game_settings(cli, driver, root, saved_language):
     assert narrow_game.read_bytes() == saved_long_target, "Ctrl+C saved the game draft"
     assert narrow_language.read_bytes() == saved_language
     return saved
+
+
+def check_game_conflict(cli, driver, root, saved_language, saved_game):
+    for columns, rows in ((40, 12), (40, 15), (80, 24)):
+        config, language = make_config(root / f"game conflict {columns}x{rows}")
+        language.write_bytes(saved_language)
+        game = language.parent / "game-preferences.json"
+        game.write_bytes(saved_game)
+        newer = json.dumps(dict(json.loads(saved_game), poll_ms=777)).encode("utf-8")
+        with Session(cli, driver, config, columns=columns, rows=rows) as session:
+            open_game(session)
+            session.send(b" v")
+            session.until(ZH_GAME_REVIEW, "模式：pause -> coexist")
+            assert game.read_bytes() == saved_game
+            game.write_bytes(newer)
+            session.send(b"\r")
+            if columns == 40:
+                status = ("保存未确认。", "请放大窗口以检查。", "[Q]", "[Esc]")
+                hidden = ("R Reveal", "I Inspect", "Enter Use", "schema_version", "QDLS.exe", ZH_GAME_SAVED)
+                assert_fits(session.until(*status, missing=hidden), columns, rows)
+                session.send(b"r")
+                assert_fits(session.until(*status, missing=hidden), columns, rows)
+            else:
+                session.until("Preferences UNKNOWN - NOT Saved", "Private documents hidden", "I Inspect", "R Reveal",
+                              missing=("schema_version", ZH_GAME_SAVED))
+                session.send(b"r")
+                status = ("Preferences UNKNOWN - NOT Saved", "PRIVATE local review", "Bytes 0 /", "schema_version")
+                hidden = (ZH_GAME_SAVED,)
+                session.until(*status, missing=hidden)
+            session.send(b"\r")
+            session.until(*status, missing=hidden)
+            assert game.read_bytes() == newer
+            session.send(ESCAPE)
+            session.terminal.finish()
+        assert game.read_bytes() == newer
+        assert language.read_bytes() == saved_language
 
 
 def check_dashboard_game_settings(cli, driver, supervisor, root, saved_language, saved_game):
@@ -787,6 +828,7 @@ def main(cli, driver=None, supervisor=None, rejecting_helper=None):
             assert not (preferences.parent / name).exists(), f"language editor touched {name}"
         check_presentation(cli, driver, root, saved)
         game = check_game_settings(cli, driver, root, saved)
+        check_game_conflict(cli, driver, root, saved, game)
         if rejecting_helper:
             check_presentation_refusal(cli, driver, rejecting_helper, root, saved)
         if supervisor:

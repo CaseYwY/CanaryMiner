@@ -56,7 +56,13 @@ class GameSettingsPanel {
             const unsigned pageStep = nativeReview ? 1u : 5u;
             if(key==27){page=GameSettingsPage::Browse;clearMessage();}
             else if(key==kKeyUp||key==kKeyPageUp){const auto step=key==kKeyUp?1u:pageStep;reviewOffset=reviewOffset>step?reviewOffset-step:0;}
-            else if(key==kKeyDown||key==kKeyPageDown)reviewOffset=(std::min)(1000u,reviewOffset+(key==kKeyDown?1u:pageStep));
+            else if(key==kKeyDown||key==kKeyPageDown) {
+                unsigned limit = 1000;
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+                if (nativeReview) limit = reviewMaximum_;
+#endif
+                reviewOffset=(std::min)(limit,reviewOffset+(key==kKeyDown?1u:pageStep));
+            }
             else if(key=='\r'||key=='\n'||key==kKeyF2){clearMessage();if(!validGamePreferences(draft,&message,&field)){page=GameSettingsPage::Browse;return GameSettingsResult::None;}
                 std::string error;if(save&&save(draft,&error)){active=draft;page=GameSettingsPage::Browse;message=i18n::gamePanelEnglish(PanelKey::Saved);}
                 else message=error.empty()?i18n::gamePanelEnglish(PanelKey::SaveFailed):error;}
@@ -115,13 +121,25 @@ class GameSettingsPanel {
         return text;
     }
    private:
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+    mutable unsigned reviewMaximum_ = 1000;
+#endif
     void clearMessage() {
         message.clear();
 #if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
         saveNotice = PreferenceSaveNotice::None;
 #endif
     }
-    void review(){clearMessage();if(validGamePreferences(draft,&message,&field)){page=GameSettingsPage::Review;reviewOffset=0;}else page=GameSettingsPage::Browse;}
+    void review(){
+        clearMessage();
+        if(validGamePreferences(draft,&message,&field)){
+            page=GameSettingsPage::Review;
+            reviewOffset=0;
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+            reviewMaximum_=1000;
+#endif
+        }else page=GameSettingsPage::Browse;
+    }
     static std::string label(unsigned field){const auto &keys=i18n::gameFieldKeys();return i18n::gameFieldEnglish(field<keys.size()?keys[field]:i18n::GameFieldMessageKey::Invalid);}
     static std::string value(const GamePreferences &v,unsigned field){switch(field){
         case 0:return gameModeName(v.mode);case 1:return v.executable;case 2:return i18n::gameFieldEnglish(v.adapter==GameProcessAdapter::WindowsSessionImage?i18n::GameFieldMessageKey::WindowsSession:i18n::GameFieldMessageKey::LinuxNativeUid);

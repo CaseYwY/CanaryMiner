@@ -155,16 +155,33 @@ class PreferencesSettings {
         header.push_back(ticket_?"Preferences PENDING - NOT Saved":"Preferences UNKNOWN - NOT Saved");
         if(ticket_){header.push_back("One immutable request; edits/navigation held. Worker control continues.");footer={"Q/^C Stop; Esc Cancel"};}
         else{
-            header.push_back(reveal_?"PRIVATE local review; do not share terminal captures.":"Private documents hidden. R reveals locally.");
+            constexpr auto privateWarning = "PRIVATE local review; do not share terminal captures.";
+            const auto byteHeading = [](size_t start, size_t size) {
+                return "Bytes " + std::to_string(start) + " / " + std::to_string(size) + "; reversible escapes, no truncation.";
+            };
+            header.push_back(reveal_?privateWarning:"Private documents hidden. R reveals locally.");
             header.push_back("Original retained in this session only; stopping creates no recovery journal.");
             if(view_.state==PreferencesOwnerState::Faulted||view_.state==PreferencesOwnerState::Stopped)header.push_back("Owner unavailable: no inspection/restart here. Inspect explicitly after workers stop.");
             header.push_back("Inspect both complete documents; Space + Enter uses CURRENT as new baseline. No retry; old outcome remains UNKNOWN.");
             header.push_back(std::string(currentData_?"CURRENT PARSED VALUES":"ORIGINAL REQUEST")+(inspection_?" | inspected":" | inspection required"));
             footer={"Q/^C Stop; Esc Back","I Inspect; R Reveal","Tab Data; Arrows Move",std::string(acknowledged_?"[x] ":"[ ] ")+"Space Ack; Enter Use"};
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+            if (rows > 0 && view_.uncertain && view_.uncertain->kind == PreferencesKind::Game &&
+                context.language.nativeTerminal && canRenderChineseSettings(context.language.requested)) {
+                auto revealedHeader = header;
+                revealedHeader[1] = privateWarning;
+                revealedHeader.push_back(byteHeading(preferencesDocumentLimit, preferencesDocumentLimit));
+                if (wrapped(revealedHeader, width).size() + wrapped(footer, width).size() >= static_cast<size_t>(rows)) {
+                    originalEnd_ = currentEnd_ = false;
+                    if (auto frame = renderNativeSettingsConflict(context.language.requested, columns, rows, color))
+                        return std::move(*frame);
+                }
+            }
+#endif
             const auto document=currentData_?(inspection_?&inspection_->document:nullptr):(view_.uncertain?&view_.uncertain->document:nullptr);
             if(reveal_&&document){
                 rowBytes_=std::max(size_t(1),width/4);const size_t start=std::min(offset_,document->empty()?size_t(0):((document->size()-1)/rowBytes_)*rowBytes_);
-                header.push_back("Bytes "+std::to_string(start)+" / "+std::to_string(document->size())+"; reversible escapes, no truncation.");
+                header.push_back(byteHeading(start, document->size()));
                 const auto h=wrapped(header,width),f=wrapped(footer,width);
                 const size_t budget=rows>0?static_cast<size_t>(std::max(1,rows-static_cast<int>(h.size()+f.size()))):32;
                 size_t end=start;for(size_t n=0;n<budget&&end<document->size();++n){const size_t through=std::min(document->size(),end+rowBytes_);body.push_back(escaped(*document,end,through));end=through;}

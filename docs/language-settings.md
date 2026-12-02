@@ -26,6 +26,7 @@ Games also uses the Chinese preview for the six defaults, validation, review and
 explicit start's defaults and the running session's frozen values. Page and arrow keys scroll by one display row. A long
 process name wraps for review. In the editor, Q/D/L/S are input and Ctrl+C stops. Other specialist settings, reference
 details and the miner's redacted log text keep their existing language.
+After a Game file conflict, the preview asks for a larger window if the shared inspector cannot fit a private data row.
 The Chinese copy is machine-assisted and still needs human review.
 
 Use **M**, **D** and **L** for Main, Details and Log. The localized Dashboard wraps by display cells. At narrow
