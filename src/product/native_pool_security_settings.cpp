@@ -238,8 +238,8 @@ std::string frame(const ScreenRows &header, const ScreenRows &body, const Screen
 
 std::optional<std::string> PoolSecuritySettingsPanel::renderNative(int columns, int rows, ColorLevel color,
                                                                    const LanguagePreferences &preferences) const {
-    const auto previousMigration = nativeMigrationViewport_;
-    clearNativeViewport();
+    const auto previousMigration = nativeMigrationDelivery_.beginFrame();
+    nativeViewportPage_.reset();
     if (rows == 1) return std::nullopt;
     const NativeSettingsText layout(preferences, columns, color);
     const auto limit = rows > 0 ? static_cast<std::size_t>(rows - 1) : std::size_t(1024);
@@ -431,13 +431,8 @@ std::optional<std::string> PoolSecuritySettingsPanel::renderNative(int columns, 
                 footer.pop_back();
                 if (!appendControls(layout, footer, {{"[Enter]", "保存"}})) return std::nullopt;
             }
-            const bool same = previousMigration.marker && previousMigration.columns == columns && previousMigration.rows == rows &&
-                previousMigration.first == reviewOffset && previousMigration.through == reviewMaximum_ &&
-                previousMigration.atEnd == atEnd;
-            // Coalescing repeated copies of the same viewport must not invalidate their receipt.
-            if (!same && nextMigrationMarker_ == UINT64_MAX) return std::nullopt;
-            const auto marker = same ? previousMigration.marker : ++nextMigrationMarker_;
-            nativeMigrationViewport_ = {marker, columns, rows, reviewOffset, reviewMaximum_, atEnd};
+            if (!nativeMigrationDelivery_.publish(previousMigration, columns, rows, reviewOffset, reviewMaximum_, atEnd))
+                return std::nullopt;
         }
     } else if (browsing) {
         browseMaximum_ = static_cast<unsigned>(body.size() > budget ? body.size() - budget : 0);

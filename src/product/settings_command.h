@@ -79,21 +79,21 @@ inline int runSettingsCommand(const std::string &stateDir, volatile sig_atomic_t
 #if defined(_WIN32)
             const auto input=output->pollKey();const int key=input.key;
 #elif defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
-            const bool migration=panel.poolSecurity.nativeMigrationFrameMarker()!=0;
-            const auto display=migration?output->snapshot():ConsoleOutputSnapshot{};
-            const auto size=migration?terminalSize({0,0}):TerminalSize{};
+            const bool reviewing=panel.nativeReviewFrameMarker()!=0;
+            const auto display=reviewing?output->snapshot():ConsoleOutputSnapshot{};
+            const auto size=reviewing?terminalSize({0,0}):TerminalSize{};
             const auto input=keys.pollWithContext(display.acceptedScreenMarker,size);const int key=input.key;
 #else
             const int key=keys.poll();
 #endif
             if(!key)break;
 #if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
-            if(panel.poolSecurity.nativeMigrationFrameMarker()){
+            if(panel.nativeReviewFrameMarker()){
 #if defined(_WIN32)
                 const auto display=output->snapshot();
                 const TerminalSize size{static_cast<int>(display.columns),static_cast<int>(display.rows)};
 #endif
-                panel.poolSecurity.observeNativeMigrationFrame(display.matchingScreenMarker(input,size),size.columns,size.rows);
+                panel.observeNativeReviewFrame(display.matchingScreenMarker(input,size),size.columns,size.rows);
             }
 #endif
             if(initial){if(key==3||key==27||key=='q'||key=='Q')quit=true;}
@@ -153,7 +153,7 @@ inline int runSettingsCommand(const std::string &stateDir, volatile sig_atomic_t
             overlay?preferences.render(columns,rows,color):panel.render(columns,rows,color,&preferences.context.language);
         uint64_t screenMarker=0;
 #if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
-        if(!initial&&!overlay)screenMarker=panel.poolSecurity.nativeMigrationFrameMarker();
+        if(!initial&&!overlay)screenMarker=panel.nativeReviewFrameMarker();
 #endif
         if(!output->submit(settingsFrameBytes(text),true,screenMarker)){result=3;break;}
         std::this_thread::sleep_for(std::chrono::milliseconds(50));

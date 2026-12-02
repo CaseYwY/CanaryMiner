@@ -52,6 +52,7 @@ class SettingsPanel {
     std::string message;
 #if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
     DisplaySaveNotice displaySaveNotice = DisplaySaveNotice::None;
+    bool runtimeLoadUnavailable = false;
     bool gameLoadUnavailable = false;
     bool poolLoadUnavailable = false;
 #endif
@@ -82,6 +83,7 @@ class SettingsPanel {
         message.clear();
 #if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
         displaySaveNotice = DisplaySaveNotice::None;
+        runtimeLoadUnavailable = false;
         gameLoadUnavailable = false;
         poolLoadUnavailable = false;
 #endif
@@ -100,6 +102,19 @@ class SettingsPanel {
         meterArchive.close();
     }
     bool dirty() const { return active != draft; }
+
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+    uint64_t nativeReviewFrameMarker() const {
+        if (poolSecurity.visible) return poolSecurity.nativeMigrationFrameMarker();
+        if (runtime.visible && nativeRuntimeSettingsSection(runtime.section())) return runtime.nativeReviewFrameMarker();
+        return 0;
+    }
+    void observeNativeReviewFrame(uint64_t marker, int columns, int rows) {
+        if (poolSecurity.visible) poolSecurity.observeNativeMigrationFrame(marker, columns, rows);
+        else if (runtime.visible && nativeRuntimeSettingsSection(runtime.section()))
+            runtime.observeNativeReviewFrame(marker, columns, rows);
+    }
+#endif
 
     static const std::vector<std::string> &groups() {
         // Source extraction only: requested translations remain unactivated in the legacy byte renderer.
@@ -168,7 +183,16 @@ class SettingsPanel {
             marketReadiness.key(key);
             return SettingsResult::None;
         }
-        if (runtime.visible) return runtime.key(key, runtimeSave) == RuntimeSettingsResult::Quit ? SettingsResult::Quit : SettingsResult::None;
+        if (runtime.visible) {
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+            const bool localized = nativeReview() && nativeRuntimeSettingsSection(runtime.section());
+#else
+            constexpr bool localized = false;
+#endif
+            const auto result = runtime.key(key, runtimeSave, localized);
+            if (localized && result == RuntimeSettingsResult::Close) message.clear();
+            return result == RuntimeSettingsResult::Quit ? SettingsResult::Quit : SettingsResult::None;
+        }
         if (key == 3 || key == 'q' || key == 'Q') return SettingsResult::Quit;
         if (page == SettingsPage::Leave) {
             if (key == 'd' || key == 'D') { draft = active; visible = false; return SettingsResult::Close; }
@@ -315,7 +339,16 @@ class SettingsPanel {
         if (electricity.visible) return electricity.render(columns,rows,color);
         if (manual.visible) return manual.render(columns, rows, color);
         if (marketReadiness.visible) return marketReadiness.render(columns, rows, color);
-        if (runtime.visible) return runtime.render(columns, rows, color);
+        if (runtime.visible) {
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+            if (chinese && nativeRuntimeSettingsSection(runtime.section())) {
+                if (auto localized = runtime.renderNative(columns, rows, color, presentation->requested))
+                    return std::move(*localized);
+            }
+            runtime.clearNativeViewport();
+#endif
+            return runtime.render(columns, rows, color);
+        }
 #if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
         if (chinese) {
             if (auto localized = renderNative(columns, rows, color, presentation->requested)) return std::move(*localized);

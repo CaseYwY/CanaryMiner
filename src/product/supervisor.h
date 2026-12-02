@@ -455,21 +455,21 @@ class Supervisor {
 #if defined(_WIN32)
                     const auto input=output_->pollKey();const int key=input.key;
 #elif defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
-                    const bool migration=settings_.poolSecurity.nativeMigrationFrameMarker()!=0;
-                    const auto display=migration?output_->snapshot():ConsoleOutputSnapshot{};
-                    const auto size=migration?terminalSize({0,0}):TerminalSize{};
+                    const bool reviewing=settings_.nativeReviewFrameMarker()!=0;
+                    const auto display=reviewing?output_->snapshot():ConsoleOutputSnapshot{};
+                    const auto size=reviewing?terminalSize({0,0}):TerminalSize{};
                     const auto input=keys.pollWithContext(display.acceptedScreenMarker,size);const int key=input.key;
 #else
                     const int key=keys.poll();
 #endif
                     if (!key) break;
 #if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
-                    if (settings_.poolSecurity.nativeMigrationFrameMarker()) {
+                    if (settings_.nativeReviewFrameMarker()) {
 #if defined(_WIN32)
                         const auto display = output_->snapshot();
                         const TerminalSize size{static_cast<int>(display.columns),static_cast<int>(display.rows)};
 #endif
-                        settings_.poolSecurity.observeNativeMigrationFrame(display.matchingScreenMarker(input, size), size.columns, size.rows);
+                        settings_.observeNativeReviewFrame(display.matchingScreenMarker(input, size), size.columns, size.rows);
                     }
 #endif
                     view_.options = ui_;  // a saved page switch also governs the very next queued shortcut
@@ -1267,7 +1267,7 @@ class Supervisor {
         }
         uint64_t screenMarker=0;
 #if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
-        if(!bootstrapPending_&&settings_.visible&&!overlay)screenMarker=settings_.poolSecurity.nativeMigrationFrameMarker();
+        if(!bootstrapPending_&&settings_.visible&&!overlay)screenMarker=settings_.nativeReviewFrameMarker();
 #endif
         if(output_)output_->submit("\x1b[H"+out+"\x1b[K\x1b[J",true,screenMarker);
     }

@@ -10,6 +10,11 @@
 #include "ui_field_messages.h"
 #include "market_readiness_messages.h"
 #include "market_ticker_settings_messages.h"
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+#include "language_preferences.h"
+#include "native_review_delivery.h"
+#include "preference_save_notice.h"
+#endif
 
 namespace om {
 
@@ -17,22 +22,43 @@ enum class RuntimeSettingsResult { None, Close, Quit };
 enum class RuntimeSettingsPage { Browse, EditWait, Review, Leave, EditRefresh };
 enum class RuntimeSettingsSection { Controls, History, PublicTickers, MarketRefresh, EconomicMarketTiming, MarketDns, PublicReward };
 
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+constexpr bool nativeRuntimeSettingsSection(RuntimeSettingsSection section) {
+    return section == RuntimeSettingsSection::Controls || section == RuntimeSettingsSection::History;
+}
+enum class NativeRuntimeNotice { None, InvalidWait, Saved, EconomySaved, SaveFailed, ConflictBaselineAccepted };
+#endif
+
 class RuntimeSettingsPanel {
    public:
     using Save = std::function<bool(const RuntimePreferences &, std::string *)>;
     bool visible = false;
     unsigned field = 0;
-    unsigned reviewOffset = 0;
+    mutable unsigned reviewOffset = 0;
     RuntimeSettingsPage page = RuntimeSettingsPage::Browse;
     RuntimePreferences active, draft;
     RuntimeContext context;
     std::string input, message;
     bool replaceInput = true;
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+    PreferenceSaveNotice saveNotice = PreferenceSaveNotice::None;
+    RuntimeSettingsSection section() const { return section_; }
+    std::optional<std::string> renderNative(int columns, int rows, ColorLevel color, const LanguagePreferences &preferences) const;
+    void clearNativeViewport() const { nativeReviewDelivery_.clear(); }
+    uint64_t nativeReviewFrameMarker() const { return visible ? nativeReviewDelivery_.marker() : 0; }
+    void observeNativeReviewFrame(uint64_t marker, int columns, int rows) { nativeReviewDelivery_.observe(marker, columns, rows); }
+    void confirmConflictBaseline() { nativeNotice_ = NativeRuntimeNotice::ConflictBaselineAccepted; }
+#endif
     void open(RuntimePreferences value, RuntimeContext current, RuntimeSettingsSection section=RuntimeSettingsSection::Controls) {
         active = draft = value; context = current; visible = true;
         section_ = section;
         page = RuntimeSettingsPage::Browse; field = section == RuntimeSettingsSection::History ? 1 : 0;
-        reviewOffset = 0; message.clear();
+        reviewOffset = 0; clearMessage();
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+        clearNativeViewport();
+        nativeReviewWidth_ = 0;
+        invalidNativeWaitInput_ = false;
+#endif
     }
     bool dirty() const { return active != draft; }
     void confirmSaved(const RuntimePreferences &value) {
@@ -47,22 +73,37 @@ class RuntimeSettingsPanel {
             section_ == RuntimeSettingsSection::PublicTickers ? i18n::marketTickerSettingsEnglish(TickerKey::SaveNotice) :
             economyChanged ? i18n::marketReadinessEnglish(i18n::MarketReadinessMessageKey::EconomySaved) :
             i18n::runtimePanelEnglish(i18n::RuntimePanelMessageKey::Saved);
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+        saveNotice = PreferenceSaveNotice::None;
+        nativeNotice_ = economyChanged ? NativeRuntimeNotice::EconomySaved : NativeRuntimeNotice::Saved;
+        clearNativeViewport();
+#endif
     }
-    RuntimeSettingsResult key(int key, const Save &save) {
+    RuntimeSettingsResult key(int key, const Save &save, [[maybe_unused]] bool nativeReview = false) {
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+        const bool native = nativeReview && nativeRuntimeSettingsSection(section_);
+#endif
         if (key == 3) return RuntimeSettingsResult::Quit;
         if (page == RuntimeSettingsPage::EditWait || page == RuntimeSettingsPage::EditRefresh) {
             const bool refresh = page == RuntimeSettingsPage::EditRefresh;
-            if (key == 27) { page = RuntimeSettingsPage::Browse; message.clear(); }
+            if (key == 27) { page = RuntimeSettingsPage::Browse; clearMessage(); }
             else if (key == '\r' || key == '\n') {
                 unsigned value = 0;
-                if (!(refresh ? parseTiming(input, value) : parseWorkWaitMs(input, &value))) {
+                bool valid = refresh ? parseTiming(input, value) : parseWorkWaitMs(input, &value);
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+                if (native && invalidNativeWaitInput_) valid = false;
+#endif
+                if (!valid) {
                     message = refresh ? i18n::marketTickerSettingsEnglish(timingRange()) :
                         i18n::runtimePanelEnglish(i18n::RuntimePanelMessageKey::InvalidWait);
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+                    if (!refresh) nativeNotice_ = NativeRuntimeNotice::InvalidWait;
+#endif
                 } else {
                     if (refresh) selectedTiming() = value;
                     else draft.workWaitMs = value;
                     page = RuntimeSettingsPage::Browse;
-                    message.clear();
+                    clearMessage();
                 }
             } else if (key == 8 || key == 127) {
                 if (replaceInput) input.clear(); else if (!input.empty()) input.pop_back();
@@ -76,26 +117,55 @@ class RuntimeSettingsPanel {
                 replaceInput = false;
                 if (input.size() < 16) input += '?';
             }
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+            else if (native && key > 0 && key <= 255) invalidateNativeWait();
+#endif
             return RuntimeSettingsResult::None;  // Q/D/L/S are text here, not global shortcuts
         }
         if (key == 'q' || key == 'Q') return RuntimeSettingsResult::Quit;
         if (page == RuntimeSettingsPage::Leave) {
             if (key == 'd' || key == 'D') { draft = active; visible = false; return RuntimeSettingsResult::Close; }
             if (key == 27) page = RuntimeSettingsPage::Browse;
-            else if (key == '\r' || key == '\n' || key == kKeyF2) page = RuntimeSettingsPage::Review;
+            else if (key == '\r' || key == '\n' || key == kKeyF2) enterReview(nativeReview, false);
         } else if (page == RuntimeSettingsPage::Review) {
-            if (key == 27) page = RuntimeSettingsPage::Browse;
-            else if (key == kKeyUp || key == kKeyPageUp) reviewOffset = reviewOffset > 0 ? reviewOffset - 1 : 0;
-            else if (key == kKeyDown || key == kKeyPageDown) reviewOffset = std::min(30u, reviewOffset + 1);
+            if (key == 27) {
+                page = RuntimeSettingsPage::Browse;
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+                if (native) { clearNativeViewport(); clearMessage(); }
+#endif
+            } else if (key == kKeyUp || key == kKeyPageUp) {
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+                if (native && !nativeReviewDelivery_.delivered()) return RuntimeSettingsResult::None;
+#endif
+                if (reviewOffset > 0) --reviewOffset;
+            } else if (key == kKeyDown || key == kKeyPageDown) {
+                unsigned maximum = 30;
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+                if (native) {
+                    if (!nativeReviewDelivery_.delivered()) return RuntimeSettingsResult::None;
+                    maximum = reviewMaximum_;
+                }
+#endif
+                reviewOffset = (std::min)(maximum, reviewOffset + 1);
+            }
             else if (key == '\r' || key == '\n' || key == kKeyF2) {
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+                if (native && !nativeReviewDelivery_.canSave(reviewOffset)) return RuntimeSettingsResult::None;
+                if (native) clearMessage();
+#endif
                 std::string error;
                 if (save && save(draft, &error)) confirmSaved(draft);
-                else message = error.empty() ? i18n::runtimePanelEnglish(i18n::RuntimePanelMessageKey::SaveFailed) : error;
+                else {
+                    message = error.empty() ? i18n::runtimePanelEnglish(i18n::RuntimePanelMessageKey::SaveFailed) : error;
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+                    if (native) nativeNotice_ = NativeRuntimeNotice::SaveFailed;
+#endif
+                }
             }
         } else if (key == 27) {
             if (dirty()) page = RuntimeSettingsPage::Leave;
             else { visible = false; return RuntimeSettingsResult::Close; }
-        } else if (key == 'v' || key == 'V' || key == kKeyF2) { page = RuntimeSettingsPage::Review; reviewOffset = 0; }
+        } else if (key == 'v' || key == 'V' || key == kKeyF2) enterReview(nativeReview, true);
         else if (section_ == RuntimeSettingsSection::PublicTickers || section_ == RuntimeSettingsSection::MarketDns) {
             if (key == ' ' || key == '\r' || key == '\n') {
                 auto &setting = section_ == RuntimeSettingsSection::MarketDns ?
@@ -120,10 +190,15 @@ class RuntimeSettingsPanel {
         else if (key == kKeyUp || key == kKeyBackTab) field = (field + 2) % 3;
         else if (key == kKeyDown || key == '\t') field = (field + 1) % 3;
         else if (key == ' ' || key == '\r' || key == '\n') {
-            message.clear();
+            clearMessage();
             if (field == 1) draft.historyEnabled = !draft.historyEnabled;
             else if (field == 2) draft.economicModeRequested = !draft.economicModeRequested;
-            else { input = std::to_string(draft.workWaitMs); replaceInput = true; page = RuntimeSettingsPage::EditWait; }
+            else {
+                input = std::to_string(draft.workWaitMs); replaceInput = true; page = RuntimeSettingsPage::EditWait;
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+                invalidNativeWaitInput_ = false;
+#endif
+            }
         }
         return RuntimeSettingsResult::None;
     }
@@ -346,6 +421,38 @@ class RuntimeSettingsPanel {
     }
    private:
     RuntimeSettingsSection section_=RuntimeSettingsSection::Controls;
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+    NativeReviewDelivery nativeReviewDelivery_{NativeReviewDomain::Runtime};
+    mutable unsigned reviewMaximum_ = 0;
+    mutable int nativeReviewWidth_ = 0;
+    NativeRuntimeNotice nativeNotice_ = NativeRuntimeNotice::None;
+    bool invalidNativeWaitInput_ = false;
+
+    void invalidateNativeWait() {
+        invalidNativeWaitInput_ = true;
+        nativeNotice_ = NativeRuntimeNotice::InvalidWait;
+        message = i18n::runtimePanelEnglish(i18n::RuntimePanelMessageKey::InvalidWait);
+    }
+#endif
+    void clearMessage() {
+        message.clear();
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+        nativeNotice_ = NativeRuntimeNotice::None;
+        saveNotice = PreferenceSaveNotice::None;
+#endif
+    }
+    void enterReview([[maybe_unused]] bool nativeReview, bool resetLegacyOffset) {
+        page = RuntimeSettingsPage::Review;
+        if (resetLegacyOffset) reviewOffset = 0;
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+        if (nativeReview && nativeRuntimeSettingsSection(section_)) {
+            reviewOffset = 0;
+            nativeReviewWidth_ = 0;
+            clearNativeViewport();
+            clearMessage();
+        }
+#endif
+    }
     bool isEconomicTiming() const {return section_==RuntimeSettingsSection::EconomicMarketTiming;}
     bool isPublicReward() const {return section_==RuntimeSettingsSection::PublicReward;}
     unsigned &selectedTiming() {
