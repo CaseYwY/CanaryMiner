@@ -2216,6 +2216,18 @@ def check_long_whole_meter_comparison(cli, driver, root, example):
             assert session.until(*inputs, without_mining, paging, missing=(warning, difference)) == first
             session.send(PAGE_DOWN)
             assert session.until(difference, without_mining, with_mining, paging) == last
+
+            # A delivered declaration fallback must also accept a fresh Esc at this width.
+            session.terminal.resize(19, rows)
+            session.until("整表电价比较", "[Esc]", missing=(without_mining, paging))
+            session.send(ESCAPE)
+            session.until("请将终端宽度", "[Esc]", missing=("整表电价比较",), join_rows=True)
+            wait_for_terminal_repaint(session)
+            session.send(ESCAPE)
+            session.until("CanaryMiner /", "< Electricity >", missing=("请将终端宽度", "整表电价比较"))
+            session.terminal.resize(columns, rows)
+            session.until(ZH_SETTINGS, missing=(ZH_TARIFF_DECLARATION, ZH_TARIFF_COMPARISON))
+            assert_comparison_isolated(declaration, protected, original_files)
         session.quit()
     assert_comparison_isolated(declaration, protected, original_files)
 

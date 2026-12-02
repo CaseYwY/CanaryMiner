@@ -88,7 +88,7 @@ std::optional<std::string> TariffSettingsPanel::renderNative(int columns, int ro
     }
     prepareNativeReviewFrame(columns, rows);
     auto previous = nativeReviewDelivery_.beginFrame();
-    if (rows == 1) return std::nullopt;
+    if (columns < 4 || rows == 1) return std::nullopt;
 
     // Keep even a very large terminal viewport within the bounded console-output message.
     const int layoutColumns = (std::min)(columns, 320);
@@ -100,10 +100,10 @@ std::optional<std::string> TariffSettingsPanel::renderNative(int columns, int ro
         if (rows > 0 && rows < 12 && !appendPanel(text, header, PanelKey::ShortResize)) return std::nullopt;
         if (columns >= 20 && limit >= 2) {
             if (!text.appendControls(footer, {{"[Esc]", "返回"}, {"[Q]", "停止"}})) return std::nullopt;
-        } else if (!appendPanel(text, footer, PanelKey::ShortKeys)) return std::nullopt;
+        } else if (!text.append(footer, text.policy().columns >= 9 ? "[Esc] [Q]" : "[Q]")) return std::nullopt;
         if (footer.size() > limit) footer.resize(limit);
         if (header.size() + footer.size() > limit) header.resize(limit - footer.size());
-        if (nativeReplacementPending_ && page != Page::Review && columns >= 20 && limit >= 2 &&
+        if (nativeReplacementPending_ && page != Page::Review && !footer.empty() &&
             !nativeReviewDelivery_.publish(previous, columns, rows, 0, 0, false)) return std::nullopt;
         return frame(header, {}, {}, footer, 0, 0);
     }

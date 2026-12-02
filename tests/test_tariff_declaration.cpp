@@ -1740,6 +1740,26 @@ void nativeComparisonReturn(const JsonValue &original) {
     CHECK(!panel.nativeReviewNeedsInputDrain());
     key('v');
     CHECK(panel.page == TariffSettingsPage::Review && !saveAttempts && !panel.dirty());
+
+    for (const auto &[width, height] : std::array<std::pair<int, int>, 2>{{{19, 12}, {60, 2}}}) {
+        panel.open(original);
+        render();
+        key('p');
+        CHECK(panel.comparisonVisible());
+        CHECK(panel.renderNative(width, height, ColorLevel::None, locale).has_value());
+        key(27);
+        CHECK(!panel.comparisonVisible());
+        const auto shortFrame = panel.renderNative(width, height, ColorLevel::None, locale);
+        CHECK(shortFrame && shortFrame->find("[Esc]") != std::string::npos);
+        const auto shortMarker = panel.nativeReviewFrameMarker();
+        CHECK(shortMarker && panel.nativeReviewNeedsInputDrain());
+        CHECK(key(27) == TariffSettingsResult::None && panel.visible);
+        panel.observeNativeReviewFrame(shortMarker, width, height);
+        key('v');
+        key('\r');
+        CHECK(panel.page == TariffSettingsPage::Browse && !saveAttempts && !panel.dirty());
+        CHECK(key(27) == TariffSettingsResult::Close && !panel.visible);
+    }
 }
 #endif
 }
