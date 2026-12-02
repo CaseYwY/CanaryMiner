@@ -63,6 +63,14 @@ int nativeReview() {
     CHECK(panel.acknowledged);
     key('\r');
     CHECK(!submissions&&panel.page==EnergyAuthorizationPage::Review);
+    auto resized=panel.renderNative(columns,rows+1,ColorLevel::None,access,language);
+    CHECK(resized.has_value()&&resized->find(u8"[Space] 确认")!=std::string::npos);
+    panel.observeNativeReviewFrame(panel.nativeReviewFrameMarker(),columns,rows+1);
+    key('\r');
+    CHECK(!submissions&&panel.page==EnergyAuthorizationPage::Review);
+    render();
+    panel.observeNativeReviewFrame(panel.nativeReviewFrameMarker(),columns,rows);
+    key(' ');
     render();
     const auto confirmedDisplay=panel.nativeReviewFrameMarker();
     CHECK(confirmedDisplay!=0&&confirmedDisplay!=display);
@@ -86,17 +94,52 @@ int nativeReview() {
     panel.update(changed);
     CHECK(panel.page==EnergyAuthorizationPage::Browse&&!panel.reveal&&!panel.acknowledged);
     panel.observeNativeReviewFrame(stale,columns,rows);
+    key(27);
     key(' ');
     key('i');
     key('\r');
-    CHECK(panel.page==EnergyAuthorizationPage::Browse&&!panel.draftPolicy.persistenceAuthorized&&!panel.reveal);
+    CHECK(panel.visible&&panel.page==EnergyAuthorizationPage::Browse&&!panel.draftPolicy.persistenceAuthorized&&!panel.reveal);
     CHECK(render().find(original.front())==std::string::npos);
     const auto freshBrowse=panel.nativeReviewFrameMarker();
     CHECK(freshBrowse!=0&&freshBrowse!=stale);
     panel.observeNativeReviewFrame(freshBrowse,columns,rows);
+    auto replaced=std::make_shared<EnergyAuthorizationSnapshot>(*changed);
+    ++replaced->generation;
+    panel.update(replaced);
+    key(27);
+    key('i');
+    key(' ');
+    CHECK(panel.visible&&!panel.reveal&&!panel.draftPolicy.persistenceAuthorized);
+    render();
+    const auto currentBrowse=panel.nativeReviewFrameMarker();
+    CHECK(currentBrowse!=0&&currentBrowse!=freshBrowse);
+    panel.observeNativeReviewFrame(freshBrowse,columns,rows);
+    key('\r');
+    CHECK(!panel.draftPolicy.persistenceAuthorized);
+    panel.observeNativeReviewFrame(currentBrowse,columns,rows);
     key(' ');
     CHECK(panel.draftPolicy.persistenceAuthorized&&!panel.reveal);
     CHECK(submissions==1);
+
+    panel.open(initial);
+    key('i');
+    CHECK(panel.reveal&&render().find(original.front())!=std::string::npos);
+    panel.update(changed);
+    key('i');
+    CHECK(!panel.reveal&&render().find(original.front())==std::string::npos);
+
+    panel.open(initial);
+    key('e');
+    render();
+    panel.update({});
+    CHECK(key(27)==EnergyAuthorizationPanelResult::None&&panel.visible);
+    render();
+    const auto unavailableBrowse=panel.nativeReviewFrameMarker();
+    CHECK(unavailableBrowse!=0);
+    panel.observeNativeReviewFrame(unavailableBrowse,columns,rows);
+    key('i');
+    CHECK(!panel.reveal);
+    CHECK(key(27)==EnergyAuthorizationPanelResult::Close&&!panel.visible);
 
     std::vector<std::string> fullSelection;
     for(unsigned i=1;i<=64;++i){

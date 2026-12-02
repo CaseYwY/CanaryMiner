@@ -63,6 +63,7 @@ In the Chinese preview, the terminal must deliver each scrolled review before ad
 or unknown-result acknowledgement, press **I** in Review, read to the final row, press **Space** and wait for the
 updated review before pressing **Enter**. Changing terminal size clears that acknowledgement. Enrollment shows the
 exact device list captured when Review started. Unsupported numeric input and a tenth digit leave the draft unchanged.
+After leaving Review or an owner change, wait for the replacement page to reach the terminal before sending commands.
 
 No key on this page provisions a sampling session. Missing callbacks show unavailable rather than a working switch. Opening this page never reads storage on the renderer thread or saves another page's draft.
 

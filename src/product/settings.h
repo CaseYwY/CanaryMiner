@@ -363,7 +363,7 @@ class SettingsPanel {
                                                                       presentation->requested))
                     return std::move(*localized);
                 energyAuthorization.clearNativeViewport();
-                return u8"能耗授权\n请放大终端。\n[Esc] 返回 [Q] 停止\n";
+                return u8"能耗授权\n请放大终端。\n[Q] 停止\n";
             }
             energyAuthorization.clearNativeViewport();
 #endif

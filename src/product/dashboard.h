@@ -853,16 +853,14 @@ class KeyReader {
         if (!active_) return {};
         const auto now = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now().time_since_epoch()).count());
-        int key = decoder_.poll(now);
-        if (!key) {
-            // Input still queued after a key batch retains the screen and size at the original read.
-            batchInput_ = {0, screenMarker, size};
-            unsigned char c = 0;
-            // Bound input work so paste/key-repeat cannot starve worker/safety polling.
-            for (int n = 0; n < 256 && read(STDIN_FILENO, &c, 1) == 1; ++n) decoder_.feed(c, now);
-            key = decoder_.poll(now);
+        const auto pendingInput = decoder_.pollWithContext(now);
+        if (pendingInput.key) return pendingInput;
+        unsigned char c = 0;
+        // Bound input work so paste/key-repeat cannot starve worker/safety polling.
+        for (int n = 0; n < 256 && read(STDIN_FILENO, &c, 1) == 1; ++n) {
+            decoder_.feed(c, now, screenMarker, size);
         }
-        return {key, batchInput_.screenMarker, batchInput_.size};
+        return decoder_.pollWithContext(now);
     }
 #endif
 
@@ -871,7 +869,6 @@ class KeyReader {
     termios saved_{};
     bool active_ = false;
     TerminalKeyDecoder decoder_;
-    ConsoleInputKey batchInput_;
 #else
     HANDLE input_ = INVALID_HANDLE_VALUE;
     bool attempted_ = false;

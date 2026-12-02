@@ -150,6 +150,9 @@ std::optional<std::string> EnergyAuthorizationPanel::renderNative(int columns, i
     using Page = EnergyAuthorizationPage;
     setNativeReviewGeometry(columns, rows);
     const auto previous = nativeReviewDelivery_.beginFrame();
+    const auto publishNonReview = [&] {
+        return !nativeNonReviewFrameRequired_ || nativeReviewDelivery_.publish(previous, columns, rows, 0, 0, false);
+    };
     if (field >= i18n::energyAuthorizationFieldKeys().size() || rows == 1) return std::nullopt;
 
     const NativeSettingsText text(preferences, columns, color);
@@ -160,7 +163,9 @@ std::optional<std::string> EnergyAuthorizationPanel::renderNative(int columns, i
             if (!text.append(header, "请增宽终端。", Tone::Canary)) return std::nullopt;
         } else if (!appendPanel(text, header, PanelKey::ShortTitle, Tone::Canary) ||
                    !appendPanel(text, header, PanelKey::ShortResize)) return std::nullopt;
-        if (!appendPanel(text, footer, PanelKey::ShortKeys)) return std::nullopt;
+        if (nativeNonReviewFrameRequired_) {
+            if (!text.appendControls(footer, {{"[Q]", "停止"}})) return std::nullopt;
+        } else if (!appendPanel(text, footer, PanelKey::ShortKeys)) return std::nullopt;
         if (footer.size() > limit) footer.erase(footer.begin(), footer.end() - limit);
         if (header.size() + footer.size() > limit) header.resize(limit - footer.size());
         return frame(header, {}, {}, footer, 0, 0);
@@ -183,7 +188,8 @@ std::optional<std::string> EnergyAuthorizationPanel::renderNative(int columns, i
     if (!snapshot) {
         if (!appendPanel(text, body, reviewing ? PanelKey::HelperFailed : PanelKey::Unavailable, Tone::Amber) ||
             !appendPanel(text, body, PanelKey::NoRetention) ||
-            !text.appendControls(footer, {{"[Esc]", "返回"}, {"[Q]", "停止"}}))
+            !text.appendControls(footer, {{"[Esc]", "返回"}, {"[Q]", "停止"}}) ||
+            (!reviewing && !publishNonReview()))
             return std::nullopt;
         const auto available = limit > header.size() + footer.size() ? limit - header.size() - footer.size() : 0;
         return frame(header, body, {}, footer, 0, available);
@@ -369,8 +375,7 @@ std::optional<std::string> EnergyAuthorizationPanel::renderNative(int columns, i
     } else if (browsing) {
         first = (std::min)(manualScroll ? offset : focused >= available ? focused - available + 1 : 0, maximum);
     }
-    if (!reviewing && nativeNonReviewFrameRequired_ &&
-        !nativeReviewDelivery_.publish(previous, columns, rows, 0, 0, false))
+    if (!reviewing && !publishNonReview())
         return std::nullopt;
     return frame(header, body, note, footer, first, available);
 }

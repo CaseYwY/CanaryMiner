@@ -1685,7 +1685,10 @@ def check_energy_authorization_enabled(cli, driver, root, *, supervisor=None):
         session.until(ZH_AUTHORIZATION_OFF, ZH_AUTHORIZATION_INACTIVE, "缺失／禁用默认值", missing=(AUTHORIZATION_UUID,))
         session.send(DOWN + b"\r")
         session.until("选取间隔", "1000_")
-        for rejected in (b"x2000", b"6000000000"):
+        bad_inputs = [b"x2000", b"6000000000"]
+        if driver is None:
+            bad_inputs.append(b"20\x00" + b"00")
+        for rejected in bad_inputs:
             session.send(rejected + b"\r")
             session.until("输入有界整数", "选取间隔", join_rows=True)
             assert not file.exists()
@@ -1733,6 +1736,19 @@ def check_energy_authorization_enabled(cli, driver, root, *, supervisor=None):
         assert not file.exists()
         session.send(b" ")
         session.until(ZH_AUTHORIZATION_END, ZH_AUTHORIZATION_SUBMIT, changed_from=final, join_rows=True)
+        if driver is None:
+            session.terminal.resize(columns, 10)
+            short = session.until("12", missing=(ZH_AUTHORIZATION_SUBMIT,), join_rows=True)
+            session.send(b"\r")
+            assert not file.exists()
+            session.terminal.resize(columns, rows)
+            end = session.until(ZH_AUTHORIZATION_END, ZH_AUTHORIZATION_ACKNOWLEDGE, changed_from=short,
+                                missing=(ZH_AUTHORIZATION_SUBMIT,), join_rows=True)
+            assert_fits(end, columns, rows)
+            session.send(b"\r")
+            assert not file.exists()
+            session.send(b" ")
+            session.until(ZH_AUTHORIZATION_END, ZH_AUTHORIZATION_SUBMIT, changed_from=end, join_rows=True)
         session.send(b"\r")
         session.until(ZH_AUTHORIZATION_SAVED, join_rows=True)
         registered = authorization_document(file, enrolled=2, enabled=False)

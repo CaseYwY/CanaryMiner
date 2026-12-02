@@ -49,7 +49,7 @@ class EnergyAuthorizationPanel {
         visible=true;reveal=acknowledged=ackReview=manualScroll=false;field=0;offset=0;submittedTicket=submittedGeneration=0;
         page=EnergyAuthorizationPage::Browse;clearNotice();current=std::move(s);resetDraft();
 #if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
-        nativeReviewActive_=nativeNonReviewFrameRequired_=nativeInputRejected_=false;
+        nativeReviewActive_=nativeNonReviewFrameRequired_=nativeBrowseRevealed_=nativeInputRejected_=false;
         nativeReviewWidth_=nativeReviewRows_=0;
         clearNativeReview();
 #endif
@@ -60,6 +60,14 @@ class EnergyAuthorizationPanel {
         if(page==EnergyAuthorizationPage::Review&&(!s||!reviewed||s->generation!=reviewed->generation||s->revision!=reviewed->revision)){
             leaveReview();notice(NoticeKey::OwnerChanged);
         }
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+        if((nativeNonReviewFrameRequired_||nativeBrowseRevealed_)&&current!=s&&
+           (!current||!s||current->generation!=s->generation||current->revision!=s->revision)){
+            reveal=nativeBrowseRevealed_=false;
+            nativeNonReviewFrameRequired_=true;
+            clearNativeViewport();
+        }
+#endif
         const bool wasDirty=dirty();current=std::move(s);
         if(submittedTicket&&current&&current->generation==submittedGeneration&&!current->pending&&current->lastTicket==submittedTicket){
             if(current->uncertain)notice(NoticeKey::UnknownOutcome);
@@ -86,8 +94,8 @@ class EnergyAuthorizationPanel {
         if(key==3||key=='q'||key=='Q')return EnergyAuthorizationPanelResult::Quit;
 #if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
         if(nativeReview&&nativeNonReviewFrameRequired_){
-            if(nativeReviewDelivery_.delivered())nativeNonReviewFrameRequired_=false;
-            else if(key!=27)return EnergyAuthorizationPanelResult::None;
+            if(!nativeReviewDelivery_.delivered())return EnergyAuthorizationPanelResult::None;
+            nativeNonReviewFrameRequired_=false;
         }
 #endif
         if(page==P::Leave){if(key=='d'||key=='D'){resetDraft();visible=reveal=false;return EnergyAuthorizationPanelResult::Close;}if(key==27)page=P::Browse;return EnergyAuthorizationPanelResult::None;}
@@ -124,9 +132,13 @@ class EnergyAuthorizationPanel {
             return EnergyAuthorizationPanelResult::None;
         }
         if(key=='i'||key=='I'){
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+            if(nativeReview&&!current)return EnergyAuthorizationPanelResult::None;
+#endif
             reveal=!reveal;acknowledged=false;offset=0;
 #if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
             if(nativeReview){
+                nativeBrowseRevealed_=page==P::Browse&&reveal;
                 clearNativeReview();
                 // Start a revealed review before its first physical row.
                 if(page==P::Review)clearNotice();
@@ -281,7 +293,7 @@ class EnergyAuthorizationPanel {
     mutable unsigned reviewMaximum_=0;
     mutable int nativeReviewWidth_=0,nativeReviewRows_=0;
     mutable int nativeAckColumns_=0,nativeAckRows_=0;
-    bool nativeReviewActive_=false,nativeNonReviewFrameRequired_=false,nativeInputRejected_=false;
+    bool nativeReviewActive_=false,nativeNonReviewFrameRequired_=false,nativeBrowseRevealed_=false,nativeInputRejected_=false;
     std::optional<NoticeKey> nativeNotice_;
     std::optional<EnergyAuthorizationStatus> nativeResult_;
     NativeEnergyAuthorizationNotice nativeSpecialNotice_=NativeEnergyAuthorizationNotice::None;
@@ -333,7 +345,7 @@ class EnergyAuthorizationPanel {
 #if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
         nativeReviewActive_=nativeReview;
         if(nativeReview){
-            reveal=false;
+            reveal=nativeBrowseRevealed_=false;
             clearNativeReview();
             clearNotice();
         }
