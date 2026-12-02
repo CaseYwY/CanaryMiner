@@ -1,6 +1,6 @@
 # CanaryMiner desktop automation: architecture book
 
-The planned [P-15 product interface](terminal-experience.md#final-product-interface-p-15-planned) pairs a full-screen terminal workspace with noninteractive CLI commands and versioned JSON reads and writes for agents.
+Product development is moving to **Pearl Diver**, with a Rust main program and the existing C++/CUDA worker. CanaryMiner enters gradual maintenance and remains the native reference and rollback target. The planned [P-15 product interface](terminal-experience.md#final-product-interface-p-15-planned) pairs a full-screen terminal workspace with noninteractive CLI commands and versioned JSON reads and writes for agents.
 
 **Architecture version:** 1.1. **State:** accepted product requirements plus a proposed, staged architecture. An architecture requirement is not an implemented feature.
 

@@ -1,5 +1,7 @@
 # CanaryMiner
 
+New product development is moving to **Pearl Diver**, a Rust main program backed by the CanaryMiner C++/CUDA worker. This candidate line is entering maintenance for backend fixes, compatibility and rollback. The [migration handoff](docs/architecture/execution-plan.md#contribution-batches) records the scope.
+
 CanaryMiner is a GPU miner for **Pearl (PRL)**, written in CUDA C++ and released under the [MIT License](LICENSE).
 This source tree admits the desktop NVIDIA GeForce RTX 5070, RTX 5070 Ti and RTX 5080 with CUDA compute capability 12.0.
 Run `canary-miner list-devices` to see which devices your installed build admits.

@@ -5,7 +5,7 @@
 
 ## Architecture direction
 
-Keep the portable policy/data layer host-side in the existing C++ product structure. Do not turn the renderer into a controller, copy a personal Python wrapper into production, change kernel mathematics, or require a GUI/browser runtime. Dependency/backend choices not yet reviewed are explicitly open in [decisions.md](decisions.md).
+Pearl Diver is the successor product. Its main program is written in Rust and owns the TUI, CLI, configuration, data, policies and multi-GPU supervision as those functions migrate. The C++/CUDA worker retains device contexts, stream and batch execution, Pearl proofs, Stratum, pool TLS and donation sessions. The existing native product implementation and the module map below serve as a compatibility reference. Each data store has one writer throughout the handover.
 
 ```text
 User / launcher / CLI / terminal settings

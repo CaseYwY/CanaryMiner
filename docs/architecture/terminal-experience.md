@@ -14,14 +14,14 @@ TUI and CLI actions use the same typed readers, validation, save targets and ses
 
 In machine mode, stdout carries one UTF-8 JSON result for a single operation. It includes the schema version, outcome and either typed data or a stable error code. Diagnostic text goes to stderr. Pipes must work with redirected stdin/stdout, without keypresses, prompts, terminal escape sequences or translated field names. Report saved and effective values separately, including pending activation and unavailable data. Return a conflict on stale writes and preserve unrelated settings. Use the existing privacy rules for fields and diagnostics.
 
-Proposed command spellings for this workflow:
+Proposed Pearl Diver command spellings for this workflow:
 
 ```text
-canary-miner tui
-canary-miner capabilities --json
-canary-miner config read --domain runtime --json
-canary-miner config preview --input - --json
-canary-miner config apply --input - --json
+pearl-diver tui
+pearl-diver capabilities --json
+pearl-diver config read --domain runtime --json
+pearl-diver config preview --input - --json
+pearl-diver config apply --input - --json
 ```
 
 In this proposal, `--input -` reads a JSON document from stdin. The preview identifies the target, base revision, changed fields and when they will take effect. Apply verifies that the target, base revision, fields and typed values match the preview. A mismatch requires a fresh preview, even if the revision is current. A successful apply reports the resulting revision.

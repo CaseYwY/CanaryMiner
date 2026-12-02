@@ -2,12 +2,14 @@
 
 ## Contribution batches
 
+New product features move to Pearl Diver. CanaryMiner enters gradual maintenance for native backend fixes, compatibility and release-blocking regressions. Keep the existing release candidate available as a comparison and rollback target. The P-01 through P-15 entries record the migration scope and prior evidence. An open item in this table does not start a parallel product implementation here.
+
 Task order below is a dependency plan, not a promise that every module lands in one PR. TLS is independent and should be discussed with upstream early even though its stable task ID is P-12. Split large tasks into smaller reviewable commits/PRs without changing their requirement IDs.
 
 ### P-15 delivery sequence
 
-1. **Interactive workspace.** Add a named idle TUI entry and document it as the primary interactive entry. Connect session views, keyboard help and searchable commands to existing actions. Exercise the installed application on Windows and Linux.
-2. **Noninteractive reads.** Publish command help and schema discovery. Implement human-readable and versioned machine reads for session status, capabilities and settings. Test pipes and retain fixtures for existing command output.
+1. **Noninteractive reads.** Start in Pearl Diver with a Rust read-only CLI and offline electricity replay. Publish command help and schema discovery, then extend status and settings reads as their data owners migrate. Test pipes and retain fixtures for existing command output.
+2. **Interactive workspace.** Add a named idle TUI entry in Pearl Diver and document it as the primary interactive entry. Connect session views, keyboard help and searchable commands to existing actions. Exercise the installed application on Windows and Linux.
 3. **Noninteractive writes.** Expose preview, revision-checked apply and readback through shared settings owners. Start with the subsidy-age round trip, then enumerate supported settings and permitted session actions in the capability list. Pair each supported operation with TUI and CLI acceptance evidence.
 
 P-15 remains open until these workflows pass through the installed TUI and CLI on both platforms. The [interface contract](terminal-experience.md#final-product-interface-p-15-planned) and [T-INTERFACE checks](testing.md#t-interface) define acceptance.
