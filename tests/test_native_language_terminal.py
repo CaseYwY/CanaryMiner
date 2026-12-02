@@ -4,6 +4,7 @@ Pass the built or installed CLI path, followed by native_language_conpty on Wind
 Pass --supervisor with the optional synthetic Dashboard fixture binary.
 Pass --rejecting-preferences-helper with the optional typed save-refusal fixture.
 Use --manual-reference-settings for the offline price reference workflow.
+Use --electricity-settings for the session-energy and local tariff workflow.
 The test uses private configuration and state without any external market or energy providers.
 """
 
@@ -62,6 +63,13 @@ ZH_MANUAL_PRL_UTC = "PRL 参考 UTC 秒"
 ZH_MANUAL_DISPLAY = "手动或离线价格参考"
 MANUAL_FIXED_UTC = 1700000001
 MANUAL_FIXED_ISO = "2023-11-14T22:13:21Z"
+EN_ELECTRICITY = "Electricity/energy"
+ZH_ELECTRICITY = "电费／能耗"
+ZH_ELECTRICITY_REVIEW = "仅审阅 electricity-preferences.json"
+ZH_ELECTRICITY_END = "[电费审阅结束]"
+ZH_ELECTRICITY_WAIT = "滚至末尾后保存。"
+ZH_ELECTRICITY_SAVED = "已保存。供下次明确启动时使用。"
+ZH_ELECTRICITY_DASHBOARD = "会话 GPU 板卡耗电量与申报电费参考"
 EN_POOL = "Pools / TLS declarations"
 ZH_POOL = "矿池 / TLS 声明"
 ZH_POOL_REVIEW = "仅审阅 pool-security-preferences.json"
@@ -1162,6 +1170,413 @@ def manual_reference_settings(cli, driver=None, supervisor=None):
     print(f"{terminal}: localized manual references, exact decimal and UTC, review, receipts, ASCII fallback{running} passed")
 
 
+def electricity_preferences(**overrides):
+    return dict({
+        "schema_version": 1, "rule_model": "flat_energy_only", "measurement_basis": "gpu_board_proxy",
+        "collect_energy": False, "show_energy": True, "tariff_enabled": False, "exclusions_acknowledged": False,
+        "record_interval_ms": 1000, "maximum_gap_ms": 5000, "country": "", "region": "", "supplier": "",
+        "product": "", "version": "", "currency": "", "rate_per_kwh": "", "clock": "utc", "fixed_offset_seconds": 0,
+        "effective_from_utc": 0, "effective_through_utc": 0, "confirmed_utc": 0,
+    }, **overrides)
+
+
+def make_electricity_fixture(directory, saved_language, configured=None):
+    config, runtime = make_runtime_fixture(directory, saved_language, {"work_wait_ms": 19, "history_enabled": False})
+    state = runtime.parent
+    preferences = state / "electricity-preferences.json"
+    private = state / "manual-market-preferences.json"
+    private.write_text(json.dumps(manual_preferences(prl_usdt="42", prl_as_of_utc=MANUAL_FIXED_UTC)),
+                       encoding="ascii")
+    if configured is not None:
+        preferences.write_text(" " + json.dumps(configured) + "\n", encoding="ascii")
+    protected = (config, state / "language-preferences.json", runtime, private)
+    return config, preferences, {path: path.read_bytes() for path in protected}
+
+
+def assert_electricity_isolated(preferences, protected):
+    for path, contents in protected.items():
+        assert path.read_bytes() == contents, f"electricity settings changed {path.name}"
+    for name in ("tariff-declaration.json", "ui-preferences.json", "pool-security-preferences.json",
+                 "accepted-history.sqlite3"):
+        assert not (preferences.parent / name).exists(), f"electricity settings touched {name}"
+
+
+def open_electricity(session, *, chinese=True, already_selected=False):
+    if chinese:
+        session.until("CanaryMiner /", "设置")
+    else:
+        session.until(EN_SETTINGS)
+    if not already_selected:
+        session.send(RIGHT * 2)
+    session.until("会话显卡板卡能耗" if chinese else "Session board energy", join_rows=True)
+    session.send(b"\t\r")
+    session.until(ZH_ELECTRICITY if chinese else EN_ELECTRICITY, join_rows=True)
+
+
+def check_electricity_fields(cli, driver, root, saved_language):
+    config, preferences, protected = make_electricity_fixture(root / "all electricity fields", saved_language)
+    horizon = int(time.time()) + 3600
+    horizon_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(horizon))
+    with Session(cli, driver, config, columns=120, rows=50) as session:
+        open_electricity(session)
+        session.until("> 采集会话板卡能耗：关闭", "--no-energy", missing=(EN_ELECTRICITY, "[N]"))
+        session.send(b"n " + DOWN + b" " + DOWN + b"\r499\r")
+        session.until("500..60000", "> 499_", "[Ctrl+C]")
+        session.send(ESCAPE)
+        session.until("> 记录选取间隔 ms：1000", missing=("[Ctrl+C]",))
+        session.send(b"\r750\r" + DOWN + b"\r6500\r" + DOWN + b" " + DOWN + b" ")
+        for value in (b"fixture-country", b"fixture-region", b"fixture-supplier", b"fixture-plan", b"revision-1", b"USD"):
+            session.send(DOWN + b"\r" + value + b"\r")
+        session.send(DOWN + b"\rqdls\r")
+        session.until("> qdls_", "零有效", "[Ctrl+C]")
+        assert not preferences.exists()
+        session.send(ESCAPE)
+        session.until("> 每 kWh 固定费率：未提供")
+        session.send(b"\r" + "１".encode("utf-8") + b"2.8\r")
+        session.until("ASCII", "[Ctrl+C]", missing=(ZH_ELECTRICITY_REVIEW,))
+        session.send(ESCAPE)
+        session.until("> 每 kWh 固定费率：未提供")
+        session.send(b"\r-000.125000\r" + DOWN + b" " + DOWN + b"\r-19801\r")
+        session.until("> -19801_", "整分钟")
+        session.send(ESCAPE)
+        session.until("> 固定标准时偏移秒数：0")
+        session.send(b"\r-19800\r" + DOWN)
+        session.until("> 生效开始 UTC 秒：0", "[N]")
+        before = int(time.time())
+        session.send(b"N")
+        session.until("已把生效开始标记为当前 UTC。")
+        stamped = int(time.time())
+        session.send(DOWN + b"N")
+        session.until("> 生效结束 UTC 秒（不含端点）：0", missing=("[N]",))
+        session.send(b"\r253402300800\r")
+        session.until("> 253402300800_", "UTC 使用秒")
+        session.send(ESCAPE)
+        session.until("> 生效结束 UTC 秒（不含端点）：0", missing=("[Ctrl+C]",))
+        session.send(f"\r{horizon}\rv".encode("ascii"))
+        review = session.until(ZH_ELECTRICITY_REVIEW, ZH_ELECTRICITY_END, "[Enter] 保存")
+        changes = (
+            "采集会话板卡能耗：关闭 -> 开启", "显示能耗部分：开启 -> 关闭", "记录选取间隔 ms：1000 -> 750",
+            "最大保持间隔 ms：5000 -> 6500", "使用声明的固定能耗费率：关闭 -> 开启",
+            "已确认仅能耗模型的排除项：关闭 -> 开启", "国家／辖区：未提供 -> fixture-country",
+            "地区／领土：未提供 -> fixture-region", "供应商：未提供 -> fixture-supplier",
+            "产品／方案：未提供 -> fixture-plan", "生效版本键：未提供 -> revision-1", "货币标识：未提供 -> USD",
+            "每 kWh 固定费率：未提供 -> -0.125", "报告时钟：明确 UTC -> 固定 STANDARD（无 DST）",
+            "固定标准时偏移秒数：0 -> -19800", "生效开始 UTC 秒：0 -> ", f"生效结束 UTC 秒（不含端点）：0 -> {horizon}",
+        )
+        assert all(change in review for change in changes), [change for change in changes if change not in review]
+        assert horizon_iso in review and "下次明确启动" in review and "--no-energy" in review
+        assert "上次确认 UTC" in review and not preferences.exists()
+        session.send(b"\r")
+        session.until(ZH_ELECTRICITY_SAVED)
+        saved = json.loads(preferences.read_bytes())
+        assert before <= saved["effective_from_utc"] <= stamped
+        assert saved["effective_from_utc"] <= saved["confirmed_utc"] <= int(time.time())
+        assert saved == electricity_preferences(
+            collect_energy=True, show_energy=False, record_interval_ms=750, maximum_gap_ms=6500, tariff_enabled=True,
+            exclusions_acknowledged=True, country="fixture-country", region="fixture-region", supplier="fixture-supplier",
+            product="fixture-plan", version="revision-1", currency="USD", rate_per_kwh="-0.125",
+            clock="fixed_standard", fixed_offset_seconds=-19800, effective_from_utc=saved["effective_from_utc"],
+            effective_through_utc=horizon, confirmed_utc=saved["confirmed_utc"],
+        )
+        original = preferences.read_bytes()
+
+        session.send(UP * 4 + b"\r-000.000\r")
+        session.until("> 每 kWh 固定费率：0")
+        session.send(b"v")
+        session.until(ZH_ELECTRICITY_END, "每 kWh 固定费率：-0.125 -> 0", "请先填写新的生效版本键")
+        session.send(b"\r")
+        session.until("> 生效版本键：revision-1", "请填写新的生效版本键。")
+        assert preferences.read_bytes() == original
+        session.send(b"\rrevision-2\rv")
+        session.until(ZH_ELECTRICITY_END, "生效版本键：revision-1 -> revision-2", "每 kWh 固定费率：-0.125 -> 0")
+        session.send(b"\r")
+        session.until(ZH_ELECTRICITY_SAVED)
+        saved_zero = json.loads(preferences.read_bytes())
+        assert saved_zero == dict(saved, version="revision-2", rate_per_kwh="0",
+                                  confirmed_utc=saved_zero["confirmed_utc"])
+        assert saved_zero["confirmed_utc"] >= saved["confirmed_utc"]
+        saved_bytes = preferences.read_bytes()
+
+        session.send(UP * 9 + b" " + ESCAPE)
+        session.until("未保存的电费设置", "[D] 丢弃")
+        session.send(b"d")
+        session.until(ZH_SETTINGS, missing=(ZH_ELECTRICITY_REVIEW,))
+        assert preferences.read_bytes() == saved_bytes
+        session.quit()
+    assert_electricity_isolated(preferences, protected)
+
+
+def exact_plan_fragments(screen):
+    return [line[1:line.rfind("|")] for line in screen.splitlines() if re.fullmatch(r"\|.*\| *", line)]
+
+
+def check_narrow_electricity_plan(cli, driver, root, saved_language):
+    now = int(time.time())
+    initial = electricity_preferences(
+        tariff_enabled=True, exclusions_acknowledged=True, country="fixture-country", region="fixture-region",
+        supplier="fixture-supplier", product="fixture-plan", version="flat-v1", currency="USD", rate_per_kwh="0",
+        effective_from_utc=now-600, effective_through_utc=now+3600, confirmed_utc=now-60,
+    )
+    config, preferences, protected = make_electricity_fixture(root / "narrow exact tariff key", saved_language, initial)
+    original = preferences.read_bytes()
+    pattern = r"""p1!  p2||   p3[]{} p4() p5a\b p6'" p7,; p8:-_   """
+    key = (pattern + "".join(f" segment-{i:02x}" for i in range(12)))[:127] + "Z"
+    assert len(key) == 128 and "   " in key and r"a\b" in key
+    columns, rows = 20, 18
+    save = "[Enter] 保存"
+    with Session(cli, driver, config, columns=columns, rows=rows) as session:
+        open_electricity(session)
+        session.send(b"t wrong\r")
+        session.until("方案键无效。", join_rows=True)
+        session.send(ESCAPE)
+        session.until("采集会话板卡能耗", missing=("方案键无效。",), join_rows=True)
+        session.send(b"T" + key.encode("ascii") + b"X\r")
+        session.until("方案键最多", "个字符。", join_rows=True)
+        assert preferences.read_bytes() == original
+        session.send(ESCAPE)
+        session.until("采集会话板卡能耗", missing=("方案键最多",), join_rows=True)
+        session.send(b"T" + key.encode("ascii"))
+        fragment_width = columns - 3
+        last_fragment = ((len(key) - 1) // fragment_width) * fragment_width
+        editor = session.until("|" + key[:fragment_width] + "|", "|" + key[last_fragment:] + "|")
+        assert "".join(exact_plan_fragments(editor)) == key, editor
+        assert_fits(editor, columns, rows)
+        session.send(b"\rv")
+        screen = session.until(ZH_ELECTRICITY_WAIT, missing=(save, ZH_ELECTRICITY_END))
+        session.send(b"\r" + DOWN)
+        advanced = session.until(ZH_ELECTRICITY_WAIT, changed_from=screen, missing=(save, ZH_ELECTRICITY_END))
+        assert preferences.read_bytes() == original, "partial Review authorized an unreviewed save"
+        fragments = {}
+        for _ in range(160):
+            assert_fits(screen, columns, rows)
+            for fragment in exact_plan_fragments(screen):
+                assert fragment in key
+                fragments[key.index(fragment)] = fragment
+            if ZH_ELECTRICITY_END in screen:
+                break
+            if advanced is not None:
+                screen, advanced = advanced, None
+            else:
+                session.send(PAGE_DOWN)
+                screen = session.until(changed_from=screen)
+        else:
+            raise AssertionError("electricity Review never showed its final page")
+        assert "".join(fragment for _, fragment in sorted(fragments.items())) == key
+        assert save in screen and preferences.read_bytes() == original
+        session.send(PAGE_UP + b"\r")
+        session.until(ZH_ELECTRICITY_WAIT, missing=(save, ZH_ELECTRICITY_END))
+        assert preferences.read_bytes() == original, "moving away from final Review failed to disarm Save"
+        session.send(PAGE_DOWN)
+        session.until(save, ZH_ELECTRICITY_END)
+        session.send(b"\r")
+        receipt = session.until(ZH_ELECTRICITY_SAVED, "--no-energy", join_rows=True)
+        assert_fits(receipt, columns, rows)
+        session.quit(chinese_ui=False)
+    saved = json.loads(preferences.read_bytes())
+    assert saved == dict(initial, rule_model="saved_unit_price_plan", session_tariff_key=key, tariff_enabled=False,
+                         confirmed_utc=saved["confirmed_utc"])
+    assert saved["confirmed_utc"] > 0
+
+    with Session(cli, driver, config, columns=120, rows=50) as session:
+        open_electricity(session)
+        session.send(b"t\x7f\rv")
+        session.until(ZH_ELECTRICITY_REVIEW, "之前方案键", "草稿方案键", "未选择方案", ZH_ELECTRICITY_END)
+        session.send(b"\r")
+        session.until(ZH_ELECTRICITY_SAVED)
+        session.quit()
+    cleared = json.loads(preferences.read_bytes())
+    assert cleared == dict(initial, tariff_enabled=False, confirmed_utc=cleared["confirmed_utc"])
+    assert cleared["confirmed_utc"] >= saved["confirmed_utc"]
+    assert_electricity_isolated(preferences, protected)
+
+
+def check_narrow_electricity_utc(cli, driver, root, saved_language):
+    config, preferences, protected = make_electricity_fixture(root / "compact UTC display", saved_language)
+    columns, rows = 20, 12
+    with Session(cli, driver, config, columns=columns, rows=rows) as session:
+        open_electricity(session)
+        session.send(UP * 2)
+        session.until("[N]", "生效开始", join_rows=True)
+        began = int(time.time())
+        session.send(b"N")
+        screen = session.until("已设为当前 UTC。", join_rows=True)
+        recorded = int(time.time())
+        assert_fits(screen, columns, rows)
+        exact = "".join(screen.split())
+        for value in range(began, recorded + 1):
+            iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(value))
+            if str(value) in exact and iso in exact:
+                break
+        else:
+            raise AssertionError(f"compact N action clipped its Unix seconds or ISO UTC: {screen!r}")
+        assert not preferences.exists()
+        session.send(ESCAPE)
+        session.until("未保存的电费设置", "[D]", join_rows=True)
+        session.send(b"d")
+        session.until("CanaryMiner /", "设置")
+        session.quit(chinese_ui=False)
+    assert not preferences.exists()
+    assert_electricity_isolated(preferences, protected)
+
+
+def check_electricity_conflict(cli, driver, root, saved_language):
+    config, preferences, protected = make_electricity_fixture(
+        root / "private electricity conflict", saved_language, electricity_preferences())
+    replacement = (json.dumps(electricity_preferences(supplier="private concurrent fixture")) + "\n").encode("ascii")
+    columns, rows = 40, 12
+    with Session(cli, driver, config, columns=columns, rows=rows) as session:
+        open_electricity(session)
+        session.send(b" v")
+        screen = session.until(ZH_ELECTRICITY_WAIT, missing=("[Enter] 保存",))
+        for _ in range(120):
+            assert_fits(screen, columns, rows)
+            if ZH_ELECTRICITY_END in screen:
+                break
+            session.send(PAGE_DOWN)
+            screen = session.until(changed_from=screen)
+        else:
+            raise AssertionError("electricity conflict Review never reached its final page")
+        assert "[Enter] 保存" in screen
+        preferences.write_bytes(replacement)
+        session.send(b"\r")
+        hidden = ("private concurrent fixture", "I Inspect", "R Reveal", "schema_version", ZH_ELECTRICITY_SAVED)
+        status = ("保存未确认。", "请放大窗口以检查。")
+        assert_fits(session.until(*status, missing=hidden), columns, rows)
+        session.send(b"r\r")
+        assert_fits(session.until(*status, missing=hidden), columns, rows)
+        assert preferences.read_bytes() == replacement
+        session.send(ESCAPE)
+        session.terminal.finish()
+    assert preferences.read_bytes() == replacement
+    assert_electricity_isolated(preferences, protected)
+
+    marker = "private-concurrent-electricity-fixture"
+    config, preferences, protected = make_electricity_fixture(
+        root / "explicit electricity baseline adoption", saved_language, electricity_preferences())
+    replacement = (json.dumps(electricity_preferences(supplier=marker)) + "\n").encode("ascii")
+    with Session(cli, driver, config, columns=120, rows=50) as session:
+        open_electricity(session)
+        session.send(b" v")
+        session.until(ZH_ELECTRICITY_END, "[Enter] 保存")
+        preferences.write_bytes(replacement)
+        session.send(b"\r")
+        hidden = (marker, "schema_version", ZH_ELECTRICITY_SAVED)
+        session.until("Preferences UNKNOWN - NOT Saved", "Private documents hidden", missing=hidden)
+        session.send(b"i")
+        session.until("ORIGINAL REQUEST | inspected", "Private documents hidden", missing=hidden)
+        session.send(b" \r")
+        session.until("ORIGINAL REQUEST | inspected", "[ ] Space Ack; Enter Use", missing=hidden)
+        session.send(b"r")
+        session.until("PRIVATE local review", "Bytes 0 /", "schema_version", missing=(marker,))
+        session.send(b"\t")
+        session.until("CURRENT PARSED VALUES | inspected", "PRIVATE local review", marker, join_rows=True)
+        session.send(b" ")
+        session.until("[x] Space Ack; Enter Use")
+        session.send(b"\r")
+        session.until("已采用当前文件。之前的保存结果仍未确认。", missing=(ZH_ELECTRICITY_SAVED,))
+        session.send(DOWN * 8)
+        session.until(f"> 供应商：{marker}")
+        assert preferences.read_bytes() == replacement
+        session.quit()
+    assert preferences.read_bytes() == replacement
+    assert_electricity_isolated(preferences, protected)
+
+    config, preferences, protected = make_electricity_fixture(root / "damaged electricity file", saved_language)
+    damaged = b'{"schema_version":1,"supplier":"private malformed fixture"}\n'
+    preferences.write_bytes(damaged)
+    with Session(cli, driver, config, columns=120, rows=42) as session:
+        session.until(ZH_SETTINGS)
+        session.send(RIGHT * 2 + b"\t\r")
+        session.until(ZH_SETTINGS, "无法读取电费设置。原有文件保留。",
+                      missing=(ZH_ELECTRICITY_REVIEW, "private malformed fixture"))
+        session.quit()
+    assert preferences.read_bytes() == damaged
+    assert_electricity_isolated(preferences, protected)
+
+
+def check_electricity_fallback(cli, driver, root, saved_language):
+    config, preferences, protected = make_electricity_fixture(root / "electricity neighbor and ASCII", saved_language)
+    with Session(cli, driver, config, ("--ascii-ui",), columns=120, rows=42) as session:
+        open_electricity(session, chinese=False)
+        session.until("Collect session board energy: off", missing=(ZH_ELECTRICITY,))
+        session.quit(ascii_only=True)
+    with Session(cli, driver, config, columns=120, rows=42) as session:
+        session.until(ZH_SETTINGS)
+        session.send(RIGHT * 2 + b"\t" + DOWN + b"\r")
+        session.until("Combined tariff / declared opening", missing=(ZH_ELECTRICITY_REVIEW,))
+        session.quit()
+    assert not preferences.exists()
+    assert_electricity_isolated(preferences, protected)
+
+
+def check_dashboard_electricity(cli, driver, supervisor, root, saved_language):
+    now = int(time.time())
+    initial = electricity_preferences(
+        collect_energy=True, tariff_enabled=True, exclusions_acknowledged=True, country="fixture-country",
+        region="fixture-region", supplier="fixture-supplier", product="fixture-plan", version="active-v1",
+        currency="USD", rate_per_kwh="0.27", effective_from_utc=now-600, effective_through_utc=now+3600,
+        confirmed_utc=now-60,
+    )
+    config, preferences, protected = make_electricity_fixture(root / "frozen running electricity", saved_language, initial)
+    options = ("--fixture-electricity",)
+    with Session(cli, driver, config, options, columns=120, rows=60, supervisor=supervisor) as session:
+        showing = (ZH_DASHBOARD_HARDWARE, ZH_DASHBOARD_SETTINGS, ZH_ELECTRICITY_DASHBOARD)
+        session.until(*showing, "0.27 USD/kWh", "N/A (no covered power interval)", missing=("1.25 USD/kWh",))
+        session.send(b"s")
+        open_electricity(session)
+        session.until("当前采集：开启", "当前费率：0.27 USD/kWh | active-v1")
+        session.send(DOWN * 10 + b"\rnext-v2\r" + DOWN * 2 + b"\r1.25\rv")
+        session.until(ZH_ELECTRICITY_END, "每 kWh 固定费率：0.27 -> 1.25", "0.27 USD/kWh | active-v1")
+        assert json.loads(preferences.read_bytes()) == initial
+        session.send(b"\r")
+        session.until(ZH_ELECTRICITY_SAVED, "当前采集：开启", "当前费率：0.27 USD/kWh | active-v1")
+        saved = json.loads(preferences.read_bytes())
+        assert saved == dict(initial, version="next-v2", rate_per_kwh="1.25", confirmed_utc=saved["confirmed_utc"])
+        session.send(ESCAPE)
+        session.until(ZH_SETTINGS)
+        session.send(ESCAPE)
+        session.until(*showing, "0.27 USD/kWh", "N/A (no covered power interval)", missing=("1.25 USD/kWh",))
+        session.quit()
+
+    with Session(cli, driver, config, options, columns=120, rows=60, supervisor=supervisor) as session:
+        session.until(*showing, "1.25 USD/kWh", missing=("0.27 USD/kWh",))
+        session.quit()
+
+    with Session(cli, driver, config, ("--fixture-electricity-no-energy",), columns=120, rows=60,
+                 supervisor=supervisor) as session:
+        session.until(ZH_DASHBOARD_SETTINGS, missing=(ZH_ELECTRICITY_DASHBOARD, "1.25 USD/kWh"))
+        session.send(b"s")
+        open_electricity(session)
+        session.until("--no-energy", "> 采集会话板卡能耗：开启", missing=("1.25 USD/kWh",))
+        session.send(DOWN + b" v")
+        session.until(ZH_ELECTRICITY_END, "显示能耗部分：开启 -> 关闭", "--no-energy")
+        session.send(b"\r")
+        session.until(ZH_ELECTRICITY_SAVED, "--no-energy", missing=("1.25 USD/kWh",))
+        suppressed = json.loads(preferences.read_bytes())
+        assert suppressed == dict(saved, show_energy=False, confirmed_utc=suppressed["confirmed_utc"])
+        session.quit()
+    assert_electricity_isolated(preferences, protected)
+
+
+def electricity_settings(cli, driver=None, supervisor=None):
+    saved_language = (json.dumps({
+        "schema_version": 1, "language": "zh-Hans", "formatting_locale": "en", "digits": "latin",
+        "text_order": "logical", "direction": "auto", "ambiguous_cells": 1, "emoji_cells": 2, "grouping": True,
+    }) + "\n").encode("ascii")
+    with tempfile.TemporaryDirectory(prefix="canary-electricity-terminal-") as temporary:
+        root = Path(temporary)
+        check_electricity_fields(cli, driver, root, saved_language)
+        check_narrow_electricity_plan(cli, driver, root, saved_language)
+        check_narrow_electricity_utc(cli, driver, root, saved_language)
+        check_electricity_conflict(cli, driver, root, saved_language)
+        check_electricity_fallback(cli, driver, root, saved_language)
+        if supervisor:
+            check_dashboard_electricity(cli, driver, supervisor, root, saved_language)
+    terminal = "Windows ConPTY" if driver else "Linux PTY"
+    running = " and frozen-session Dashboard" if supervisor else ""
+    print(f"{terminal}: localized electricity, exact tariff and UTC, review, receipts, ASCII fallback{running} passed")
+
+
 def pool_rule(mode="unchanged", tls="", tcp="", consent=False):
     return {"mode": mode, "tls_url": tls, "plaintext_url": tcp, "plaintext_consent": consent}
 
@@ -1758,6 +2173,7 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--runtime-settings", action="store_true")
     mode.add_argument("--manual-reference-settings", action="store_true")
+    mode.add_argument("--electricity-settings", action="store_true")
     args = parser.parse_args()
     driver = getattr(args, "driver", None)
     entries = (args.cli.resolve(strict=True), driver.resolve(strict=True) if driver else None,
@@ -1766,5 +2182,7 @@ if __name__ == "__main__":
         runtime_settings(*entries)
     elif args.manual_reference_settings:
         manual_reference_settings(*entries)
+    elif args.electricity_settings:
+        electricity_settings(*entries)
     else:
         main(*entries, args.rejecting_preferences_helper.resolve(strict=True) if args.rejecting_preferences_helper else None)

@@ -35,6 +35,13 @@ decimals and UTC reference times. Press **N** on a reference-time field to stamp
 Scroll to the end of Review and wait for the write confirmation after saving. During an eligible running session,
 the confirmed manual reference replaces the previous display reference. Idle saves supply defaults for a later start.
 `--no-market` suppresses the current display. Manual values are for display only.
+In **Electricity → Session board energy / declared flat energy-only rate**, the Chinese editor covers the seventeen
+session fields and **T** opens the existing saved tariff plan selector. Review shows exact signed or zero amounts,
+UTC start and end, the selected plan key and the running session. **N** stamps the start field only. Scroll to the
+end of Review before saving. A confirmed save supplies defaults for the next explicit launch. `--no-energy` takes
+precedence in the current session. The separate combined tariff editor uses its existing language.
+Changes to a saved rate, identity, clock or effective dates require a new version key. The Chinese editor returns to
+the version field with the proposal intact so you can supply it before submitting the save.
 Pools / TLS includes the seven declaration fields, before/after rules for each user slot and the independent donation scope,
 and the [explicit old-config migration](pool-tls-migration.md). Scroll through both addresses, ports and launch conditions
 to the end of the migration review. Each screen must be written to the terminal before the next portion can be reached.
@@ -43,7 +50,7 @@ phrases are case-sensitive. The editor rejects unsupported input and asks you to
 distinguishes the running transport from saved declarations. The next explicit start checks whether it can apply those
 declarations. Use arrows or Page Up / Page Down
 to scroll the review by one display row. In the text editors, Q/D/L/S are input and Ctrl+C stops.
-After a Game, Pool, Runtime or manual-reference file conflict, the preview asks for a larger window if the shared inspector cannot fit a private data
+After a Game, Pool, Runtime, manual-reference or session electricity file conflict, the preview asks for a larger window if the shared inspector cannot fit a private data
 row. Other specialist settings, reference details and the miner's redacted log text retain their existing language.
 The Chinese copy is machine-assisted and still needs human review.
 

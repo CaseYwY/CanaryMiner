@@ -25,6 +25,11 @@ inline bool sameElectricityDeclaration(const ElectricityPreferences &a,const Ele
         a.ratePerKwh==b.ratePerKwh && a.fixedStandardTime==b.fixedStandardTime && a.fixedOffsetSeconds==b.fixedOffsetSeconds &&
         a.effectiveFromUtc==b.effectiveFromUtc && a.effectiveThroughUtc==b.effectiveThroughUtc;
 }
+inline bool electricityDeclarationNeedsNewVersion(const ElectricityPreferences &baseline,
+                                                  const ElectricityPreferences &proposal) {
+    return !baseline.version.empty() && !baseline.ratePerKwh.empty() && baseline.version==proposal.version &&
+        !sameElectricityDeclaration(baseline,proposal);
+}
 inline bool electricityLabel(const std::string &s,size_t maxLength=64) {
     if(s.size()>maxLength)return false;
     for(unsigned char c:s)if(c<32 || c>126)return false; // native ASCII editor only until reviewed UTF-8/cell/RTL infrastructure
@@ -45,40 +50,62 @@ inline bool canonicalElectricityRate(const std::string &input, std::string *out)
     *out=(negative&&(integer!="0"||!fraction.empty())?"-":"")+integer+(fraction.empty()?"":"."+fraction); return true;
 }
 enum class SessionTariffProblem { None, InvalidKey, ConflictingSources, MissingConfirmation };
+enum class ElectricityValidationError {
+    None, InvalidInterval, InvalidLabel, InvalidCurrency, InvalidOffset, InvalidUtc, InvalidRate,
+    MissingDeclaration, MissingExclusions, InvalidEffectiveRange, MissingConfirmation, ClockUnavailable,
+};
 inline bool electricityPreferencesValid(const ElectricityPreferences &p,std::string *error=nullptr,
-                                       SessionTariffProblem *planProblem=nullptr) {
+                                       SessionTariffProblem *planProblem=nullptr,
+                                       ElectricityValidationError *reason=nullptr) {
+    using Error=ElectricityValidationError;
     if(planProblem)*planProblem=SessionTariffProblem::None;
-    auto fail=[&](const char *s,SessionTariffProblem problem=SessionTariffProblem::None){
-        if(error)*error=s;
+    if(reason)*reason=Error::None;
+    const auto fail=[&](Error code,const char *message,SessionTariffProblem problem=SessionTariffProblem::None){
+        if(error)*error=message;
         if(planProblem)*planProblem=problem;
+        if(reason)*reason=code;
         return false;
     };
-    if(p.recordIntervalMs<500 || p.recordIntervalMs>60000 || p.maximumGapMs<p.recordIntervalMs || p.maximumGapMs>60000)return fail("Energy selection: 500..60000 ms; maximum gap must be >= selection and <=60000 ms.");
-    for(const auto *label:{&p.country,&p.region,&p.supplier,&p.product,&p.version})if(!electricityLabel(*label))return fail("Use <=64 printable ASCII characters with no surrounding space; no account/credential identifiers.");
-    if(!p.currency.empty() && (p.currency.size()!=3 || p.currency.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ")!=std::string::npos))return fail("Currency must be an explicit three-uppercase-letter identifier; no symbol, peg or FX inference.");
-    if(p.fixedOffsetSeconds < -64800 || p.fixedOffsetSeconds>64800 || p.fixedOffsetSeconds%60 || (!p.fixedStandardTime&&p.fixedOffsetSeconds))return fail("Choose UTC (offset 0) or a fixed STANDARD offset in whole minutes within +/-18 hours; no DST inference.");
-    if(p.effectiveFromUtc>253402300799ULL || p.effectiveThroughUtc>253402300799ULL || p.confirmedUtc>253402300799ULL)return fail("Electricity UTC seconds are outside the supported range.");
+    if(p.recordIntervalMs<500 || p.recordIntervalMs>60000 || p.maximumGapMs<p.recordIntervalMs || p.maximumGapMs>60000)
+        return fail(Error::InvalidInterval,"Energy selection: 500..60000 ms; maximum gap must be >= selection and <=60000 ms.");
+    for(const auto *label:{&p.country,&p.region,&p.supplier,&p.product,&p.version})if(!electricityLabel(*label))
+        return fail(Error::InvalidLabel,"Use <=64 printable ASCII characters with no surrounding space; no account/credential identifiers.");
+    if(!p.currency.empty() && (p.currency.size()!=3 || p.currency.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ")!=std::string::npos))
+        return fail(Error::InvalidCurrency,"Currency must be an explicit three-uppercase-letter identifier; no symbol, peg or FX inference.");
+    if(p.fixedOffsetSeconds < -64800 || p.fixedOffsetSeconds>64800 || p.fixedOffsetSeconds%60 || (!p.fixedStandardTime&&p.fixedOffsetSeconds))
+        return fail(Error::InvalidOffset,"Choose UTC (offset 0) or a fixed STANDARD offset in whole minutes within +/-18 hours; no DST inference.");
+    if(p.effectiveFromUtc>253402300799ULL || p.effectiveThroughUtc>253402300799ULL || p.confirmedUtc>253402300799ULL)
+        return fail(Error::InvalidUtc,"Electricity UTC seconds are outside the supported range.");
     std::string normalized;
     if(!p.sessionTariffKey.empty()){
-        if(!electricityLabel(p.sessionTariffKey,128))return fail("Use the exact saved tariff plan key, up to 128 printable characters.",SessionTariffProblem::InvalidKey);
-        if(p.tariffEnabled)return fail("Choose either the saved tariff plan or the flat board rate.",SessionTariffProblem::ConflictingSources);
-        if(!p.exclusionsAcknowledged||!p.confirmedUtc)return fail("A saved plan needs confirmed energy-only exclusions.",SessionTariffProblem::MissingConfirmation);
+        if(!electricityLabel(p.sessionTariffKey,128))return fail(Error::None,"Use the exact saved tariff plan key, up to 128 printable characters.",SessionTariffProblem::InvalidKey);
+        if(p.tariffEnabled)return fail(Error::None,"Choose either the saved tariff plan or the flat board rate.",SessionTariffProblem::ConflictingSources);
+        if(!p.exclusionsAcknowledged||!p.confirmedUtc)return fail(Error::None,"A saved plan needs confirmed energy-only exclusions.",SessionTariffProblem::MissingConfirmation);
     }
-    if(!p.ratePerKwh.empty() && (!canonicalElectricityRate(p.ratePerKwh,&normalized)||normalized!=p.ratePerKwh))return fail("Rate must be a canonical signed decimal (<=38 digits / <=18 decimals); zero is valid.");
+    if(!p.ratePerKwh.empty() && (!canonicalElectricityRate(p.ratePerKwh,&normalized)||normalized!=p.ratePerKwh))
+        return fail(Error::InvalidRate,"Rate must be a canonical signed decimal (<=38 digits / <=18 decimals); zero is valid.");
     if(p.tariffEnabled) {
-        if(p.country.empty()||p.region.empty()||p.supplier.empty()||p.product.empty()||p.version.empty()||p.currency.empty()||p.ratePerKwh.empty())return fail("Enabled tariff needs country, region, supplier, product, version, currency and an explicit rate (zero allowed).");
-        if(!p.exclusionsAcknowledged)return fail("Explicitly acknowledge ENERGY-ONLY exclusions: no tier/TOU/dynamic/fees/tax/shared bill; not a utility bill.");
-        if(!p.effectiveFromUtc || p.effectiveThroughUtc<=p.effectiveFromUtc)return fail("Enabled tariff needs explicit increasing effective UTC seconds; no unlimited or inferred revision.");
-        if(!p.confirmedUtc)return fail("Enabled tariff requires an explicit settings confirmation.");
+        if(p.country.empty()||p.region.empty()||p.supplier.empty()||p.product.empty()||p.version.empty()||p.currency.empty()||p.ratePerKwh.empty())
+            return fail(Error::MissingDeclaration,"Enabled tariff needs country, region, supplier, product, version, currency and an explicit rate (zero allowed).");
+        if(!p.exclusionsAcknowledged)
+            return fail(Error::MissingExclusions,"Explicitly acknowledge ENERGY-ONLY exclusions: no tier/TOU/dynamic/fees/tax/shared bill; not a utility bill.");
+        if(!p.effectiveFromUtc || p.effectiveThroughUtc<=p.effectiveFromUtc)
+            return fail(Error::InvalidEffectiveRange,"Enabled tariff needs explicit increasing effective UTC seconds; no unlimited or inferred revision.");
+        if(!p.confirmedUtc)return fail(Error::MissingConfirmation,"Enabled tariff requires an explicit settings confirmation.");
     }
     return true;
 }
 inline bool confirmElectricityPreferences(ElectricityPreferences *p,uint64_t nowUtc,std::string *error,
-                                         SessionTariffProblem *planProblem=nullptr) {
+                                         SessionTariffProblem *planProblem=nullptr,
+                                         ElectricityValidationError *reason=nullptr) {
     if(planProblem)*planProblem=SessionTariffProblem::None;
-    if(!p||!nowUtc||nowUtc>253402300799ULL){if(error)*error="UTC clock unavailable; electricity settings unchanged."; return false;}
+    if(!p||!nowUtc||nowUtc>253402300799ULL){
+        if(error)*error="UTC clock unavailable; electricity settings unchanged.";
+        if(reason)*reason=ElectricityValidationError::ClockUnavailable;
+        return false;
+    }
     auto value=*p; value.confirmedUtc=nowUtc;
-    if(!electricityPreferencesValid(value,error,planProblem))return false;
+    if(!electricityPreferencesValid(value,error,planProblem,reason))return false;
     *p=std::move(value); return true;
 }
 inline std::string electricityPreferencesJson(const ElectricityPreferences &p) {
@@ -141,7 +168,7 @@ class ElectricityPreferencesStore {
     bool save(const ElectricityPreferences &p,std::string *error) {
         if(!loaded_)return fail(error,"Electricity target was not loaded.");
         if(!electricityPreferencesValid(p,error))return false;
-        if(!baseline_.version.empty() && !baseline_.ratePerKwh.empty() && baseline_.version==p.version && !sameElectricityDeclaration(baseline_,p))
+        if(electricityDeclarationNeedsNewVersion(baseline_,p))
             return fail(error,"Declaration changed: choose a NEW effective version key for identity/rate/clock/effective-range changes. Current session unchanged.");
         std::error_code ec; if(path_.has_parent_path())std::filesystem::create_directories(path_.parent_path(),ec);
         if(ec)return fail(error,"Cannot create electricity settings directory.");

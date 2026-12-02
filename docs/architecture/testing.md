@@ -266,10 +266,13 @@ Games checks all six configured fields, invalid input, discard, saved JSON, an u
 128-byte basename review in a narrow terminal. It also checks literal Q/D/L/S and Ctrl+C during editing.
 Runtime checks both Settings entrances, invalid wait input, saving an explicit zero, frozen current-session values,
 and a default-off economic mode request. It drives both Chinese and English entries and keeps the online Market
-sections on their existing paths. Runtime, Pool and Manual reviews share the terminal-write acknowledgement check.
+sections on their existing paths. Runtime, Pool, Manual and Electricity reviews share the terminal-write acknowledgement check.
 Manual references check exact decimal and UTC input, the explicit timestamp action, before/after review at narrow
 widths, conflicting writes, ASCII recovery, and confirmed publication on an inert Dashboard. The preference model
 also checks that the active reference stays unchanged while a write is pending.
+Session electricity checks all seventeen fields, signed and zero rates, separate UTC boundaries, an exact saved tariff
+plan key, narrow-terminal review and file conflicts. The inert supervisor check compares the saved declaration with the
+running collection and tariff settings. It also exercises the `--no-energy` override and ASCII recovery.
 Pools checks explicit review and saving of declarations and the Hong Kong Kryptex migration from TCP port 7048 to strict
 TLS port 8048. It checks current versus saved transport, exact confirmation tokens, English recovery and preservation of
 the original mining config. The narrow migration tests require acknowledged terminal output before scrolling or saving and
