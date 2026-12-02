@@ -265,8 +265,11 @@ The display-settings flow checks localized fields and review values, then verifi
 Games checks all six configured fields, invalid input, discard, saved JSON, an unchanged current session, and complete
 128-byte basename review in a narrow terminal. It also checks literal Q/D/L/S and Ctrl+C during editing.
 Runtime checks both Settings entrances, invalid wait input, saving an explicit zero, frozen current-session values,
-and a default-off economic mode request. It drives both Chinese and English entries and keeps the Market sections
-on their existing paths. The Runtime and Pool reviews share the terminal-write acknowledgement check.
+and a default-off economic mode request. It drives both Chinese and English entries and keeps the online Market
+sections on their existing paths. Runtime, Pool and Manual reviews share the terminal-write acknowledgement check.
+Manual references check exact decimal and UTC input, the explicit timestamp action, before/after review at narrow
+widths, conflicting writes, ASCII recovery, and confirmed publication on an inert Dashboard. The preference model
+also checks that the active reference stays unchanged while a write is pending.
 Pools checks explicit review and saving of declarations and the Hong Kong Kryptex migration from TCP port 7048 to strict
 TLS port 8048. It checks current versus saved transport, exact confirmation tokens, English recovery and preservation of
 the original mining config. The narrow migration tests require acknowledged terminal output before scrolling or saving and

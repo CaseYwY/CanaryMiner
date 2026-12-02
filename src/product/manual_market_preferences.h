@@ -31,25 +31,51 @@ inline bool canonicalManualPrice(const std::string &input, std::string *out) {
     if (integer == "0" && fraction.empty()) return false;
     *out = integer+(fraction.empty()?"":"."+fraction); return true;
 }
-inline bool manualMarketValid(const ManualMarketPreferences &p, std::string *error = nullptr) {
-    auto fail = [&](const char *s){if (error) *error=s; return false;};
+enum class ManualMarketValidationError {
+    None, InvalidValidity, InvalidSkew, InvalidUtc, InvalidPrice, PrlPair,
+    FxPair, PrlMissing, FxMissing, FutureReference, ClockUnavailable,
+};
+
+inline bool manualMarketValid(const ManualMarketPreferences &p, std::string *error = nullptr,
+                              ManualMarketValidationError *reason = nullptr) {
+    using Error = ManualMarketValidationError;
+    const auto fail = [&](Error code, const char *message) {
+        if (reason) *reason = code;
+        if (error) *error = message;
+        return false;
+    };
     std::string normalized;
-    if (p.validitySeconds < 60 || p.validitySeconds > 86400) return fail("Validity must be 60..86400 seconds; it never fetches a quote.");
-    if (p.maxFxSkewSeconds > 3600) return fail("Maximum FX reference skew must be 0..3600 seconds.");
-    if (p.prlAsOfUtc > kManualLastUtc || p.fxAsOfUtc > kManualLastUtc || p.confirmedUtc > kManualLastUtc) return fail("Reference/confirmation UTC is outside the supported range.");
+    if (p.validitySeconds < 60 || p.validitySeconds > 86400)
+        return fail(Error::InvalidValidity, "Validity must be 60..86400 seconds; it never fetches a quote.");
+    if (p.maxFxSkewSeconds > 3600)
+        return fail(Error::InvalidSkew, "Maximum FX reference skew must be 0..3600 seconds.");
+    if (p.prlAsOfUtc > kManualLastUtc || p.fxAsOfUtc > kManualLastUtc || p.confirmedUtc > kManualLastUtc)
+        return fail(Error::InvalidUtc, "Reference/confirmation UTC is outside the supported range.");
     if ((!p.prlUsdt.empty() && (!canonicalManualPrice(p.prlUsdt,&normalized) || normalized != p.prlUsdt)) ||
-        (!p.usdtUsd.empty() && (!canonicalManualPrice(p.usdtUsd,&normalized) || normalized != p.usdtUsd))) return fail("Prices must be canonical positive decimals (38 digits, 18 decimals maximum).");
-    if (p.prlUsdt.empty() != (p.prlAsOfUtc == 0)) return fail("PRL price and its reference UTC must be supplied together.");
-    if (p.usdtUsd.empty() != (p.fxAsOfUtc == 0)) return fail("FX price and its own reference UTC must be supplied together.");
-    if (p.enabled && p.prlUsdt.empty()) return fail("Enter PRL/USDT and its reference UTC before enabling the display.");
-    if (p.fxEnabled && p.usdtUsd.empty()) return fail("Enter USD per USDT and its own reference UTC before enabling FX.");
-    if (p.enabled && (!p.confirmedUtc || p.confirmedUtc < p.prlAsOfUtc || (p.fxEnabled && p.confirmedUtc < p.fxAsOfUtc))) return fail("Enabled references cannot be in the future; supply their own UTC instants.");
+        (!p.usdtUsd.empty() && (!canonicalManualPrice(p.usdtUsd,&normalized) || normalized != p.usdtUsd)))
+        return fail(Error::InvalidPrice, "Prices must be canonical positive decimals (38 digits, 18 decimals maximum).");
+    if (p.prlUsdt.empty() != (p.prlAsOfUtc == 0))
+        return fail(Error::PrlPair, "PRL price and its reference UTC must be supplied together.");
+    if (p.usdtUsd.empty() != (p.fxAsOfUtc == 0))
+        return fail(Error::FxPair, "FX price and its own reference UTC must be supplied together.");
+    if (p.enabled && p.prlUsdt.empty())
+        return fail(Error::PrlMissing, "Enter PRL/USDT and its reference UTC before enabling the display.");
+    if (p.fxEnabled && p.usdtUsd.empty())
+        return fail(Error::FxMissing, "Enter USD per USDT and its own reference UTC before enabling FX.");
+    if (p.enabled && (!p.confirmedUtc || p.confirmedUtc < p.prlAsOfUtc || (p.fxEnabled && p.confirmedUtc < p.fxAsOfUtc)))
+        return fail(Error::FutureReference, "Enabled references cannot be in the future; supply their own UTC instants.");
+    if (reason) *reason = Error::None;
     return true;
 }
-inline bool confirmManualMarket(ManualMarketPreferences *p, uint64_t nowUtc, std::string *error) {
-    if (!p || !nowUtc || nowUtc > kManualLastUtc) { if (error) *error="UTC clock unavailable; nothing saved."; return false; }
+inline bool confirmManualMarket(ManualMarketPreferences *p, uint64_t nowUtc, std::string *error,
+                                ManualMarketValidationError *reason = nullptr) {
+    if (!p || !nowUtc || nowUtc > kManualLastUtc) {
+        if (reason) *reason = ManualMarketValidationError::ClockUnavailable;
+        if (error) *error = "UTC clock unavailable; nothing saved.";
+        return false;
+    }
     auto candidate = *p; candidate.confirmedUtc = nowUtc;
-    if (!manualMarketValid(candidate,error)) return false;
+    if (!manualMarketValid(candidate,error,reason)) return false;
     *p = std::move(candidate); return true;
 }
 inline std::string manualMarketJson(const ManualMarketPreferences &p) {

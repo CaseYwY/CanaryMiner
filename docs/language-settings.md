@@ -29,7 +29,12 @@ history collection and economic mode request. Review shows the saved and propose
 for the current session. Command-line overrides include an explicit wait of `0 ms`. History files are retained when
 collection is turned off. Economic mode defaults to Off, and startup checks whether the requested mode can run.
 Scroll the review to the end before saving. The shared editor waits for the terminal to write the review and for the
-preference worker to confirm the save. The Market entries use their existing English panels.
+preference worker to confirm the save. The online Market entries use their existing English panels.
+In **Market and timing → Manual/offline price references**, the Chinese editor shows the exact saved and proposed
+decimals and UTC reference times. Press **N** on a reference-time field to stamp the current UTC instant explicitly.
+Scroll to the end of Review and wait for the write confirmation after saving. During an eligible running session,
+the confirmed manual reference replaces the previous display reference. Idle saves supply defaults for a later start.
+`--no-market` suppresses the current display. Manual values are for display only.
 Pools / TLS includes the seven declaration fields, before/after rules for each user slot and the independent donation scope,
 and the [explicit old-config migration](pool-tls-migration.md). Scroll through both addresses, ports and launch conditions
 to the end of the migration review. Each screen must be written to the terminal before the next portion can be reached.
@@ -38,7 +43,7 @@ phrases are case-sensitive. The editor rejects unsupported input and asks you to
 distinguishes the running transport from saved declarations. The next explicit start checks whether it can apply those
 declarations. Use arrows or Page Up / Page Down
 to scroll the review by one display row. In the text editors, Q/D/L/S are input and Ctrl+C stops.
-After a Game, Pool or Runtime file conflict, the preview asks for a larger window if the shared inspector cannot fit a private data
+After a Game, Pool, Runtime or manual-reference file conflict, the preview asks for a larger window if the shared inspector cannot fit a private data
 row. Other specialist settings, reference details and the miner's redacted log text retain their existing language.
 The Chinese copy is machine-assisted and still needs human review.
 

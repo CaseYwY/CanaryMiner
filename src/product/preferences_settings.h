@@ -32,6 +32,7 @@ class PreferencesSettings {
 #if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
         if (kind == PreferencesKind::Runtime)
             panel_.runtimeLoadUnavailable = !queued && nativeRuntimeSettingsSection(panel_.runtimeSection());
+        if (kind == PreferencesKind::Manual) panel_.manualLoadUnavailable = !queued;
         if (kind == PreferencesKind::Game) panel_.gameLoadUnavailable = !queued;
         if (kind == PreferencesKind::Pool) panel_.poolLoadUnavailable = !queued;
 #endif
@@ -71,12 +72,29 @@ class PreferencesSettings {
             [&](const UiPreferences &p,std::string *e){return save(PreferencesKind::Ui,uiPreferencesJson(p),e);},
             [&](const RuntimePreferences &p,std::string *e){return save(PreferencesKind::Runtime,runtimePreferencesJson(p),e);},
             [&](ManualMarketPreferences &p,std::string *e){
-                if(p.enabled&&context.publicReferencesRequested){if(e)*e="Public references requested for this parent; manual activation requires a separately selected new session.";return false;}
-                if(p.enabled&&!context.manualProjectionAvailable){if(e)*e="Manual reference projection unavailable in this build.";return false;}
-                auto projection=context.manualFactory?context.manualFactory(p,utc,mono):ManualMarketProjector{};
-                const auto result=save(PreferencesKind::Manual,manualMarketJson(p),e);
-                if(ticket_)manualProjection_=std::move(projection);
-                return result;
+                if (p.enabled && context.publicReferencesRequested) {
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+                    panel_.manual.rejectNativeSave(NativeManualNotice::PublicReferencesRequested);
+#endif
+                    if (e) *e = "Public references requested for this parent; manual activation requires a separately selected new session.";
+                    return false;
+                }
+                if (p.enabled && !context.manualProjectionAvailable) {
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+                    panel_.manual.rejectNativeSave(NativeManualNotice::ProjectionUnavailable);
+#endif
+                    if (e) *e = "Manual reference projection unavailable in this build.";
+                    return false;
+                }
+                try {
+                    auto projection = context.manualFactory ? context.manualFactory(p, utc, mono) : ManualMarketProjector{};
+                    return save(PreferencesKind::Manual, manualMarketJson(p), e, std::move(projection));
+                } catch (...) {
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+                    if (!ticket_) panel_.manual.rejectNativeSave(NativeManualNotice::ActionUnavailable);
+#endif
+                    throw;
+                }
             },utc,[&](ElectricityPreferences &p,std::string *e){return save(PreferencesKind::Electricity,electricityPreferencesJson(p),e);},
             [&](const JsonValue &p,std::string *e){return save(PreferencesKind::Tariff,tariffJson(p)+"\n",e);},
             [&](const GamePreferences &p,std::string *e){return save(PreferencesKind::Game,gamePreferencesJson(p),e);},
@@ -146,6 +164,7 @@ class PreferencesSettings {
 #if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
         const bool localizeConflict = !ticket_ && view_.uncertain &&
             (view_.uncertain->kind == PreferencesKind::Game || view_.uncertain->kind == PreferencesKind::Pool ||
+             view_.uncertain->kind == PreferencesKind::Manual ||
              (view_.uncertain->kind == PreferencesKind::Runtime && nativeRuntimeSettingsSection(runtimeSection_))) &&
             context.language.nativeTerminal && canRenderChineseSettings(context.language.requested);
 #endif
@@ -154,6 +173,7 @@ class PreferencesSettings {
 #if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
             panel_.poolSecurity.clearNativeViewport();
             panel_.runtime.clearNativeViewport();
+            panel_.manual.clearNativeViewport();
             if (localizeConflict ||
                 (!ticket_ && view_.uncertain && view_.uncertain->kind == PreferencesKind::Ui &&
                  context.language.nativeTerminal && canRenderChineseSettings(context.language.requested))) {
@@ -236,6 +256,8 @@ class PreferencesSettings {
             if (opening(PreferencesKind::Runtime)) return NativeSettingsPending::RuntimeLoad;
             if (saving(PreferencesKind::Runtime)) return NativeSettingsPending::RuntimeSave;
         }
+        if (opening(PreferencesKind::Manual)) return NativeSettingsPending::ManualLoad;
+        if (saving(PreferencesKind::Manual)) return NativeSettingsPending::ManualSave;
         if (opening(PreferencesKind::Game)) return NativeSettingsPending::GameLoad;
         if (saving(PreferencesKind::Game)) return NativeSettingsPending::GameSave;
         if (opening(PreferencesKind::Pool)) return NativeSettingsPending::PoolLoad;
@@ -252,6 +274,7 @@ class PreferencesSettings {
             panel_.displaySaveNotice = saving(PreferencesKind::Ui) ? save : PreferenceSaveNotice::None;
             panel_.runtimeLoadUnavailable = opening(PreferencesKind::Runtime) && nativeRuntimeSettingsSection(runtimeSection_) &&
                 save != PreferenceSaveNotice::None;
+            panel_.manualLoadUnavailable = opening(PreferencesKind::Manual) && save != PreferenceSaveNotice::None;
             panel_.gameLoadUnavailable = opening(PreferencesKind::Game) && save != PreferenceSaveNotice::None;
             panel_.poolLoadUnavailable = opening(PreferencesKind::Pool) && save != PreferenceSaveNotice::None;
 #endif
@@ -262,7 +285,12 @@ class PreferencesSettings {
                     ? save : PreferenceSaveNotice::None;
 #endif
             }
-            if(panel_.manual.visible)set(panel_.manual.message);
+            if (panel_.manual.visible) {
+                set(panel_.manual.message);
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+                panel_.manual.saveNotice = saving(PreferencesKind::Manual) ? save : PreferenceSaveNotice::None;
+#endif
+            }
             if(panel_.electricity.visible)set(panel_.electricity.message);
             if(panel_.tariff.visible)set(panel_.tariff.message);
             if (panel_.game.visible) {
@@ -302,13 +330,16 @@ class PreferencesSettings {
             receipt_.reset();view_=owner_.snapshot();notice("Preference operation QUEUED; NOT Saved. No duplicate request or automatic retry.", LanguageSettingsNotice::Queued);return true;
         }catch(...){notice("Preference admission unavailable; draft retained without confirmed Save.");return false;}
     }
-    bool save(PreferencesKind kind,const std::string &document,std::string *error){
+    bool save(PreferencesKind kind,const std::string &document,std::string *error,ManualMarketProjector projection={}){
         const auto snapshot=owner_.snapshot();const bool queued=admit(kind,PreferencesOperation::Save,false,document,snapshot.reviews[static_cast<unsigned>(kind)]);
+        // Retain the projector for an admitted request before formatting the optional caller message.
+        if(kind==PreferencesKind::Manual&&ticket_)manualProjection_=std::move(projection);
 #if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
         if (!queued) {
             if (kind == PreferencesKind::Ui) panel_.displaySaveNotice = PreferenceSaveNotice::NotAdmitted;
             if (kind == PreferencesKind::Runtime && nativeRuntimeSettingsSection(panel_.runtime.section()))
                 panel_.runtime.saveNotice = PreferenceSaveNotice::NotAdmitted;
+            if (kind == PreferencesKind::Manual) panel_.manual.saveNotice = PreferenceSaveNotice::NotAdmitted;
             if (kind == PreferencesKind::Game) panel_.game.saveNotice = PreferenceSaveNotice::NotAdmitted;
             if (kind == PreferencesKind::Pool) panel_.poolSecurity.saveNotice = PreferenceSaveNotice::NotAdmitted;
         }
@@ -327,6 +358,7 @@ class PreferencesSettings {
             if (inspection_->kind == PreferencesKind::Pool) next.poolSecurity.confirmConflictBaseline();
             if (inspection_->kind == PreferencesKind::Runtime && nativeRuntimeSettingsSection(runtimeSection_))
                 next.runtime.confirmConflictBaseline();
+            if (inspection_->kind == PreferencesKind::Manual) next.manual.confirmConflictBaseline();
 #endif
             auto result=std::make_shared<PreferencesSettingsCompletion>();result->reply=inspection_;
             if(!owner_.acknowledgeInspection(inspection_->kind,inspection_->review))return;
@@ -348,7 +380,23 @@ class PreferencesSettings {
 #endif
                 break;
             }
-            case PreferencesKind::Manual:{ManualMarketPreferences p;if(!parseManualMarket(reply.document,&p,nullptr))return false;if(saved){panel.manual.active=panel.manual.draft=p;if(panel.manual.context.running&&!panel.manual.context.cliDisabled)panel.manual.context.effective=p;panel.manual.page=ManualMarketSettingsPage::Browse;panel.manual.message=i18n::manualMarketNoticeEnglish(panel.manual.context.cliDisabled?i18n::ManualMarketNoticeMessageKey::SavedCliDisabled:i18n::ManualMarketNoticeMessageKey::Saved);}else panel.manual.open(p,context.manual);break;}
+            case PreferencesKind::Manual: {
+                ManualMarketPreferences p;
+                if (!parseManualMarket(reply.document, &p, nullptr)) return false;
+                if (saved) panel.manual.confirmSaved(p);
+                else {
+                    auto current = context.manual;
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+                    current.projectionAvailable = context.manualProjectionAvailable;
+                    current.publicReferencesRequested = context.publicReferencesRequested;
+#endif
+                    panel.manual.open(p, std::move(current));
+                }
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+                panel.manualLoadUnavailable = false;
+#endif
+                break;
+            }
             case PreferencesKind::Electricity:{ElectricityPreferences p;if(!parseElectricityPreferences(reply.document,&p,nullptr))return false;if(saved){panel.electricity.active=panel.electricity.draft=p;panel.electricity.page=ElectricitySettingsPage::Browse;panel.electricity.message=i18n::electricityNoticeEnglish(i18n::ElectricityNoticeMessageKey::Saved);}else panel.electricity.open(p,context.electricity);break;}
             case PreferencesKind::Game: {
                 GamePreferences p;

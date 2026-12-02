@@ -41,10 +41,12 @@ std::optional<std::string> SettingsPanel::renderNative(int columns, int rows, Co
     const bool poolReadFailed = group == 6 && poolLoadUnavailable;
     const bool runtimeReadFailed = page == SettingsPage::Browse && runtimeLoadUnavailable &&
         (group == 1 || (group == 8 && field == 1));
+    const bool manualReadFailed = page == SettingsPage::Browse && group == 3 && field == 0 && manualLoadUnavailable;
     if (rows > 0 && rows < 12) {
         if (!layout.append(header, chinese(Key::ShortTitle), Tone::Canary) ||
             !layout.append(header, chinese(Key::ShortResize)) ||
             (runtimeReadFailed && !layout.append(header, u8"读取运行设置失败。", Tone::Amber)) ||
+            (manualReadFailed && !layout.append(header, u8"读取手工参考失败。", Tone::Amber)) ||
             (poolReadFailed && !layout.append(header, u8"读取矿池设置失败。", Tone::Amber)) ||
             !layout.append(header, chinese(Key::ShortKeys))) return std::nullopt;
         const auto room = static_cast<std::size_t>(rows - 1);
@@ -169,6 +171,23 @@ std::optional<std::string> SettingsPanel::renderNative(int columns, int rows, Co
                 const auto marker = item.index < 0 ? "" : tone == Tone::Canary ? "> " : "  ";
                 layout.appendMessage(body, prepared, marker, tone);
             }
+        } else if (group == 3) {
+            const auto content = fieldsText(static_cast<std::size_t>(columns - 1));
+            auto start = groupsFocused ? std::size_t{0} : static_cast<std::size_t>(field);
+            if (start == 0) {
+                using ActionKey = i18n::SettingsActionMessageKey;
+                const auto tone = groupsFocused ? Tone::Plain : Tone::Canary;
+                auto policy = layout.policy();
+                policy.columns -= 2;
+                TerminalMessageRows prepared;
+                if (!wrapTerminalSettingsActionMessage({"zh-Hans", ActionKey::ManualReferences, tone, {}}, policy, 128, &prepared))
+                    return std::nullopt;
+                layout.appendMessage(body, prepared, groupsFocused ? "  " : "> ", tone);
+                essentialRows = body.size();
+                start = 1;
+            }
+            for (auto i = start; i < content.size(); ++i)
+                if (!layout.append(body, content[i].text, content[i].tone)) return std::nullopt;
         } else {
             if (!layout.append(header, "字段和专业设置使用英文。")) return std::nullopt;
             const auto content = fieldsText(static_cast<std::size_t>(columns - 1));
@@ -182,6 +201,7 @@ std::optional<std::string> SettingsPanel::renderNative(int columns, int rows, Co
 
     const auto notice = [&]() -> std::string {
         if (runtimeReadFailed) return u8"无法读取运行设置。原有文件保留。";
+        if (manualReadFailed) return u8"无法读取手工价格参考。原有文件保留。";
         if (poolReadFailed) return u8"无法读取矿池 TLS 设置。原有文件保留。";
         if (message.empty()) return "简体中文为机器辅助译稿。";
         if (group == 5 && gameLoadUnavailable) return "无法读取游戏设置。原有文件保留。";
@@ -206,10 +226,11 @@ std::optional<std::string> SettingsPanel::renderNative(int columns, int rows, Co
         }
     }
     if (header.size() + footer.size() + essentialRows > maximumRows) return std::nullopt;
-    if ((!message.empty() || runtimeReadFailed || poolReadFailed) &&
+    if ((!message.empty() || runtimeReadFailed || manualReadFailed || poolReadFailed) &&
         header.size() + footer.size() + essentialRows + noticeRows.size() > maximumRows) {
         noticeRows.clear();
         const auto *summary = runtimeReadFailed ? u8"读取运行设置失败。" :
+            manualReadFailed ? u8"读取手工参考失败。" :
             poolReadFailed ? u8"读取矿池设置失败。" : displaySaveText(displaySaveNotice, true);
         if (!summary) summary = message == i18n::settingsEnglish(Key::Saved) ? "已保存。" :
             message == i18n::settingsEnglish(Key::SaveFailed) ? "保存失败。" :
