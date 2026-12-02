@@ -2367,6 +2367,8 @@ install(TARGETS test_pearl_energy_runtime_cli_host canary_energy_authorization_w
 add_test(NAME energy_runtime_layout COMMAND ${Python3_EXECUTABLE} -B ${R}/tests/test_energy_runtime_layout.py $<TARGET_FILE:test_energy_runtime> $<TARGET_FILE:test_pearl_energy_runtime_cli_host> $<TARGET_FILE:canary_energy_authorization_worker> $<TARGET_FILE:canary_energy_collector_worker> $<TARGET_FILE:test_pearl_cuda_cli_host> $<TARGET_FILE:canary_energy_history> ${CMAKE_BINARY_DIR} ${CMAKE_COMMAND} "$<CONFIG>" $<TARGET_FILE:canary_preferences_worker>)
 set_tests_properties(energy_runtime_layout PROPERTIES TIMEOUT 60)
 add_executable(energy_periods_fixture ${R}/tests/energy_periods_fixture.cpp)
+add_test(NAME wall_energy_cli COMMAND ${Python3_EXECUTABLE} -B ${R}/tests/test_wall_energy_cli.py $<TARGET_FILE:test_pearl_cuda_cli_host>)
+set_tests_properties(wall_energy_cli PROPERTIES TIMEOUT 60)
 target_link_libraries(energy_periods_fixture PRIVATE canary_energy_history)
 set(energy_periods_cli_arguments $<TARGET_FILE:test_pearl_energy_runtime_cli_host> $<TARGET_FILE:test_pearl_cuda_cli_host>
   $<TARGET_FILE:canary_energy_authorization_worker> $<TARGET_FILE:canary_energy_collector_worker> $<TARGET_FILE:energy_periods_fixture>)

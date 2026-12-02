@@ -120,6 +120,11 @@ Add plan-specific official worked-example comparisons before labelling an adapte
 
 ## T-ENERGY
 
+The [local wall-energy command](../wall-energy.md) is exercised through the ordinary CLI. The test pairs two
+whole-system recordings with different sample times, checks the intersection against hand-calculated energy,
+and covers missing intervals, measured zero, signed differences, clock drift, mismatched baselines and file limits.
+Physical calibration requires readings from an identified meter.
+
 Test elapsed-time W-to-kWh integration, irregular samples, invalid units/NaN/negative sensor power, gaps, matched baseline/subtraction, multiple GPUs/shared meters and signed cost conversion. Distinguish missing power from zero power and full-board game load from miner incremental energy. Persist and display measurement basis/coverage.
 
 [P-08a](../electricity-core.md) executes bounded exact sample-and-hold integration with explicit scope/basis and UTC/monotonic consistency/coverage, not a real telemetry adapter, matched hardware baseline, persistent measurement store or live net-income estimate.

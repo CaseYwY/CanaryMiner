@@ -46,10 +46,11 @@
 #include "meter_bill.h"
 #include "octopus_rate_cli.h"
 #include "energy_periods_cli.h"
+#include "wall_energy_cli.h"
 
 namespace om {
 
-enum class Command { Run, ListDevices, Selftest, Status, Version, Settings, Diagnostics, MeterBill, MarketHour, MarketTickers, EnergyPeriods, MarketReward, PoolTlsCheck, MeterRates };
+enum class Command { Run, ListDevices, Selftest, Status, Version, Settings, Diagnostics, MeterBill, MarketHour, MarketTickers, EnergyPeriods, MarketReward, PoolTlsCheck, MeterRates, WallEnergy };
 
 inline constexpr char poolTlsCheckHelp[] =
     "canary-miner pool-tls-check --pool stratum+ssl://HOST:PORT [--json]\n"
@@ -115,6 +116,7 @@ struct CliParse {
     MarketRewardOptions marketReward;
     MarketTickerOptions marketTicker;
     EnergyPeriodsOptions energyPeriods;
+    WallEnergyOptions wallEnergy;
     std::string poolTlsCheckSpec;
     bool poolTlsCheckJson = false;
     bool poolTlsCheckDonation = false;
@@ -168,6 +170,7 @@ inline bool parseProductCli(int argc, const char *const *argv, CliParse *out, st
         else if (c == "market-tickers") r.command = Command::MarketTickers;
         else if (c == "market-reward") r.command = Command::MarketReward;
         else if (c == "energy-periods") r.command = Command::EnergyPeriods;
+        else if (c == "wall-energy") r.command = Command::WallEnergy;
         else if (c == "pool-tls-check") r.command = Command::PoolTlsCheck;
         else {
             if (error) *error = "unknown command (run, list-devices, selftest, status, version, settings, diagnostics, meter-bill; or start with an option, e.g. --pool); rejected original omitted";
@@ -223,6 +226,15 @@ inline bool parseProductCli(int argc, const char *const *argv, CliParse *out, st
             return false;
         }
         r.help = r.meterBill.help;
+        *out = std::move(r);
+        return true;
+    }
+    if (r.command == Command::WallEnergy) {
+        if (!parseWallEnergyCli(argc, argv, i, r.wallEnergy)) {
+            if (error) *error = "wall-energy: invalid options. See wall-energy --help";
+            return false;
+        }
+        r.help = r.wallEnergy.help;
         *out = std::move(r);
         return true;
     }
@@ -621,6 +633,7 @@ inline std::string productHelpText() {
         "       canary-miner meter-bill        review a tariff and imported meter intervals; see meter-bill --help\n"
         "       canary-miner meter-rates       capture public Octopus prices; see meter-rates --help\n"
         "       canary-miner energy-periods   review local GPU-board energy by billing period; see energy-periods --help\n"
+        "       canary-miner wall-energy      review local whole-system meter readings and an optional baseline\n"
         "       canary-miner market-hour      review local minute closes or sample a public hour; see market-hour --help\n"
         "       canary-miner market-tickers   take one public ticker sample; see market-tickers --help\n"
         "       canary-miner market-reward    review the next Pearl mainnet subsidy (see market-reward --help)\n"

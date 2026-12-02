@@ -307,6 +307,12 @@ int main(int argc, char **argv) {
         }
         return commandMeterBill(cli.meterBill, argc, argv, &g_stop);
     }
+    if (cli.command == Command::WallEnergy) {
+#if defined(SIGPIPE)
+        signal(SIGPIPE, SIG_IGN);
+#endif
+        return commandWallEnergy(cli.wallEnergy, argc, argv);
+    }
     if (cli.command == Command::EnergyPeriods) {
         if (cli.help) {
             std::puts(energyPeriodsHelp);
