@@ -11,7 +11,7 @@ namespace om {
 namespace {
 template<class Value,class Parse,class Encode>bool canonical(const std::string &text,Parse parse,Encode encode){Value value;return parse(text,&value,nullptr)&&encode(value)==text;}
 }
-bool canonicalPreferencesDocument(PreferencesKind kind,const std::string &text,bool allowEmptyTariffDraft){
+bool canonicalPreferencesDocument(PreferencesKind kind,const std::string &text,bool allowTariffLoadedForms){
     if(text.empty()||text.size()>preferencesDocumentLimit)return false;
     switch(kind){
         case PreferencesKind::Ui:return canonical<UiPreferences>(text,parseUiPreferences,uiPreferencesJson);
@@ -21,8 +21,14 @@ bool canonicalPreferencesDocument(PreferencesKind kind,const std::string &text,b
         case PreferencesKind::Game:return canonical<GamePreferences>(text,parseGamePreferences,gamePreferencesJson);
         case PreferencesKind::Pool:return canonical<PoolSecurityPreferences>(text,parsePoolSecurityPreferences,poolSecurityPreferencesJson);
         case PreferencesKind::Language:return canonical<LanguagePreferences>(text,parseLanguagePreferences,languagePreferencesJson);
-        case PreferencesKind::Tariff:{JsonValue value;if(parseTariffDeclaration(text,&value,nullptr)&&tariffJson(value)+"\n"==text)return true;
-            return allowEmptyTariffDraft&&text==tariffJson(tariffDeclarationTemplate())+"\n";}
+        case PreferencesKind::Tariff:{
+            JsonValue value;
+            if(parseTariffDeclaration(text,&value,nullptr)){
+                const auto document=tariffJson(value);
+                return document+"\n"==text||(allowTariffLoadedForms&&text.size()==preferencesDocumentLimit&&document==text);
+            }
+            return allowTariffLoadedForms&&text==tariffJson(tariffDeclarationTemplate())+"\n";
+        }
         default:return false;
     }
 }

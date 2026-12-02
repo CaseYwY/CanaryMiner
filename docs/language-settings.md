@@ -39,11 +39,15 @@ In **Electricity → Session board energy / declared flat energy-only rate**, th
 session fields and **T** opens the existing saved tariff plan selector. Review shows exact signed or zero amounts,
 UTC start and end, the selected plan key and the running session. **N** stamps the start field only. Scroll to the
 end of Review before saving. A confirmed save supplies defaults for the next explicit launch. `--no-energy` takes
-precedence in the current session. The separate combined tariff editor uses its existing language.
+precedence in the current session.
 Copy the exact `plan.key` from the saved declaration. The session uses the plan's currency and clock. If the plan
 is missing or unsupported, the session cannot price the affected board energy.
 Changes to a saved rate, identity, clock or effective dates require a new version key. The Chinese editor returns to
 the version field with the proposal intact so you can supply it before submitting the save.
+**Electricity → Combined tariff / declared whole-meter opening** has a Chinese editor in both Settings entries.
+Review shows structured changes and the complete original and proposed declarations. Page Up and Page Down move among
+delivered viewports. Resizing restarts the review. Use a fresh **Enter** or **F2** at the last screen and wait for the
+save confirmation. The separate **P** comparison opens its existing English panel.
 **Energy persistence / authorization** has a Chinese entry in both **Electricity** and **Privacy**. With energy runtime
 enabled, the panel reviews the fourteen policy and retention fields. Enrollment, confirmation and acknowledgement of
 an unknown result require explicit private reveal, full review, **Space** and **Enter**. The enrollment review shows
@@ -57,7 +61,7 @@ phrases are case-sensitive. The editor rejects unsupported input and asks you to
 distinguishes the running transport from saved declarations. The next explicit start checks whether it can apply those
 declarations. Use arrows or Page Up / Page Down
 to scroll the review by one display row. In the text editors, Q/D/L/S are input and Ctrl+C stops.
-After a Game, Pool, Runtime, manual-reference or session electricity file conflict, the preview asks for a larger window if the shared inspector cannot fit a private data
+After a Game, Pool, Runtime, manual-reference, session electricity or tariff declaration file conflict, the preview asks for a larger window if the shared inspector cannot fit a private data
 row. Other specialist settings, reference details and the miner's redacted log text retain their existing language.
 The Chinese copy is machine-assisted and still needs human review.
 

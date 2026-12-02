@@ -55,6 +55,7 @@ class SettingsPanel {
     bool runtimeLoadUnavailable = false;
     bool manualLoadUnavailable = false;
     bool electricityLoadUnavailable = false;
+    bool tariffLoadUnavailable = false;
     bool gameLoadUnavailable = false;
     bool poolLoadUnavailable = false;
 #endif
@@ -88,6 +89,7 @@ class SettingsPanel {
         runtimeLoadUnavailable = false;
         manualLoadUnavailable = false;
         electricityLoadUnavailable = false;
+        tariffLoadUnavailable = false;
         gameLoadUnavailable = false;
         poolLoadUnavailable = false;
 #endif
@@ -111,17 +113,21 @@ class SettingsPanel {
     uint64_t nativeReviewFrameMarker() const {
         if (poolSecurity.visible) return poolSecurity.nativeMigrationFrameMarker();
         if (energyAuthorization.visible) return energyAuthorization.nativeReviewFrameMarker();
+        if (tariff.visible) return tariff.nativeReviewFrameMarker();
         if (manual.visible) return manual.nativeReviewFrameMarker();
         if (electricity.visible) return electricity.nativeReviewFrameMarker();
         if (runtime.visible && nativeRuntimeSettingsSection(runtime.section())) return runtime.nativeReviewFrameMarker();
         return 0;
     }
     bool nativeReviewNeedsInputDrain() const {
-        return !poolSecurity.visible&&energyAuthorization.nativeReviewNeedsInputDrain();
+        if(poolSecurity.visible)return false;
+        if(energyAuthorization.visible)return energyAuthorization.nativeReviewNeedsInputDrain();
+        return tariff.visible&&tariff.nativeReviewNeedsInputDrain();
     }
     void observeNativeReviewFrame(uint64_t marker, int columns, int rows) {
         if (poolSecurity.visible) poolSecurity.observeNativeMigrationFrame(marker, columns, rows);
         else if (energyAuthorization.visible) energyAuthorization.observeNativeReviewFrame(marker, columns, rows);
+        else if (tariff.visible) tariff.observeNativeReviewFrame(marker, columns, rows);
         else if (manual.visible) manual.observeNativeReviewFrame(marker, columns, rows);
         else if (electricity.visible) electricity.observeNativeReviewFrame(marker, columns, rows);
         else if (runtime.visible && nativeRuntimeSettingsSection(runtime.section()))
@@ -191,7 +197,12 @@ class SettingsPanel {
                 ? SettingsResult::Quit : SettingsResult::None;
         }
         if(energyReview.visible){updateEnergyReview();return energyReview.key(key,energyAccess)==EnergyReviewResult::Quit?SettingsResult::Quit:SettingsResult::None;}
-        if(tariff.visible)return tariff.key(key,tariffSave,nowUtc)==TariffSettingsResult::Quit?SettingsResult::Quit:SettingsResult::None;
+        if(tariff.visible){
+            const bool localized=nativeReview();
+            const auto result=tariff.key(key,tariffSave,nowUtc,localized);
+            if(localized&&result==TariffSettingsResult::Close)message.clear();
+            return result==TariffSettingsResult::Quit?SettingsResult::Quit:SettingsResult::None;
+        }
         if(credit.visible){updateCreditReview();return credit.key(key,creditAccess)==CreditReviewResult::Quit?SettingsResult::Quit:SettingsResult::None;}
         if (electricity.visible) {
             const bool localized = nativeReview();
@@ -373,7 +384,17 @@ class SettingsPanel {
             return energyAuthorization.render(columns, rows, color, energyAuthorizationAccess);
         }
         if(energyReview.visible)return energyReview.render(columns,rows,color);
-        if(tariff.visible)return tariff.render(columns,rows,color);
+        if(tariff.visible){
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+            if(chinese&&!tariff.comparisonVisible()){
+                if(auto localized=tariff.renderNative(columns,rows,color,presentation->requested))return std::move(*localized);
+                tariff.clearNativeReviewFrame();
+                return u8"\u7535\u4ef7\u7533\u62a5\n\u8bf7\u653e\u5927\u7ec8\u7aef\u3002\n[Q] \u505c\u6b62\n";
+            }
+            tariff.clearNativeReviewFrame();
+#endif
+            return tariff.render(columns,rows,color);
+        }
         if(credit.visible)return credit.render(columns,rows,color);
         if (electricity.visible) {
 #if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)

@@ -2416,6 +2416,12 @@ if(CANARY_ENABLE_NATIVE_SETTINGS_LANGUAGE)
       $<TARGET_FILE:test_pearl_native_language_cli_host> ${native_language_test_driver}
       --supervisor $<TARGET_FILE:test_native_language_supervisor> --electricity-settings)
   set_tests_properties(native_electricity_settings_terminal PROPERTIES TIMEOUT 120)
+  add_test(NAME native_tariff_declaration_terminal
+    COMMAND ${Python3_EXECUTABLE} -B ${R}/tests/test_native_language_terminal.py
+      $<TARGET_FILE:test_pearl_native_language_cli_host> ${native_language_test_driver}
+      --supervisor $<TARGET_FILE:test_native_language_supervisor> --tariff-declaration-settings
+      --tariff-example ${R}/config/tariff-declaration.example.json)
+  set_tests_properties(native_tariff_declaration_terminal PROPERTIES TIMEOUT 180)
 endif()
 
 # Exact actual CLI entry, with a test-only caller that records its return before Windows CRT console detachment.

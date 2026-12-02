@@ -11,8 +11,20 @@
 #include "tariff_error_messages.h"
 #include "tariff_comparison_settings.h"
 #include "tariff_monthly_messages.h"
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+#include "language_preferences.h"
+#include "native_review_delivery.h"
+#include "preference_save_notice.h"
+#include <memory>
+#endif
 #include <functional>
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+#define CANARY_TARIFF_EDITOR_NOTE(source, translated) EditorMessage{source, translated}
+#else
+#define CANARY_TARIFF_EDITOR_NOTE(source, translated) EditorMessage{source}
+#endif
 namespace om {
+class NativeSettingsText;
 enum class TariffSettingsResult { None, Close, Quit };
 enum class TariffSettingsPage { Browse, Edit, Review, Leave, Remove };
 class TariffSettingsPanel {
@@ -21,9 +33,54 @@ class TariffSettingsPanel {
     bool visible=false,replaceInput=true,inputRejected=false;
     JsonValue active,draft;
     TariffSettingsPage page=TariffSettingsPage::Browse;
-    std::vector<size_t> route;size_t field=0,reviewOffset=0;
+    std::vector<size_t> route;
+    size_t field=0;
+    mutable size_t reviewOffset=0;
     std::string input,message;std::vector<std::string> review;
-    void open(JsonValue value){active=draft=std::move(value);route.clear();field=reviewOffset=0;visible=true;page=TariffSettingsPage::Browse;message.clear();review.clear();comparison_.close();}
+    void open(JsonValue value){
+        active=draft=std::move(value);route.clear();field=reviewOffset=0;visible=true;page=TariffSettingsPage::Browse;
+        clearNotice();review.clear();comparison_.close();
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+        clearNativeReviewFrame();
+        nativeReviewBody_.reset();
+        nativeReviewWidth_=nativeReviewRows_=0;
+        nativeReviewMaximum_=0;
+        nativeReplacementPending_=nativeReopenRequired_=false;
+        nativeSaveNotice=PreferenceSaveNotice::None;
+#endif
+    }
+    void confirmSaved(JsonValue value){
+        active=draft=std::move(value);
+        page=TariffSettingsPage::Browse;
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+        nativeReopenRequired_=false;
+        nativeSaveNotice=PreferenceSaveNotice::None;
+        nativeReplacementPending_=true;
+        clearNativeReviewFrame();
+        nativeReviewBody_.reset();
+#endif
+        notice(i18n::TariffNoticeMessageKey::SavedOffline);
+    }
+    bool comparisonVisible() const { return comparison_.visible; }
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+    PreferenceSaveNotice nativeSaveNotice=PreferenceSaveNotice::None;
+    std::optional<std::string> renderNative(int columns,int rows,ColorLevel color,const LanguagePreferences &preferences) const;
+    uint64_t nativeReviewFrameMarker()const{return visible&&!comparisonVisible()?nativeReviewDelivery_.marker():0;}
+    bool nativeReviewNeedsInputDrain()const{
+        if(!nativeReviewFrameMarker())return false;
+        return page==TariffSettingsPage::Review?nativeReviewCanPrompt():nativeReplacementPending_;
+    }
+    void observeNativeReviewFrame(uint64_t marker,int columns,int rows){
+        nativeReviewDelivery_.observe(marker,columns,rows);
+        if(page!=TariffSettingsPage::Review&&nativeReviewDelivery_.delivered())nativeReplacementPending_=false;
+    }
+    void clearNativeReviewFrame()const{nativeReviewDelivery_.clear();}
+    void recordNativeSaveNotice(PreferenceSaveNotice result){
+        if(result==PreferenceSaveNotice::Rejected)nativeReopenRequired_=true;
+        nativeSaveNotice=nativeReopenRequired_?PreferenceSaveNotice::Rejected:result;
+        if(result!=PreferenceSaveNotice::None)clearNativeReviewFrame();
+    }
+#endif
     void stopComparison(){comparison_.requestStop();}
     bool dirty()const{return tariffJson(active)!=tariffJson(draft);}
     std::string path()const{
@@ -31,7 +88,7 @@ class TariffSettingsPanel {
         for(size_t i:route){if(v->isObject()){if(!s.empty())s+='.';s+=v->members[i].first;v=&v->members[i].second;}else{s+="["+std::to_string(i)+"]";v=&v->items[i];}}
         return s;
     }
-    TariffSettingsResult key(int key,const Save &save,uint64_t now){
+    TariffSettingsResult key(int key,const Save &save,uint64_t now,[[maybe_unused]] bool nativeReview=false){
         using NoticeKey=i18n::TariffNoticeMessageKey;
         if(key==3){stopComparison();return TariffSettingsResult::Quit;}
         if(comparison_.visible) {
@@ -39,10 +96,18 @@ class TariffSettingsPanel {
             comparison_.key(key,now);
             return TariffSettingsResult::None;
         }
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+        if(nativeReview&&page!=TariffSettingsPage::Review&&nativeReplacementPending_&&!nativeReviewDelivery_.delivered()&&
+           key!='q'&&key!='Q')return TariffSettingsResult::None;
+        if(nativeReview&&!nativeReviewGeometryUsable()){
+            if(key=='q'||key=='Q')return TariffSettingsResult::Quit;
+            if(key!=27)return TariffSettingsResult::None;
+        }
+#endif
         if(page==TariffSettingsPage::Edit){
-            if(key==27){page=TariffSettingsPage::Browse;message.clear();}
+            if(key==27){page=TariffSettingsPage::Browse;clearNotice();}
             else if(key=='\r'||key=='\n'){
-                if(inputRejected){message=i18n::tariffNoticeEnglish(NoticeKey::InputRejected);return TariffSettingsResult::None;}
+                if(inputRejected){message=editorText(NoticeKey::InputRejected);return TariffSettingsResult::None;}
                 auto *v=selected();if(!v)return TariffSettingsResult::None;
                 const auto name=selectedName();
                 const auto location=path();
@@ -55,17 +120,17 @@ class TariffSettingsPanel {
                     v->text=input;
                     page=TariffSettingsPage::Browse;
                     message=changed&&clearMidcycleSubtotal()
-                        ?"Opening register changed. Re-enter the subtotal and verify total imported kWh."
-                        :"Review the opening register balances and their sum against imported kWh.";
+                        ?editorText(CANARY_TARIFF_EDITOR_NOTE("Opening register changed. Re-enter the subtotal and verify total imported kWh.", u8"\u671f\u521d\u5bc4\u5b58\u5668\u5df2\u66f4\u6539\u3002\u8bf7\u91cd\u65b0\u586b\u5199\u5c0f\u8ba1\uff0c\u5e76\u6838\u5bf9\u603b\u8fdb\u53e3\u7535\u91cf\u3002"))
+                        :editorText(CANARY_TARIFF_EDITOR_NOTE("Review the opening register balances and their sum against imported kWh.", u8"\u8bf7\u6838\u5bf9\u5404\u671f\u521d\u5bc4\u5b58\u5668\u4f59\u989d\u53ca\u5176\u603b\u548c\u4e0e\u8fdb\u53e3\u7535\u91cf\u662f\u5426\u4e00\u81f4\u3002"));
                     return TariffSettingsResult::None;
                 }
                 if(separateTiers() && (name=="base_tier_register" || name=="tier_register") && !knownTierRegister(input)){
-                    message="Choose an ID from plan.tier_registers.";
+                    message=editorText(CANARY_TARIFF_EDITOR_NOTE("Choose an ID from plan.tier_registers.", u8"\u8bf7\u4ece plan.tier_registers \u4e2d\u9009\u62e9\u4e00\u4e2a\u6807\u8bc6\u3002"));
                     return TariffSettingsResult::None;
                 }
                 if(separateTiers() && ((location=="plan" && name=="tiers" && input!="progressive") ||
                     (revision() && name=="time_mode" && input!="calendar"))){
-                    message="Independent registers require progressive tiers and calendar rates.";
+                    message=editorText(CANARY_TARIFF_EDITOR_NOTE("Independent registers require progressive tiers and calendar rates.", u8"\u72ec\u7acb\u5bc4\u5b58\u5668\u8981\u6c42\u7d2f\u8fdb\u9636\u68af\u548c\u65e5\u5386\u8d39\u7387\u3002"));
                     return TariffSettingsResult::None;
                 }
                 const bool changedChargeKey=changed&&name=="key"&&!v->text.empty()&&route.size()==2&&
@@ -95,23 +160,23 @@ class TariffSettingsPanel {
                     (name=="zone"||((seasonal()||components)&&(name=="kind"||name=="fixed_offset_seconds")));
                 if(input.empty()&&(name=="minimum_cycle_subtotal"||name=="through_kwh"||name=="date"||name=="power_factor_va_places"))*v={};
                 else if(v->isNumber()||name=="power_factor_va_places"){
-                    JsonValue number;if(!parseJsonStrict(input,&number,nullptr)||!number.isNumber()||input.find_first_not_of("-0123456789")!=std::string::npos){message=i18n::tariffNoticeEnglish(NoticeKey::IntegerOnly);return TariffSettingsResult::None;}
+                    JsonValue number;if(!parseJsonStrict(input,&number,nullptr)||!number.isNumber()||input.find_first_not_of("-0123456789")!=std::string::npos){message=editorText(NoticeKey::IntegerOnly);return TariffSettingsResult::None;}
                     *v=std::move(number);
                 }else{v->type=JsonValue::Type::String;v->text=input;}
-                page=TariffSettingsPage::Browse;message=i18n::tariffNoticeEnglish(NoticeKey::DraftOnly);
+                page=TariffSettingsPage::Browse;message=editorText(NoticeKey::DraftOnly);
                 if(changedOpeningPoint){
                     clearDraftOpeningAmounts();
-                    message=exports(draft)?"Opening time changed. Re-enter the import, export and other opening amounts.":
-                        demand()?"Opening time changed. Re-enter the import, subtotal and demand peak.":
-                        seasonal()?i18n::tariffMonthlyEnglish(i18n::TariffMonthlyMessageKey::SeasonalOpeningPoint):
-                        "Opening time changed. Re-enter the imported quantity and subtotal.";
+                    message=exports(draft)?editorText(CANARY_TARIFF_EDITOR_NOTE("Opening time changed. Re-enter the import, export and other opening amounts.", u8"\u671f\u521d\u65f6\u95f4\u5df2\u66f4\u6539\u3002\u8bf7\u91cd\u65b0\u586b\u5199\u671f\u521d\u8fdb\u53e3\u3001\u51fa\u53e3\u53ca\u5176\u4ed6\u91d1\u989d\u3002")):
+                        demand()?editorText(CANARY_TARIFF_EDITOR_NOTE("Opening time changed. Re-enter the import, subtotal and demand peak.", u8"\u671f\u521d\u65f6\u95f4\u5df2\u66f4\u6539\u3002\u8bf7\u91cd\u65b0\u586b\u5199\u671f\u521d\u8fdb\u53e3\u7535\u91cf\u3001\u5c0f\u8ba1\u548c\u9700\u91cf\u5cf0\u503c\u3002")):
+                        seasonal()?editorText(i18n::TariffMonthlyMessageKey::SeasonalOpeningPoint):
+                        editorText(CANARY_TARIFF_EDITOR_NOTE("Opening time changed. Re-enter the imported quantity and subtotal.", u8"\u671f\u521d\u65f6\u95f4\u5df2\u66f4\u6539\u3002\u8bf7\u91cd\u65b0\u586b\u5199\u671f\u521d\u8fdb\u53e3\u7535\u91cf\u548c\u5c0f\u8ba1\u3002"));
                 }else if(changedMeterBinding){
                     clearDraftOpeningAmounts();
-                    message=exports(draft)?"Meter binding changed. Re-enter the import, export and other opening amounts.":
-                        demand()?"Meter binding changed. Re-enter the import, subtotal and demand peak.":
-                        "Meter binding changed. Re-enter the imported quantity and subtotal.";
+                    message=exports(draft)?editorText(CANARY_TARIFF_EDITOR_NOTE("Meter binding changed. Re-enter the import, export and other opening amounts.", u8"\u7535\u8868\u7ed1\u5b9a\u5df2\u66f4\u6539\u3002\u8bf7\u91cd\u65b0\u586b\u5199\u671f\u521d\u8fdb\u53e3\u3001\u51fa\u53e3\u53ca\u5176\u4ed6\u91d1\u989d\u3002")):
+                        demand()?editorText(CANARY_TARIFF_EDITOR_NOTE("Meter binding changed. Re-enter the import, subtotal and demand peak.", u8"\u7535\u8868\u7ed1\u5b9a\u5df2\u66f4\u6539\u3002\u8bf7\u91cd\u65b0\u586b\u5199\u671f\u521d\u8fdb\u53e3\u7535\u91cf\u3001\u5c0f\u8ba1\u548c\u9700\u91cf\u5cf0\u503c\u3002")):
+                        editorText(CANARY_TARIFF_EDITOR_NOTE("Meter binding changed. Re-enter the imported quantity and subtotal.", u8"\u7535\u8868\u7ed1\u5b9a\u5df2\u66f4\u6539\u3002\u8bf7\u91cd\u65b0\u586b\u5199\u671f\u521d\u8fdb\u53e3\u7535\u91cf\u548c\u5c0f\u8ba1\u3002"));
                 }else if(changedRateClock&&clearMidcycleSubtotal())
-                    message="Rate clock changed. Re-enter the opening subtotal using the new clock.";
+                    message=editorText(CANARY_TARIFF_EDITOR_NOTE("Rate clock changed. Re-enter the opening subtotal using the new clock.", u8"\u8d39\u7387\u65f6\u949f\u5df2\u66f4\u6539\u3002\u8bf7\u6309\u65b0\u65f6\u949f\u91cd\u65b0\u586b\u5199\u671f\u521d\u5c0f\u8ba1\u3002"));
                 else if(changedAllowance)reviewChangedSeasonalAllowance();
                 else if(changedDemandWindow)reviewChangedDemandWindow();
                 else if(changedComponents)reviewChangedComponents();
@@ -119,7 +184,7 @@ class TariffSettingsPanel {
                     reviewChangedDemandPeriods();
                 if(changedChargeKey||changedPeakKey){
                     reviewChangedDemandPeriods(keyOpening);
-                    message="Demand key changed. Review the opening peak, tax base and historical values.";
+                    message=editorText(CANARY_TARIFF_EDITOR_NOTE("Demand key changed. Review the opening peak, tax base and historical values.", u8"\u9700\u91cf\u952e\u5df2\u66f4\u6539\u3002\u8bf7\u6838\u5bf9\u671f\u521d\u5cf0\u503c\u3001\u8ba1\u7a0e\u57fa\u7840\u548c\u5386\u53f2\u503c\u3002"));
                 }
                 if(changed&&inConcurrentRule()){
                     if(name=="window_minutes"||name=="offset_minutes"||name=="power_factor_va_places")
@@ -135,10 +200,10 @@ class TariffSettingsPanel {
                      (name=="rate_per_kw"||name=="rate_per_kva"))))
                     clearDemandTaxBase();
                 if(changedHistoryBasis&&clearDemandHistory())
-                    message+=" Re-enter the prior monthly peaks for the new basis.";
+                    message+=editorSuffix(CANARY_TARIFF_EDITOR_NOTE(" Re-enter the prior monthly peaks for the new basis.", u8"\u8bf7\u6309\u65b0\u4f9d\u636e\u91cd\u65b0\u586b\u5199\u6b64\u524d\u5404\u6708\u7684\u5cf0\u503c\u3002"));
                 if(changedDemandMonth){
                     clearIndependentDemandOpening();
-                    message="Demand opening changed. Re-enter the monthly import, peaks and posted demand fees.";
+                    message=editorText(CANARY_TARIFF_EDITOR_NOTE("Demand opening changed. Re-enter the monthly import, peaks and posted demand fees.", u8"\u9700\u91cf\u671f\u521d\u5df2\u66f4\u6539\u3002\u8bf7\u91cd\u65b0\u586b\u5199\u6bcf\u6708\u8fdb\u53e3\u7535\u91cf\u3001\u5cf0\u503c\u548c\u5df2\u8ba1\u9700\u91cf\u8d39\u7528\u3002"));
                 }
                 if(changed&&(location=="opening.demand_billing"||
                     (location=="plan"&&name=="currency"&&independentDemand()))){
@@ -148,27 +213,27 @@ class TariffSettingsPanel {
                 }
                 if(openingChanged&&name=="imported_kwh"&&restrictedCredit(draft)){
                     member(*member(draft,"restricted_credit"),"accrued_import_subtotal")->text.clear();
-                    message+=" Re-enter the opening import energy subtotal.";
+                    message+=editorSuffix(CANARY_TARIFF_EDITOR_NOTE(" Re-enter the opening import energy subtotal.", u8"\u8bf7\u91cd\u65b0\u586b\u5199\u671f\u521d\u8fdb\u53e3\u7535\u80fd\u5c0f\u8ba1\u3002"));
                 }
                 if(changedCreditBinding){
                     auto &credit=*member(draft,"restricted_credit");
                     for(auto &lot:member(credit,"lots")->items)member(lot,"amount")->text.clear();
-                    message+=" Review the credit balance for the new opening or currency.";
+                    message+=editorSuffix(CANARY_TARIFF_EDITOR_NOTE(" Review the credit balance for the new opening or currency.", u8"\u8bf7\u6309\u65b0\u7684\u671f\u521d\u6216\u5e01\u79cd\u6838\u5bf9\u62b5\u6263\u4f59\u989d\u3002"));
                 }
                 if(changedExportCurrency){
                     auto &opening=*member(draft,"opening");
                     if(opening.find("through_utc_ms")->text!=opening.find("cycle_begin_utc_ms")->text){
                         member(opening,"accrued_export_payment")->text.clear();
-                        message+=" Re-enter the accrued export payment in the new currency.";
+                        message+=editorSuffix(CANARY_TARIFF_EDITOR_NOTE(" Re-enter the accrued export payment in the new currency.", u8"\u8bf7\u4ee5\u65b0\u5e01\u79cd\u91cd\u65b0\u586b\u5199\u7d2f\u8ba1\u51fa\u53e3\u7ed3\u7b97\u91d1\u989d\u3002"));
                     }
                 }
                 if(changed && separateTiers() && openingChanged && name=="imported_kwh" && clearMidcycleSubtotal())
-                    message="Import changed. Check each register balance and re-enter the opening subtotal.";
+                    message=editorText(CANARY_TARIFF_EDITOR_NOTE("Import changed. Check each register balance and re-enter the opening subtotal.", u8"\u8fdb\u53e3\u7535\u91cf\u5df2\u66f4\u6539\u3002\u8bf7\u6838\u5bf9\u5404\u5bc4\u5b58\u5668\u4f59\u989d\uff0c\u5e76\u91cd\u65b0\u586b\u5199\u671f\u521d\u5c0f\u8ba1\u3002"));
                 if(changed && separateTiers() && (changedRateClock || tierAssignmentField(location,name)))
                     reviewTierGrouping();
             }else if(key==8||key==127){if(replaceInput)input.clear();else if(!input.empty())input.pop_back();replaceInput=false;inputRejected=false;}
-            else if(key>=32&&key<=126){if(replaceInput){input.clear();inputRejected=false;}replaceInput=false;if(input.size()<128)input+=static_cast<char>(key);else{inputRejected=true;message=i18n::tariffNoticeEnglish(NoticeKey::TooLong);}}
-            else if(key>=128&&key<=255){inputRejected=true;message=i18n::tariffNoticeEnglish(NoticeKey::AsciiOnly);}
+            else if(key>=32&&key<=126){if(replaceInput){input.clear();inputRejected=false;}replaceInput=false;if(input.size()<128)input+=static_cast<char>(key);else{inputRejected=true;message=editorText(NoticeKey::TooLong);}}
+            else if(key>=128&&key<=255){inputRejected=true;message=editorText(NoticeKey::AsciiOnly);}
             return TariffSettingsResult::None;
         }
         if(key=='q'||key=='Q')return TariffSettingsResult::Quit;
@@ -185,7 +250,7 @@ class TariffSettingsPanel {
                     v->items.erase(v->items.begin()+field);
                     if(field&&field==v->items.size())--field;
                 }
-                page=TariffSettingsPage::Browse;message=i18n::tariffNoticeEnglish(NoticeKey::Removed);
+                page=TariffSettingsPage::Browse;message=editorText(NoticeKey::Removed);
                 if(collectionName()=="seasons")reviewChangedSeasonalAllowance();
                 if(collectionName()=="eligible_periods")reviewChangedDemandPeriods();
                 if(collectionName()=="demand_charges"){
@@ -201,30 +266,58 @@ class TariffSettingsPanel {
         }else if(page==TariffSettingsPage::Leave){
             if(key==27)page=TariffSettingsPage::Browse;
             else if(key=='d'||key=='D'){draft=active;visible=false;return TariffSettingsResult::Close;}
-            else if(key=='\r'||key=='\n'||key==kKeyF2)beginReview();
+            else if(key=='\r'||key=='\n'||key==kKeyF2)beginReview(nativeReview);
         }else if(page==TariffSettingsPage::Review){
-            if(key==27)page=TariffSettingsPage::Browse;
-            else if(key==kKeyUp||key==kKeyPageUp)reviewOffset=reviewOffset?reviewOffset-1:0;
-            else if(key==kKeyDown||key==kKeyPageDown)++reviewOffset;
+            if(key==27){
+                leaveReview(nativeReview);
+            }else if(key==kKeyUp||key==kKeyPageUp||key==kKeyDown||key==kKeyPageDown){
+                const bool forward=key==kKeyDown||key==kKeyPageDown;
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+                if(nativeReview){
+                    if(!nativeReviewDelivery_.delivered())return TariffSettingsResult::None;
+                    const size_t step=(key==kKeyPageUp||key==kKeyPageDown)?nativeReviewPageStep_:1;
+                    const size_t previous=reviewOffset;
+                    reviewOffset=forward?(std::min)(nativeReviewMaximum_,reviewOffset+step):reviewOffset-(std::min)(reviewOffset,step);
+                    if(reviewOffset!=previous)clearNativeReviewFrame();
+                    return TariffSettingsResult::None;
+                }
+#endif
+                if(forward)++reviewOffset;
+                else if(reviewOffset) --reviewOffset;
+            }
             else if(key=='\r'||key=='\n'||key==kKeyF2){
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+                if(nativeReview&&(!nativeReviewCanPrompt()||!nativeReviewDelivery_.canSave(static_cast<unsigned>(reviewOffset))))
+                    return TariffSettingsResult::None;
+#endif
                 auto candidate=draft;for(auto &m:candidate.members)if(m.first=="confirmed_utc"){m.second.type=JsonValue::Type::Number;m.second.text=std::to_string(now);}
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+                if(nativeReview&&tariffJson(candidate).size()>=tariffDeclarationMaxBytes){
+                    showProblem({"","Declaration exceeds 64 KiB.",TariffProblemKind::Oversized,{},{}});
+                    leaveReview(true);
+                    return TariffSettingsResult::None;
+                }
+#endif
                 TariffDeclaration checked;TariffProblem error;
                 if(!decodeTariffDeclaration(candidate,&checked,&error)){
-                    showProblem(error);page=TariffSettingsPage::Browse;
+                    showProblem(error);leaveReview(nativeReview);
                 }
-                else if(save&&save(candidate,&message)){active=draft=std::move(candidate);page=TariffSettingsPage::Browse;message=i18n::tariffNoticeEnglish(NoticeKey::SavedOffline);}
-                else if(message.empty())message=i18n::tariffNoticeEnglish(NoticeKey::SaveUnavailable);
+                else if(save&&save(candidate,&message))confirmSaved(std::move(candidate));
+                else if(message.empty())notice(NoticeKey::SaveUnavailable);
                 else message=i18n::tariffErrorEnglish(i18n::TariffErrorMessageKey::Raw,{{"reason",message}});
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+                if(nativeReview)clearNativeReviewFrame();
+#endif
             }
         }else if(key==27){
             if(!route.empty()){field=route.back();route.pop_back();}
             else if(dirty())page=TariffSettingsPage::Leave;
             else{visible=false;return TariffSettingsResult::Close;}
-        }else if(key=='v'||key=='V'||key==kKeyF2)beginReview();
+        }else if(key=='v'||key=='V'||key==kKeyF2)beginReview(nativeReview);
         else if(key=='p'||key=='P')comparison_.open(active);
         else if((key=='i'||key=='I')&&onTierToggle())toggleTierRegisters();
         else if(separateTiers()&&incompatibleTierShortcut(key))
-            message="Switch to shared tiers before adding this billing rule.";
+            message=editorText(CANARY_TARIFF_EDITOR_NOTE("Switch to shared tiers before adding this billing rule.", u8"\u6dfb\u52a0\u8fd9\u6761\u8ba1\u8d39\u89c4\u5219\u524d\uff0c\u8bf7\u5207\u6362\u4e3a\u5171\u7528\u9636\u68af\u3002"));
         else if((key=='m'||key=='M')&&onCyclePolicy())toggleCyclePolicy(TariffResetCadence::Monthly);
         else if((key=='y'||key=='Y')&&onCyclePolicy())toggleCyclePolicy(TariffResetCadence::Annual);
         else if((key=='b'||key=='B')&&onCyclePolicy())toggleCyclePolicy(TariffResetCadence::Bimonthly);
@@ -256,7 +349,7 @@ class TariffSettingsPanel {
                 collection=="components"||collection=="included_in"?taxComponentCount:
                 collection=="eligible_periods"?maxDemandPeriods:
                 collection=="revisions"||collection=="seasons"?16:collection=="dynamic"?256:32;
-            if(count()>=bound||tariffJson(draft).size()>tariffDeclarationMaxBytes-1024)message=i18n::tariffNoticeEnglish(NoticeKey::Capacity);
+            if(count()>=bound||tariffJson(draft).size()>tariffDeclarationMaxBytes-1024)message=editorText(NoticeKey::Capacity);
             else{
                 auto value=tariffRowTemplate(collection,componentRevision(),
                     collection=="history"?namedHistoryUsesKva():apparentDemand());
@@ -268,7 +361,7 @@ class TariffSettingsPanel {
                     }
                     node()->items.push_back(std::move(value));
                     field=count()-1;
-                    message=i18n::tariffNoticeEnglish(NoticeKey::AddedBlank);
+                    message=editorText(NoticeKey::AddedBlank);
                     if(collection=="seasons")reviewChangedSeasonalAllowance();
                     if(collection=="eligible_periods")reviewChangedDemandPeriods();
                     if(collection=="demand_charges")clearDemandTaxBase();
@@ -279,15 +372,15 @@ class TariffSettingsPanel {
         }else if((key=='x'||key=='X')&&node()->isArray()&&count())page=TariffSettingsPage::Remove;
         else if(key=='\r'||key=='\n'||key==' '){
             auto *v=selected();if(!v)return TariffSettingsResult::None;
-            if(v->isObject()||v->isArray()){route.push_back(field);field=0;message.clear();}
+            if(v->isObject()||v->isArray()){route.push_back(field);field=0;clearNotice();}
             else if(path()=="plan"&&selectedName()=="rounding")toggleMeterRounding(*v);
             else if(taxRuleRow()&&selectedName()=="kind")toggleTaxKind();
-            else if(readOnly(selectedName()))message=i18n::tariffNoticeEnglish(NoticeKey::FixedContract);
+            else if(readOnly(selectedName()))message=editorText(NoticeKey::FixedContract);
             else if(v->isBool()){
                 v->boolean=!v->boolean;
                 if(demandPeriodRow())reviewChangedDemandPeriods();
             }
-            else{input=v->type==JsonValue::Type::Null?"":v->text;replaceInput=true;inputRejected=false;page=TariffSettingsPage::Edit;message.clear();}
+            else{input=v->type==JsonValue::Type::Null?"":v->text;replaceInput=true;inputRejected=false;page=TariffSettingsPage::Edit;clearNotice();}
         }
         return TariffSettingsResult::None;
     }
@@ -357,6 +450,89 @@ class TariffSettingsPanel {
         return text;
     }
    private:
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+    struct NativeReviewBody {
+        std::size_t columns;
+        unsigned ambiguousCells,emojiCells;
+        ColorLevel color;
+        bool dirty;
+        std::vector<std::string> rows;
+    };
+    mutable std::shared_ptr<const NativeReviewBody> nativeReviewBody_;
+    mutable NativeReviewDelivery nativeReviewDelivery_{NativeReviewDomain::Tariff};
+    mutable size_t nativeReviewMaximum_=0;
+    mutable size_t nativeReviewPageStep_=1;
+    mutable int nativeReviewWidth_=0,nativeReviewRows_=0;
+    bool nativeReplacementPending_=false,nativeReopenRequired_=false;
+    std::optional<i18n::TariffNoticeMessageKey> nativeNotice_;
+    std::optional<i18n::TariffMonthlyMessageKey> nativeMonthlyNotice_;
+    std::optional<TariffProblem> nativeProblem_;
+    const char *nativeAdvisory_=nullptr;
+    std::string nativeAdvisorySuffix_;
+    bool appendNativeNotice(const NativeSettingsText &,std::vector<std::string> &) const;
+    bool appendNativeReview(const NativeSettingsText &,std::vector<std::string> &) const;
+    bool appendNativeProblem(const NativeSettingsText &,std::vector<std::string> &) const;
+    bool nativeReviewCanPrompt()const{
+        return nativeReviewGeometryUsable()&&!nativeReopenRequired_&&nativeSaveNotice!=PreferenceSaveNotice::Unconfirmed&&
+            reviewOffset==nativeReviewMaximum_;
+    }
+    bool nativeReviewGeometryUsable()const{return nativeReviewWidth_>=60&&(nativeReviewRows_==0||nativeReviewRows_>=12);}
+    void prepareNativeReviewFrame(int columns,int rows) const {
+        if(nativeReviewWidth_!=columns||nativeReviewRows_!=rows){
+            reviewOffset=0;
+            clearNativeReviewFrame();
+        }
+        nativeReviewWidth_=columns;nativeReviewRows_=rows;
+    }
+#endif
+    void leaveReview([[maybe_unused]] bool nativeReview){
+        page=TariffSettingsPage::Browse;
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+        nativeReviewBody_.reset();
+        if(nativeReview){nativeReplacementPending_=true;clearNativeReviewFrame();}
+#endif
+    }
+    struct EditorMessage{
+        const char *source;
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+        const char *translated;
+#endif
+    };
+    void clearNativeNotice(){
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+        nativeNotice_.reset();nativeMonthlyNotice_.reset();nativeProblem_.reset();nativeAdvisory_=nullptr;
+        nativeAdvisorySuffix_.clear();
+#endif
+    }
+    void clearNotice(){message.clear();clearNativeNotice();}
+    std::string editorText(i18n::TariffNoticeMessageKey key){
+        clearNativeNotice();
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+        nativeNotice_=key;
+#endif
+        return i18n::tariffNoticeEnglish(key);
+    }
+    std::string editorText(i18n::TariffMonthlyMessageKey key){
+        clearNativeNotice();
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+        nativeMonthlyNotice_=key;
+#endif
+        return i18n::tariffMonthlyEnglish(key);
+    }
+    const char *editorText(EditorMessage text){
+        clearNativeNotice();
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+        nativeAdvisory_=text.translated;
+#endif
+        return text.source;
+    }
+    const char *editorSuffix(EditorMessage text){
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+        nativeAdvisorySuffix_+=text.translated;
+#endif
+        return text.source;
+    }
+    void notice(i18n::TariffNoticeMessageKey key){message=editorText(key);}
     TariffComparisonSettings comparison_;
     JsonValue *node(){auto *v=&draft;for(size_t i:route)v=v->isObject()?&v->members[i].second:&v->items[i];return v;}
     const JsonValue *node()const{return const_cast<TariffSettingsPanel *>(this)->node();}
@@ -518,7 +694,7 @@ class TariffSettingsPanel {
     void reviewTierGrouping(){
         if(!clearMidcycleSubtotal())return;
         for(auto &entry:tierBalances().members)entry.second.text.clear();
-        message="Tier grouping changed. Re-enter each opening register balance and the subtotal.";
+        message=editorText(CANARY_TARIFF_EDITOR_NOTE("Tier grouping changed. Re-enter each opening register balance and the subtotal.", u8"\u9700\u91cf\u5206\u6863\u7684\u5bc4\u5b58\u5668\u5206\u7ec4\u5df2\u66f4\u6539\u3002\u8bf7\u91cd\u65b0\u586b\u5199\u5404\u671f\u521d\u4f59\u989d\u548c\u5c0f\u8ba1\u3002"));
     }
     template<class Callback> void visitTierBindings(Callback visit){
         for(auto &revision:member(*member(draft,"plan"),"revisions")->items){
@@ -527,20 +703,20 @@ class TariffSettingsPanel {
         }
     }
     bool renameTierRegister(JsonValue &id){
-        if(id.text==input){message="Register ID retained.";return true;}
+        if(id.text==input){message=editorText(CANARY_TARIFF_EDITOR_NOTE("Register ID retained.", u8"\u5df2\u4fdd\u7559\u5bc4\u5b58\u5668\u6807\u8bc6\u3002"));return true;}
         if(!validTierRegisterKey(input)||knownTierRegister(input)){
-            message="Use a distinct ID of 1 to 64 letters, digits, underscores or hyphens.";
+            message=editorText(CANARY_TARIFF_EDITOR_NOTE("Use a distinct ID of 1 to 64 letters, digits, underscores or hyphens.", u8"\u8bf7\u4f7f\u7528\u552f\u4e00\u6807\u8bc6\uff0c\u957f\u5ea6\u4e3a 1 \u81f3 64 \u4e2a\u5b57\u7b26\uff0c\u4ec5\u9650\u5b57\u6bcd\u3001\u6570\u5b57\u3001\u4e0b\u5212\u7ebf\u548c\u8fde\u5b57\u7b26\u3002"));
             return false;
         }
         visitTierBindings([&](JsonValue &binding){if(binding.text==id.text)binding.text=input;});
         for(auto &entry:tierBalances().members)if(entry.first==id.text)entry.first=input;
         id.text=input;
-        message="Register renamed in its opening balance and all tariff periods.";
+        message=editorText(CANARY_TARIFF_EDITOR_NOTE("Register renamed in its opening balance and all tariff periods.", u8"\u5bc4\u5b58\u5668\u6807\u8bc6\u5df2\u5728\u671f\u521d\u4f59\u989d\u548c\u6240\u6709\u8d39\u7387\u65f6\u6bb5\u4e2d\u540c\u6b65\u66f4\u65b0\u3002"));
         return true;
     }
     void addTierRegister(){
         if(count()>=maxTierRegisters||tariffJson(draft).size()>tariffDeclarationMaxBytes-1024){
-            message=i18n::tariffNoticeEnglish(i18n::TariffNoticeMessageKey::Capacity);return;
+            message=editorText(i18n::TariffNoticeMessageKey::Capacity);return;
         }
         size_t n=1;
         std::string id;
@@ -548,18 +724,18 @@ class TariffSettingsPanel {
         node()->items.push_back(registerText(id));
         tierBalances().members.emplace_back(id,registerText("0"));
         field=count()-1;
-        message="Register added with zero opening kWh. Enter its ID and assign its tariff periods.";
+        message=editorText(CANARY_TARIFF_EDITOR_NOTE("Register added with zero opening kWh. Enter its ID and assign its tariff periods.", u8"\u65b0\u589e\u5bc4\u5b58\u5668\u7684\u671f\u521d\u7535\u91cf\u4e3a 0 kWh\u3002\u8bf7\u586b\u5199\u6807\u8bc6\u5e76\u5206\u914d\u5bf9\u5e94\u65f6\u6bb5\u3002"));
     }
     static bool blankOrZeroBalance(const JsonValue &value){
         ExactDecimal balance;
         return value.text.empty()||(ExactDecimal::parse(value.text,&balance)&&balance.zero());
     }
     bool removeTierBalance(const std::string &id){
-        if(count()<=2){message="Keep at least two independent registers.";return false;}
+        if(count()<=2){message=editorText(CANARY_TARIFF_EDITOR_NOTE("Keep at least two independent registers.", u8"\u8bf7\u81f3\u5c11\u4fdd\u7559\u4e24\u4e2a\u72ec\u7acb\u5bc4\u5b58\u5668\u3002"));return false;}
         bool bound=false;
         visitTierBindings([&](const JsonValue &binding){if(binding.text==id)bound=true;});
-        if(bound){message="Reassign the periods and fallback that use this register before removal.";return false;}
-        if(!blankOrZeroBalance(*tierBalances().find(id))){message="Clear the register's opening balance before removal.";return false;}
+        if(bound){message=editorText(CANARY_TARIFF_EDITOR_NOTE("Reassign the periods and fallback that use this register before removal.", u8"\u5220\u9664\u524d\u8bf7\u91cd\u65b0\u5206\u914d\u4f7f\u7528\u6b64\u5bc4\u5b58\u5668\u7684\u65f6\u6bb5\u548c\u5907\u7528\u89c4\u5219\u3002"));return false;}
+        if(!blankOrZeroBalance(*tierBalances().find(id))){message=editorText(CANARY_TARIFF_EDITOR_NOTE("Clear the register's opening balance before removal.", u8"\u5220\u9664\u524d\u8bf7\u6e05\u9664\u8be5\u5bc4\u5b58\u5668\u7684\u671f\u521d\u4f59\u989d\u3002"));return false;}
         eraseField(tierBalances(),id.c_str());
         return true;
     }
@@ -568,7 +744,7 @@ class TariffSettingsPanel {
         auto &revisions=member(plan,"revisions")->items;
         if(separateTiers()){
             for(const auto &entry:tierBalances().members)if(!blankOrZeroBalance(entry.second)){
-                message="Clear nonzero opening register balances before switching to shared tiers.";return;
+                message=editorText(CANARY_TARIFF_EDITOR_NOTE("Clear nonzero opening register balances before switching to shared tiers.", u8"\u5207\u6362\u81f3\u5171\u7528\u9636\u68af\u524d\uff0c\u8bf7\u6e05\u9664\u975e\u96f6\u7684\u671f\u521d\u5bc4\u5b58\u5668\u4f59\u989d\u3002"));return;
             }
             for(auto &revision:revisions){
                 eraseField(revision,"base_tier_register");
@@ -576,14 +752,14 @@ class TariffSettingsPanel {
             }
             eraseField(opening,"tier_register_kwh");
             eraseField(plan,"tier_registers");
-            message=clearMidcycleSubtotal()?"Shared tiers. Re-enter the opening subtotal.":"Shared progressive tiers.";
+            message=clearMidcycleSubtotal()?editorText(CANARY_TARIFF_EDITOR_NOTE("Shared tiers. Re-enter the opening subtotal.", u8"\u5df2\u91c7\u7528\u5171\u7528\u9636\u68af\u3002\u8bf7\u91cd\u65b0\u586b\u5199\u671f\u521d\u5c0f\u8ba1\u3002")):editorText(CANARY_TARIFF_EDITOR_NOTE("Shared progressive tiers.", u8"\u5df2\u91c7\u7528\u5171\u7528\u7d2f\u8fdb\u9636\u68af\u3002"));
         }else{
             if(plan.find("tiers")->text!="progressive" || plan.find("rounding")->text!=finalDisplayRounding ||
                bimonthly()||seasonal()||demand()||exports(draft)||restrictedCredit(draft)||hasTaxes(draft)||
                revisions.empty()||std::any_of(revisions.begin(),revisions.end(),[](const auto &row){
                    return row.find("time_mode")->text!="calendar";
                })){
-                message="Use progressive calendar rates and final-display rounding without averaging, allowances, demand, taxes or credits.";return;
+                message=editorText(CANARY_TARIFF_EDITOR_NOTE("Use progressive calendar rates and final-display rounding without averaging, allowances, demand, taxes or credits.", u8"\u8bf7\u4f7f\u7528\u7d2f\u8fdb\u65e5\u5386\u8d39\u7387\u5e76\u4ec5\u5728\u6700\u7ec8\u663e\u793a\u65f6\u820d\u5165\u3002\u8bf7\u5148\u79fb\u9664\u5e73\u5747\u8ba1\u8d39\u3001\u989d\u5ea6\u3001\u9700\u91cf\u3001\u7a0e\u8d39\u53ca\u62b5\u6263\u89c4\u5219\u3002"));return;
             }
             for(auto &revision:revisions){
                 revision.members.emplace_back("base_tier_register",registerText("base"));
@@ -599,7 +775,7 @@ class TariffSettingsPanel {
             }
             plan.members.emplace_back("tier_registers",std::move(ids));
             opening.members.emplace_back("tier_register_kwh",std::move(balances));
-            message="Independent tiers. Review the base and calendar register assignments.";
+            message=editorText(CANARY_TARIFF_EDITOR_NOTE("Independent tiers. Review the base and calendar register assignments.", u8"\u5df2\u91c7\u7528\u72ec\u7acb\u9636\u68af\u3002\u8bf7\u6838\u5bf9\u57fa\u7840\u8d39\u7387\u548c\u65e5\u5386\u65f6\u6bb5\u7684\u5bc4\u5b58\u5668\u5206\u914d\u3002"));
             reviewTierGrouping();
         }
         refreshClockContract();
@@ -658,7 +834,7 @@ class TariffSettingsPanel {
     }
     void toggleNamedClock(){
         if(!civilNamedTimeAvailable()){
-            message="Reviewed tariff time data unavailable.";
+            message=editorText(CANARY_TARIFF_EDITOR_NOTE("Reviewed tariff time data unavailable.", u8"\u5df2\u5ba1\u9605\u7684\u7535\u4ef7\u65f6\u949f\u6570\u636e\u4e0d\u53ef\u7528\u3002"));
             return;
         }
         auto *clock=selected();
@@ -674,13 +850,13 @@ class TariffSettingsPanel {
         refreshClockContract();
         if(demandClock){
             clearIndependentDemandOpening();
-            message="Demand clock changed. Re-enter the monthly import, peaks and posted demand fees.";
+            message=editorText(CANARY_TARIFF_EDITOR_NOTE("Demand clock changed. Re-enter the monthly import, peaks and posted demand fees.", u8"\u9700\u91cf\u65f6\u949f\u5df2\u66f4\u6539\u3002\u8bf7\u91cd\u65b0\u586b\u5199\u6bcf\u6708\u8fdb\u53e3\u7535\u91cf\u3001\u5cf0\u503c\u548c\u5df2\u8ba1\u9700\u91cf\u8d39\u7528\u3002"));
         }else if(!rate&&!independentDemand()&&clearDemandHistory()){
-            message="Draft reset clock changed. Derive the cycle and re-enter the prior monthly peaks.";
+            message=editorText(CANARY_TARIFF_EDITOR_NOTE("Draft reset clock changed. Derive the cycle and re-enter the prior monthly peaks.", u8"\u8349\u7a3f\u7684\u91cd\u7f6e\u65f6\u949f\u5df2\u66f4\u6539\u3002\u8bf7\u63a8\u7b97\u5468\u671f\u5e76\u91cd\u65b0\u586b\u5199\u6b64\u524d\u5404\u6708\u7684\u5cf0\u503c\u3002"));
         }else if(rate&&clearMidcycleSubtotal()){
-            message="Rate clock changed. Re-enter the opening subtotal using the new clock.";
+            message=editorText(CANARY_TARIFF_EDITOR_NOTE("Rate clock changed. Re-enter the opening subtotal using the new clock.", u8"\u8d39\u7387\u65f6\u949f\u5df2\u66f4\u6539\u3002\u8bf7\u6309\u65b0\u65f6\u949f\u91cd\u65b0\u586b\u5199\u671f\u521d\u5c0f\u8ba1\u3002"));
         }else{
-            message=rate?"Draft rate clock changed. Review the zone and opening.":"Draft reset clock changed. Derive and review the billing cycle.";
+            message=rate?editorText(CANARY_TARIFF_EDITOR_NOTE("Draft rate clock changed. Review the zone and opening.", u8"\u8349\u7a3f\u7684\u8d39\u7387\u65f6\u949f\u5df2\u66f4\u6539\u3002\u8bf7\u6838\u5bf9\u65f6\u533a\u53ca\u671f\u521d\u3002")):editorText(CANARY_TARIFF_EDITOR_NOTE("Draft reset clock changed. Derive and review the billing cycle.", u8"\u8349\u7a3f\u7684\u91cd\u7f6e\u65f6\u949f\u5df2\u66f4\u6539\u3002\u8bf7\u63a8\u7b97\u5e76\u5ba1\u9605\u8ba1\u8d39\u5468\u671f\u3002"));
         }
         if(rate&&(scheduledDemand()||concurrentDemand()))reviewChangedDemandPeriods();
         if(rate&&separateTiers())reviewTierGrouping();
@@ -693,17 +869,17 @@ class TariffSettingsPanel {
         if(!policy||!clock)return;
         const auto previousCadence=cadence();
         if(ratchet()&&!independentDemand()){
-            message="Remove the historical demand floor before changing the monthly reset type.";
+            message=editorText(CANARY_TARIFF_EDITOR_NOTE("Remove the historical demand floor before changing the monthly reset type.", u8"\u66f4\u6539\u6bcf\u6708\u91cd\u7f6e\u7c7b\u578b\u524d\uff0c\u8bf7\u79fb\u9664\u5386\u53f2\u9700\u91cf\u4e0b\u9650\u3002"));
             return;
         }
         const bool useAnnual=selectedCadence==TariffResetCadence::Annual;
         const bool useBimonthly=selectedCadence==TariffResetCadence::Bimonthly;
         if(useBimonthly&&demand()){
-            message="Demand charge requires a cycle without two-month averaging.";
+            message=editorText(CANARY_TARIFF_EDITOR_NOTE("Demand charge requires a cycle without two-month averaging.", u8"\u9700\u91cf\u6536\u8d39\u8981\u6c42\u5468\u671f\u91c7\u7528\u975e\u53cc\u6708\u5e73\u5747\u89c4\u5219\u3002"));
             return;
         }
         if(useBimonthly&&seasonal()){
-            message=i18n::tariffMonthlyEnglish(Key::SeasonalConflict);
+            message=editorText(Key::SeasonalConflict);
             return;
         }
         const bool wasBimonthly=previousCadence==TariffResetCadence::Bimonthly;
@@ -717,7 +893,7 @@ class TariffSettingsPanel {
             if(wasBimonthly)reviewChangedPeriod(Key::BimonthlyChanged);
             else if(wasAnnual)reviewChangedPeriod(Key::AnnualChanged);
             else if(hadAllocation)reviewChangedDailyFeeRule();
-            else message=i18n::tariffNoticeEnglish(i18n::TariffNoticeMessageKey::DraftOnly);
+            else message=editorText(i18n::TariffNoticeMessageKey::DraftOnly);
             return;
         }
         JsonValue day;
@@ -743,7 +919,7 @@ class TariffSettingsPanel {
         if(useBimonthly)reviewChangedPeriod(Key::BimonthlyEnabled);
         else if(wasBimonthly)reviewChangedPeriod(Key::BimonthlyChanged);
         else if(wasAnnual||useAnnual)reviewChangedPeriod(useAnnual?Key::AnnualEnabled:Key::AnnualChanged);
-        else message=i18n::tariffMonthlyEnglish(Key::Enabled);
+        else message=editorText(Key::Enabled);
     }
     void toggleComponentMultiplier(){
         auto &row=*node();
@@ -768,12 +944,12 @@ class TariffSettingsPanel {
             }
         }
         refreshClockContract();
-        message=remove?"Draft component multiplier removed. Review the remaining unit rates.":
-            "Enter the multiplied part and each factor. Review existing unit rates as the unscaled part.";
+        message=remove?editorText(CANARY_TARIFF_EDITOR_NOTE("Draft component multiplier removed. Review the remaining unit rates.", u8"\u8349\u7a3f\u7684\u5206\u9879\u500d\u7387\u5df2\u79fb\u9664\u3002\u8bf7\u6838\u5bf9\u5269\u4f59\u5355\u4f4d\u8d39\u7387\u3002")):
+            editorText(CANARY_TARIFF_EDITOR_NOTE("Enter the multiplied part and each factor. Review existing unit rates as the unscaled part.", u8"\u8bf7\u586b\u5199\u4e58\u4ee5\u500d\u7387\u7684\u90e8\u5206\u548c\u5404\u500d\u7387\u3002\u8bf7\u6838\u5bf9\u73b0\u6709\u5355\u4f4d\u8d39\u7387\u4f5c\u4e3a\u56fa\u5b9a\u90e8\u5206\u3002"));
         reviewChangedComponents();
     }
     void reviewChangedComponents(){
-        if(clearMidcycleSubtotal())message="Tariff changed. Re-enter the opening subtotal using the revised rules.";
+        if(clearMidcycleSubtotal())message=editorText(CANARY_TARIFF_EDITOR_NOTE("Tariff changed. Re-enter the opening subtotal using the revised rules.", u8"\u7535\u4ef7\u5df2\u66f4\u6539\u3002\u8bf7\u6309\u4fee\u8ba2\u540e\u7684\u89c4\u5219\u91cd\u65b0\u586b\u5199\u671f\u521d\u5c0f\u8ba1\u3002"));
     }
     void clearIndependentDemandOpening(){
         auto &opening=*member(draft,"opening");
@@ -803,13 +979,13 @@ class TariffSettingsPanel {
     void toggleIndependentDemand(){
         if(independentDemand()){
             if(ratchet()&&(!recurring()||annual()||bimonthly())){
-                message="Remove the historical demand floor before returning to this supply cycle.";
+                message=editorText(CANARY_TARIFF_EDITOR_NOTE("Remove the historical demand floor before returning to this supply cycle.", u8"\u6062\u590d\u6b64\u4f9b\u7535\u5468\u671f\u524d\uff0c\u8bf7\u79fb\u9664\u5386\u53f2\u9700\u91cf\u4e0b\u9650\u3002"));
                 return;
             }
             clearIndependentDemandOpening();
             eraseIndependentDemand();
             focus(concurrentDemand()?"demand_charges":"demand_charge");
-            message="Demand uses the supply cycle. Re-enter the rates, opening peaks and any demand tax base.";
+            message=editorText(CANARY_TARIFF_EDITOR_NOTE("Demand uses the supply cycle. Re-enter the rates, opening peaks and any demand tax base.", u8"\u9700\u91cf\u6309\u4f9b\u7535\u5468\u671f\u8ba1\u8d39\u3002\u8bf7\u91cd\u65b0\u586b\u5199\u8d39\u7387\u3001\u671f\u521d\u5cf0\u503c\u548c\u9700\u91cf\u8ba1\u7a0e\u57fa\u7840\u3002"));
         }else{
             JsonValue reset,billing;
             parseJsonStrict(R"({"monthly_day":0,"clock":{"kind":"utc","fixed_offset_seconds":0}})",&reset,nullptr);
@@ -818,14 +994,14 @@ class TariffSettingsPanel {
             draft.members.emplace_back("demand_reset_policy",std::move(reset));
             clearIndependentDemandOpening();
             focus("demand_reset_policy");
-            message="Enter the demand reset day and clock. Re-enter rates and opening demand amounts for this schedule.";
+            message=editorText(CANARY_TARIFF_EDITOR_NOTE("Enter the demand reset day and clock. Re-enter rates and opening demand amounts for this schedule.", u8"\u8bf7\u586b\u5199\u9700\u91cf\u91cd\u7f6e\u65e5\u548c\u65f6\u949f\uff0c\u5e76\u6309\u6b64\u65e5\u7a0b\u91cd\u65b0\u586b\u5199\u8d39\u7387\u548c\u671f\u521d\u9700\u91cf\u3002"));
         }
         clearDemandRates();
         refreshClockContract();
     }
     void toggleDemandCharge(){
         if(bimonthly()){
-            message="Demand charge requires a cycle without two-month averaging.";
+            message=editorText(CANARY_TARIFF_EDITOR_NOTE("Demand charge requires a cycle without two-month averaging.", u8"\u9700\u91cf\u6536\u8d39\u8981\u6c42\u5468\u671f\u91c7\u7528\u975e\u53cc\u6708\u5e73\u5747\u89c4\u5219\u3002"));
             return;
         }
         auto &opening=*member(draft,"opening");
@@ -841,7 +1017,7 @@ class TariffSettingsPanel {
                 clearDemandTaxBase();
             }
             focus("reset_policy");
-            message="Demand charge removed from the draft. Review the opening before saving.";
+            message=editorText(CANARY_TARIFF_EDITOR_NOTE("Demand charge removed from the draft. Review the opening before saving.", u8"\u9700\u91cf\u6536\u8d39\u5df2\u4ece\u8349\u7a3f\u79fb\u9664\u3002\u4fdd\u5b58\u524d\u8bf7\u6838\u5bf9\u671f\u521d\u3002"));
         }else{
             JsonValue rule, peak;
             parseJsonStrict(R"({"window_minutes":0,"offset_minutes":0,"published_utc_ms":0,"rate_per_kw":""})",&rule,nullptr);
@@ -849,19 +1025,19 @@ class TariffSettingsPanel {
             opening.members.emplace_back("peak_demand_kw",std::move(peak));
             draft.members.emplace_back("demand_charge",std::move(rule));
             focus("demand_charge");
-            message="Enter the aligned window, price and established peak. The opening subtotal excludes demand.";
+            message=editorText(CANARY_TARIFF_EDITOR_NOTE("Enter the aligned window, price and established peak. The opening subtotal excludes demand.", u8"\u8bf7\u586b\u5199\u5bf9\u9f50\u7684\u7a97\u53e3\u3001\u8d39\u7387\u548c\u5df2\u786e\u5b9a\u7684\u5cf0\u503c\u3002\u671f\u521d\u5c0f\u8ba1\u4e0d\u542b\u9700\u91cf\u8d39\u3002"));
         }
         refreshClockContract();
     }
     void toggleConcurrentDemand(){
         if(bimonthly()){
-            message="Demand charges require a cycle without two-month averaging.";
+            message=editorText(CANARY_TARIFF_EDITOR_NOTE("Demand charges require a cycle without two-month averaging.", u8"\u591a\u9879\u9700\u91cf\u6536\u8d39\u8981\u6c42\u5468\u671f\u91c7\u7528\u975e\u53cc\u6708\u5e73\u5747\u89c4\u5219\u3002"));
             return;
         }
         auto &opening=*member(draft,"opening");
         if(const auto *charges=draft.find("demand_charges")){
             if(charges->items.size()>1){
-                message="Remove unneeded charge and opening rows before returning to a single charge.";
+                message=editorText(CANARY_TARIFF_EDITOR_NOTE("Remove unneeded charge and opening rows before returning to a single charge.", u8"\u6062\u590d\u4e3a\u5355\u9879\u6536\u8d39\u524d\uff0c\u8bf7\u79fb\u9664\u591a\u4f59\u7684\u6536\u8d39\u884c\u548c\u671f\u521d\u884c\u3002"));
                 return;
             }
             std::optional<JsonValue> rule;
@@ -869,7 +1045,7 @@ class TariffSettingsPanel {
                 const auto &item=charges->items.front();
                 auto *state=namedDemandOpening(item.find("key")->text);
                 if(!state){
-                    message="Match the remaining charge key in the opening peaks before converting.";
+                    message=editorText(CANARY_TARIFF_EDITOR_NOTE("Match the remaining charge key in the opening peaks before converting.", u8"\u8f6c\u6362\u524d\uff0c\u8bf7\u4f7f\u5269\u4f59\u6536\u8d39\u952e\u4e0e\u671f\u521d\u5cf0\u503c\u4e2d\u7684\u952e\u4e00\u81f4\u3002"));
                     return;
                 }
                 rule=*item.find("rule");
@@ -884,7 +1060,7 @@ class TariffSettingsPanel {
             if(rule)draft.members.emplace_back("demand_charge",std::move(*rule));
             else eraseIndependentDemand();
             focus(rule?"demand_charge":"reset_policy");
-            message="Review the remaining demand charge before saving.";
+            message=editorText(CANARY_TARIFF_EDITOR_NOTE("Review the remaining demand charge before saving.", u8"\u4fdd\u5b58\u524d\u8bf7\u6838\u5bf9\u5269\u4f59\u7684\u9700\u91cf\u6536\u8d39\u3002"));
         }else{
             JsonValue newCharges,peaks;
             newCharges.type=peaks.type=JsonValue::Type::Array;
@@ -906,7 +1082,7 @@ class TariffSettingsPanel {
             eraseField(draft,"demand_charge");
             draft.members.emplace_back("demand_charges",std::move(newCharges));
             focus("demand_charges");
-            message="Enter each rule and its matching opening peak. Use new plan and opening keys.";
+            message=editorText(CANARY_TARIFF_EDITOR_NOTE("Enter each rule and its matching opening peak. Use new plan and opening keys.", u8"\u8bf7\u9010\u6761\u586b\u5199\u89c4\u5219\u548c\u5bf9\u5e94\u7684\u671f\u521d\u5cf0\u503c\uff0c\u5e76\u66f4\u6362\u65b9\u6848\u952e\u548c\u671f\u521d\u952e\u3002"));
         }
         clearDemandTaxBase();
         refreshClockContract();
@@ -933,7 +1109,7 @@ class TariffSettingsPanel {
         reviewChangedDemandPeriods();
     }
     void reviewChangedDemandPeriods(JsonValue *editedOpening=nullptr){
-        message="Draft demand periods changed. Review the local times and masks.";
+        message=editorText(CANARY_TARIFF_EDITOR_NOTE("Draft demand periods changed. Review the local times and masks.", u8"\u8349\u7a3f\u7684\u9700\u91cf\u65f6\u6bb5\u5df2\u66f4\u6539\u3002\u8bf7\u6838\u5bf9\u5f53\u5730\u65f6\u95f4\u548c\u65f6\u6bb5\u63a9\u7801\u3002"));
         auto &opening=*member(draft,"opening");
         const bool midcycle=independentDemand()||opening.find("through_utc_ms")->text!=opening.find("cycle_begin_utc_ms")->text;
         bool historyCleared=false;
@@ -957,17 +1133,17 @@ class TariffSettingsPanel {
         }
         if(midcycle){
             clearDemandTaxBase();
-            message+=" Re-enter the established peak and any demand tax base.";
+            message+=editorSuffix(CANARY_TARIFF_EDITOR_NOTE(" Re-enter the established peak and any demand tax base.", u8"\u8bf7\u91cd\u65b0\u586b\u5199\u5df2\u786e\u5b9a\u7684\u5cf0\u503c\u548c\u9700\u91cf\u8ba1\u7a0e\u57fa\u7840\u3002"));
         }
-        if(historyCleared)message+=" Re-enter the prior monthly peaks.";
+        if(historyCleared)message+=editorSuffix(CANARY_TARIFF_EDITOR_NOTE(" Re-enter the prior monthly peaks.", u8"\u8bf7\u91cd\u65b0\u586b\u5199\u6b64\u524d\u5404\u6708\u7684\u5cf0\u503c\u3002"));
     }
     void toggleRestrictedCredit(){
         if(hasTaxes(draft)){
-            message="Remove ordered taxes to add restricted credit.";
+            message=editorText(CANARY_TARIFF_EDITOR_NOTE("Remove ordered taxes to add restricted credit.", u8"\u6dfb\u52a0\u53d7\u9650\u62b5\u6263\u524d\uff0c\u8bf7\u79fb\u9664\u6709\u5e8f\u7a0e\u8d39\u89c4\u5219\u3002"));
             return;
         }
         if(exports(draft)||apparentDemand()){
-            message="Restricted credit requires a plan without separate export payments or kVA demand.";
+            message=editorText(CANARY_TARIFF_EDITOR_NOTE("Restricted credit requires a plan without separate export payments or kVA demand.", u8"\u53d7\u9650\u62b5\u6263\u8981\u6c42\u65b9\u6848\u4e0d\u4f7f\u7528\u72ec\u7acb\u51fa\u53e3\u7ed3\u7b97\u6216 kVA \u9700\u91cf\u3002"));
             return;
         }
         if(restrictedCredit(draft)){
@@ -975,13 +1151,13 @@ class TariffSettingsPanel {
                 return entry.first=="restricted_credit";
             }),draft.members.end());
             focus("plan");
-            message="Restricted credit removed from the draft.";
+            message=editorText(CANARY_TARIFF_EDITOR_NOTE("Restricted credit removed from the draft.", u8"\u53d7\u9650\u62b5\u6263\u5df2\u4ece\u8349\u7a3f\u79fb\u9664\u3002"));
         }else{
             JsonValue credit;
             parseJsonStrict(R"({"accrued_import_subtotal":"","lots":[]})",&credit,nullptr);
             draft.members.emplace_back("restricted_credit",std::move(credit));
             focus("restricted_credit");
-            message="Enter the opening import subtotal and unused credit lots.";
+            message=editorText(CANARY_TARIFF_EDITOR_NOTE("Enter the opening import subtotal and unused credit lots.", u8"\u8bf7\u586b\u5199\u671f\u521d\u8fdb\u53e3\u7535\u80fd\u5c0f\u8ba1\u548c\u672a\u7528\u62b5\u6263\u6279\u6b21\u3002"));
         }
         refreshClockContract();
     }
@@ -1019,12 +1195,12 @@ class TariffSettingsPanel {
         if(midcycle&&segmented)clearTaxBases(opening);
         refreshClockContract();
         focus(midcycle?"opening."+field:"plan.tax_periods");
-        message=segmented?"Use one tax period per cycle. Review the opening tax bases.":
-            "Allocate taxes by service time. Demand and minimum adjustments use the closing period.";
+        message=segmented?editorText(CANARY_TARIFF_EDITOR_NOTE("Use one tax period per cycle. Review the opening tax bases.", u8"\u6bcf\u4e2a\u5468\u671f\u4f7f\u7528\u4e00\u4e2a\u7a0e\u671f\u3002\u8bf7\u6838\u5bf9\u671f\u521d\u8ba1\u7a0e\u57fa\u7840\u3002")):
+            editorText(CANARY_TARIFF_EDITOR_NOTE("Allocate taxes by service time. Demand and minimum adjustments use the closing period.", u8"\u6309\u4f9b\u7535\u65f6\u6bb5\u5206\u914d\u7a0e\u8d39\u3002\u9700\u91cf\u8d39\u548c\u6700\u4f4e\u6536\u8d39\u8c03\u6574\u91c7\u7528\u7ed3\u7b97\u65f6\u7684\u7a0e\u671f\u3002"));
     }
     void toggleTaxPeriods(){
         if(restrictedCredit(draft)){
-            message="Remove restricted credit to add ordered taxes.";
+            message=editorText(CANARY_TARIFF_EDITOR_NOTE("Remove restricted credit to add ordered taxes.", u8"\u6dfb\u52a0\u6709\u5e8f\u7a0e\u8d39\u89c4\u5219\u524d\uff0c\u8bf7\u79fb\u9664\u53d7\u9650\u62b5\u6263\u3002"));
             return;
         }
         auto &plan=*member(draft,"plan");
@@ -1037,7 +1213,7 @@ class TariffSettingsPanel {
                 return entry.first=="tax_bases"||entry.first=="tax_segments";
             }),opening.members.end());
             focus("plan");
-            message="Ordered taxes removed from the draft.";
+            message=editorText(CANARY_TARIFF_EDITOR_NOTE("Ordered taxes removed from the draft.", u8"\u6709\u5e8f\u7a0e\u8d39\u5df2\u4ece\u8349\u7a3f\u79fb\u9664\u3002"));
         }else{
             JsonValue periods,bases;
             parseJsonStrict("[]",&periods,nullptr);
@@ -1047,8 +1223,8 @@ class TariffSettingsPanel {
             const bool midcycle=opening.find("cycle_begin_utc_ms")->text!=opening.find("through_utc_ms")->text;
             if(midcycle)clearTaxBases(opening);
             focus("plan.tax_periods");
-            message=midcycle?"Enter the tax periods and the reviewed opening tax bases. Use a subtotal multiplier of 1.":
-                "Enter the tax periods. Use a subtotal multiplier of 1 with ordered taxes.";
+            message=midcycle?editorText(CANARY_TARIFF_EDITOR_NOTE("Enter the tax periods and the reviewed opening tax bases. Use a subtotal multiplier of 1.", u8"\u8bf7\u586b\u5199\u7a0e\u671f\u548c\u5df2\u5ba1\u9605\u7684\u671f\u521d\u8ba1\u7a0e\u57fa\u7840\u3002\u5c0f\u8ba1\u500d\u7387\u4f7f\u7528 1\u3002")):
+                editorText(CANARY_TARIFF_EDITOR_NOTE("Enter the tax periods. Use a subtotal multiplier of 1 with ordered taxes.", u8"\u8bf7\u586b\u5199\u5404\u7a0e\u671f\u3002\u6709\u5e8f\u7a0e\u8d39\u7684\u5c0f\u8ba1\u500d\u7387\u4f7f\u7528 1\u3002"));
         }
         refreshClockContract();
     }
@@ -1066,15 +1242,15 @@ class TariffSettingsPanel {
             *member(replacement,"rate")=*row.find("rate");
             row=std::move(replacement);
         }
-        message="Review the tax rate and bases for this tax kind.";
+        message=editorText(CANARY_TARIFF_EDITOR_NOTE("Review the tax rate and bases for this tax kind.", u8"\u8bf7\u6838\u5bf9\u8fd9\u79cd\u7a0e\u7684\u7a0e\u7387\u548c\u8ba1\u7a0e\u57fa\u7840\u3002"));
     }
     void toggleExportPayment(){
         if(restrictedCredit(draft)){
-            message="Remove restricted credit to add a separate export payment.";
+            message=editorText(CANARY_TARIFF_EDITOR_NOTE("Remove restricted credit to add a separate export payment.", u8"\u6dfb\u52a0\u72ec\u7acb\u51fa\u53e3\u7ed3\u7b97\u524d\uff0c\u8bf7\u79fb\u9664\u53d7\u9650\u62b5\u6263\u3002"));
             return;
         }
         if(apparentDemand()){
-            message="Use kW demand to add a separate export payment. Apparent demand requires its own evidence.";
+            message=editorText(CANARY_TARIFF_EDITOR_NOTE("Use kW demand to add a separate export payment. Apparent demand requires its own evidence.", u8"\u72ec\u7acb\u51fa\u53e3\u7ed3\u7b97\u4f7f\u7528 kW \u9700\u91cf\u3002\u89c6\u5728\u529f\u7387\u9700\u91cf\u987b\u6709\u5355\u72ec\u4f9d\u636e\u3002"));
             return;
         }
         auto &plan=*member(draft,"plan");
@@ -1087,7 +1263,7 @@ class TariffSettingsPanel {
                 return entry.first=="exported_kwh"||entry.first=="accrued_export_payment";
             }),opening.members.end());
             focus("plan");
-            message="Export payment removed from the draft.";
+            message=editorText(CANARY_TARIFF_EDITOR_NOTE("Export payment removed from the draft.", u8"\u51fa\u53e3\u7ed3\u7b97\u5df2\u4ece\u8349\u7a3f\u4e2d\u79fb\u9664\u3002"));
         }else{
             JsonValue payment, quantity;
             parseJsonStrict(R"({"rate_per_kwh":"","published_utc_ms":0})",&payment,nullptr);
@@ -1096,7 +1272,7 @@ class TariffSettingsPanel {
             opening.members.emplace_back("exported_kwh",quantity);
             opening.members.emplace_back("accrued_export_payment",std::move(quantity));
             focus("plan.export_payment");
-            message="Enter the export rate, opening export quantity and payment already earned.";
+            message=editorText(CANARY_TARIFF_EDITOR_NOTE("Enter the export rate, opening export quantity and payment already earned.", u8"\u8bf7\u586b\u5199\u51fa\u53e3\u8d39\u7387\u3001\u671f\u521d\u51fa\u53e3\u7535\u91cf\u548c\u5df2\u7d2f\u8ba1\u7684\u7ed3\u7b97\u91d1\u989d\u3002"));
         }
         refreshClockContract();
     }
@@ -1109,8 +1285,8 @@ class TariffSettingsPanel {
         *payment=std::move(replacement);
         field=0;
         refreshClockContract();
-        message=wasScheduled?"Enter a new fixed export rate and publication time.":
-            "Add export rate rows in UTC order and enter their publication times.";
+        message=wasScheduled?editorText(CANARY_TARIFF_EDITOR_NOTE("Enter a new fixed export rate and publication time.", u8"\u8bf7\u586b\u5199\u65b0\u7684\u56fa\u5b9a\u51fa\u53e3\u8d39\u7387\u53ca\u53d1\u5e03\u65f6\u95f4\u3002")):
+            editorText(CANARY_TARIFF_EDITOR_NOTE("Add export rate rows in UTC order and enter their publication times.", u8"\u8bf7\u6309 UTC \u987a\u5e8f\u6dfb\u52a0\u51fa\u53e3\u8d39\u7387\uff0c\u5e76\u586b\u5199\u5404\u53d1\u5e03\u65f6\u95f4\u3002"));
     }
     void toggleContractedDemand(){
         const auto rulePath=inConcurrentRule()?path():"demand_charge";
@@ -1119,12 +1295,12 @@ class TariffSettingsPanel {
         member(rule,rateField)->text.clear();
         if(rule.find("contracted_capacity")){
             eraseField(rule,"contracted_capacity");
-            message="Enter the rate applied to the full billable peak.";
+            message=editorText(CANARY_TARIFF_EDITOR_NOTE("Enter the rate applied to the full billable peak.", u8"\u8bf7\u586b\u5199\u9002\u7528\u4e8e\u5168\u90e8\u8ba1\u8d39\u5cf0\u503c\u7684\u8d39\u7387\u3002"));
         }else{
             JsonValue contract;
             parseJsonStrict(R"({"capacity":"","rate_per_unit":""})",&contract,nullptr);
             rule.members.emplace_back("contracted_capacity",std::move(contract));
-            message="Enter the excess demand rate, contracted capacity and capacity rate.";
+            message=editorText(CANARY_TARIFF_EDITOR_NOTE("Enter the excess demand rate, contracted capacity and capacity rate.", u8"\u8bf7\u586b\u5199\u8d85\u7ea6\u9700\u91cf\u8d39\u7387\u3001\u7ea6\u5b9a\u5bb9\u91cf\u548c\u5bb9\u91cf\u8d39\u7387\u3002"));
         }
         focus(rulePath+"."+rateField);
         clearDemandTaxBase();
@@ -1132,17 +1308,17 @@ class TariffSettingsPanel {
     }
     void toggleDemandUnit(){
         if(restrictedCredit(draft)){
-            message="Remove restricted credit to use apparent-power demand.";
+            message=editorText(CANARY_TARIFF_EDITOR_NOTE("Remove restricted credit to use apparent-power demand.", u8"\u6309\u89c6\u5728\u529f\u7387\u8ba1\u8d39\u524d\uff0c\u8bf7\u79fb\u9664\u53d7\u9650\u62b5\u6263\u3002"));
             return;
         }
         if(exports(draft)){
-            message="Remove the separate export payment to use apparent-power demand.";
+            message=editorText(CANARY_TARIFF_EDITOR_NOTE("Remove the separate export payment to use apparent-power demand.", u8"\u6309\u89c6\u5728\u529f\u7387\u8ba1\u8d39\u524d\uff0c\u8bf7\u79fb\u9664\u72ec\u7acb\u51fa\u53e3\u7ed3\u7b97\u3002"));
             return;
         }
         const bool namedRule=inConcurrentRule();
         auto *state=namedRule?selectedDemandOpening():nullptr;
         if(namedRule&&!state){
-            message="Enter a matching opening peak key before changing the demand unit.";
+            message=editorText(CANARY_TARIFF_EDITOR_NOTE("Enter a matching opening peak key before changing the demand unit.", u8"\u66f4\u6539\u9700\u91cf\u5355\u4f4d\u524d\uff0c\u8bf7\u586b\u5199\u5339\u914d\u7684\u671f\u521d\u5cf0\u503c\u952e\u3002"));
             return;
         }
         auto &rule=namedRule?*node():*member(draft,"demand_charge");
@@ -1177,18 +1353,18 @@ class TariffSettingsPanel {
             clearDemandTaxBase();
         }else clearedHistory=clearDemandHistory();
         refreshClockContract();
-        message="Demand unit changed. Enter the price and opening peak in the new unit.";
-        if(clearedHistory)message+=" Re-enter the prior monthly peaks.";
+        message=editorText(CANARY_TARIFF_EDITOR_NOTE("Demand unit changed. Enter the price and opening peak in the new unit.", u8"\u9700\u91cf\u5355\u4f4d\u5df2\u66f4\u6539\u3002\u8bf7\u6309\u65b0\u5355\u4f4d\u586b\u5199\u8d39\u7387\u548c\u671f\u521d\u5cf0\u503c\u3002"));
+        if(clearedHistory)message+=editorSuffix(CANARY_TARIFF_EDITOR_NOTE(" Re-enter the prior monthly peaks.", u8"\u8bf7\u91cd\u65b0\u586b\u5199\u6b64\u524d\u5404\u6708\u7684\u5cf0\u503c\u3002"));
     }
     void toggleRatchet(){
         if(!independentDemand()&&(!recurring()||annual()||bimonthly())){
-            message="Historical demand floor requires a monthly reset policy.";
+            message=editorText(CANARY_TARIFF_EDITOR_NOTE("Historical demand floor requires a monthly reset policy.", u8"\u5386\u53f2\u9700\u91cf\u4e0b\u9650\u8981\u6c42\u6bcf\u6708\u91cd\u7f6e\u89c4\u5219\u3002"));
             return;
         }
         const bool namedRule=inConcurrentRule();
         auto *state=namedRule?selectedDemandOpening():member(draft,"opening");
         if(!state){
-            message="Enter a matching opening peak key before changing the historical floor.";
+            message=editorText(CANARY_TARIFF_EDITOR_NOTE("Enter a matching opening peak key before changing the historical floor.", u8"\u66f4\u6539\u5386\u53f2\u9700\u91cf\u4e0b\u9650\u524d\uff0c\u8bf7\u586b\u5199\u5339\u914d\u7684\u671f\u521d\u5cf0\u503c\u952e\u3002"));
             return;
         }
         auto &rule=namedRule?*node():*member(draft,"demand_charge");
@@ -1197,7 +1373,7 @@ class TariffSettingsPanel {
             eraseField(rule,"ratchet");
             eraseField(*state,historyField);
             if(namedRule&&field>=rule.members.size())field=rule.members.size()-1;
-            message="Historical demand floor removed from the draft.";
+            message=editorText(CANARY_TARIFF_EDITOR_NOTE("Historical demand floor removed from the draft.", u8"\u5386\u53f2\u9700\u91cf\u4e0b\u9650\u5df2\u4ece\u8349\u7a3f\u79fb\u9664\u3002"));
         }else{
             JsonValue setting,history;
             parseJsonStrict(R"({"lookback_months":0,"fraction":""})",&setting,nullptr);
@@ -1206,7 +1382,7 @@ class TariffSettingsPanel {
             if(!state->find(historyField))state->members.emplace_back(historyField,std::move(history));
             if(namedRule)field=rule.members.size()-1;
             else focus("demand_charge.ratchet");
-            message="Enter the fraction and lookback length. Enter one actual peak for each prior month.";
+            message=editorText(CANARY_TARIFF_EDITOR_NOTE("Enter the fraction and lookback length. Enter one actual peak for each prior month.", u8"\u8bf7\u586b\u5199\u6bd4\u4f8b\u548c\u56de\u6eaf\u6708\u6570\uff0c\u5e76\u586b\u5199\u6b64\u524d\u6bcf\u6708\u7684\u5b9e\u6d4b\u5cf0\u503c\u3002"));
         }
         if(namedRule)clearDemandTaxBase();
         refreshClockContract();
@@ -1227,13 +1403,13 @@ class TariffSettingsPanel {
         auto &opening=*member(draft,"opening");
         if(independentDemand()||opening.find("through_utc_ms")->text!=opening.find("cycle_begin_utc_ms")->text){
             member(opening,openingPeakField())->text.clear();
-            message="Demand window changed. Re-enter the opening peak using the new window.";
+            message=editorText(CANARY_TARIFF_EDITOR_NOTE("Demand window changed. Re-enter the opening peak using the new window.", u8"\u9700\u91cf\u7a97\u53e3\u5df2\u66f4\u6539\u3002\u8bf7\u6309\u65b0\u7a97\u53e3\u91cd\u65b0\u586b\u5199\u671f\u521d\u5cf0\u503c\u3002"));
         }
     }
     void toggleSeasonalAllowance(){
         using Key=i18n::TariffMonthlyMessageKey;
         if(bimonthly()){
-            message=i18n::tariffMonthlyEnglish(Key::SeasonalConflict);
+            message=editorText(Key::SeasonalConflict);
             return;
         }
         if(seasonal()){
@@ -1242,19 +1418,19 @@ class TariffSettingsPanel {
             });
             draft.members.erase(existing);
             focus("reset_policy");
-            message=i18n::tariffNoticeEnglish(i18n::TariffNoticeMessageKey::DraftOnly);
+            message=editorText(i18n::TariffNoticeMessageKey::DraftOnly);
         }else{
             JsonValue allowance;
             parseJsonStrict(R"({"published_utc_ms":0,"seasons":[]})",&allowance,nullptr);
             draft.members.emplace_back("seasonal_allowance",std::move(allowance));
             focus("seasonal_allowance");
-            message=i18n::tariffMonthlyEnglish(Key::SeasonalEnabled);
+            message=editorText(Key::SeasonalEnabled);
         }
         refreshClockContract();
         reviewChangedSeasonalAllowance();
     }
     void reviewChangedSeasonalAllowance(){
-        if(clearMidcycleSubtotal())message=i18n::tariffMonthlyEnglish(i18n::TariffMonthlyMessageKey::SeasonalOpening);
+        if(clearMidcycleSubtotal())message=editorText(i18n::TariffMonthlyMessageKey::SeasonalOpening);
     }
     void clearDraftOpeningAmounts(){
         if(auto *opening=member(draft,"opening")){
@@ -1271,7 +1447,7 @@ class TariffSettingsPanel {
     }
     void reviewChangedPeriod(i18n::TariffMonthlyMessageKey notice){
         clearDraftOpeningAmounts();
-        message=i18n::tariffMonthlyEnglish(notice);
+        message=editorText(notice);
     }
     void toggleDailyFeeAllocation(){
         auto *policy=selected();
@@ -1302,20 +1478,20 @@ class TariffSettingsPanel {
         return true;
     }
     void toggleMeterRounding(JsonValue &rounding){
-        if(separateTiers()){message="Independent registers require final-display rounding.";return;}
+        if(separateTiers()){message=editorText(CANARY_TARIFF_EDITOR_NOTE("Independent registers require final-display rounding.", u8"\u72ec\u7acb\u5bc4\u5b58\u5668\u8981\u6c42\u4ec5\u5728\u6700\u7ec8\u663e\u793a\u65f6\u820d\u5165\u3002"));return;}
         rounding.text=rounding.text==meterHalfHourRounding?finalDisplayRounding:meterHalfHourRounding;
         if(clearMidcycleSubtotal()){
             focus("opening.accrued_subtotal");
-            message="Rounding changed. Re-enter the opening subtotal.";
+            message=editorText(CANARY_TARIFF_EDITOR_NOTE("Rounding changed. Re-enter the opening subtotal.", u8"\u820d\u5165\u89c4\u5219\u5df2\u66f4\u6539\u3002\u8bf7\u91cd\u65b0\u586b\u5199\u671f\u521d\u5c0f\u8ba1\u3002"));
         }else{
             message=rounding.text==meterHalfHourRounding
-                ?"Half-hour rounding requires complete cumulative meter readings."
-                :"Draft uses display-only rounding.";
+                ?editorText(CANARY_TARIFF_EDITOR_NOTE("Half-hour rounding requires complete cumulative meter readings.", u8"\u534a\u5c0f\u65f6\u820d\u5165\u9700\u8981\u5b8c\u6574\u7684\u7d2f\u79ef\u7535\u8868\u8bfb\u6570\u3002"))
+                :editorText(CANARY_TARIFF_EDITOR_NOTE("Draft uses display-only rounding.", u8"\u8349\u7a3f\u4ec5\u5728\u663e\u793a\u6700\u7ec8\u503c\u65f6\u820d\u5165\u3002"));
         }
     }
     void reviewChangedDailyFeeRule(){
-        if(clearMidcycleSubtotal())message=i18n::tariffMonthlyEnglish(i18n::TariffMonthlyMessageKey::FeeOpeningRequired);
-        else message=i18n::tariffNoticeEnglish(i18n::TariffNoticeMessageKey::DraftOnly);
+        if(clearMidcycleSubtotal())message=editorText(i18n::TariffMonthlyMessageKey::FeeOpeningRequired);
+        else message=editorText(i18n::TariffNoticeMessageKey::DraftOnly);
     }
     void deriveCycle(){
         using Key=i18n::TariffMonthlyMessageKey;
@@ -1366,12 +1542,12 @@ class TariffSettingsPanel {
             else if(retainedPeaks)focus("opening.demand_peaks");
             else if(retainedDemandFees)focus("opening.demand_billing.posted_subtotal");
             else focus(std::string("opening.")+openingPeakField());
-            message=retainedRegisters?"Clear the opening amounts and each register balance before changing the cycle start.":
-                tax||segments?"Clear the opening amounts and tax bases before changing the cycle start.":
-                credit?"Clear the opening amounts, including the import energy subtotal, before changing the cycle start.":
-                exported?"Clear the opening amounts, including accrued export, before changing the cycle start.":
-                peak||retainedPeaks||retainedDemandFees?"Clear the opening import, subtotal, demand peaks and any posted demand fees before changing the cycle start.":
-                i18n::tariffMonthlyEnglish(Key::RetainAmounts);
+            message=retainedRegisters?editorText(CANARY_TARIFF_EDITOR_NOTE("Clear the opening amounts and each register balance before changing the cycle start.", u8"\u66f4\u6539\u5468\u671f\u8d77\u70b9\u524d\uff0c\u8bf7\u6e05\u9664\u671f\u521d\u91d1\u989d\u548c\u5404\u5bc4\u5b58\u5668\u4f59\u989d\u3002")):
+                tax||segments?editorText(CANARY_TARIFF_EDITOR_NOTE("Clear the opening amounts and tax bases before changing the cycle start.", u8"\u66f4\u6539\u5468\u671f\u8d77\u70b9\u524d\uff0c\u8bf7\u6e05\u9664\u671f\u521d\u91d1\u989d\u548c\u8ba1\u7a0e\u57fa\u7840\u3002")):
+                credit?editorText(CANARY_TARIFF_EDITOR_NOTE("Clear the opening amounts, including the import energy subtotal, before changing the cycle start.", u8"\u66f4\u6539\u5468\u671f\u8d77\u70b9\u524d\uff0c\u8bf7\u6e05\u9664\u5305\u62ec\u8fdb\u53e3\u7535\u80fd\u5c0f\u8ba1\u5728\u5185\u7684\u671f\u521d\u91d1\u989d\u3002")):
+                exported?editorText(CANARY_TARIFF_EDITOR_NOTE("Clear the opening amounts, including accrued export, before changing the cycle start.", u8"\u66f4\u6539\u5468\u671f\u8d77\u70b9\u524d\uff0c\u8bf7\u6e05\u9664\u5305\u62ec\u7d2f\u8ba1\u51fa\u53e3\u7ed3\u7b97\u5728\u5185\u7684\u671f\u521d\u91d1\u989d\u3002")):
+                peak||retainedPeaks||retainedDemandFees?editorText(CANARY_TARIFF_EDITOR_NOTE("Clear the opening import, subtotal, demand peaks and any posted demand fees before changing the cycle start.", u8"\u66f4\u6539\u5468\u671f\u8d77\u70b9\u524d\uff0c\u8bf7\u6e05\u9664\u671f\u521d\u8fdb\u53e3\u7535\u91cf\u3001\u5c0f\u8ba1\u3001\u9700\u91cf\u5cf0\u503c\u548c\u5df2\u8ba1\u9700\u91cf\u8d39\u3002")):
+                editorText(Key::RetainAmounts);
             return;
         }
         auto endText=std::to_string(bounds.endUtcMs);
@@ -1383,87 +1559,134 @@ class TariffSettingsPanel {
         end->text=std::move(endText);
         if(seasonalEndChanged&&clearMidcycleSubtotal()){
             focus("opening.accrued_subtotal");
-            message=i18n::tariffMonthlyEnglish(Key::SeasonalOpening);
+            message=editorText(Key::SeasonalOpening);
             return;
         }
         if(proratedEndChanged&&clearMidcycleSubtotal()){
             focus("opening.accrued_subtotal");
-            message="Cycle end changed. Re-enter the subtotal with the new daily-fee allocation.";
+            message=editorText(CANARY_TARIFF_EDITOR_NOTE("Cycle end changed. Re-enter the subtotal with the new daily-fee allocation.", u8"\u5468\u671f\u7ed3\u675f\u65f6\u95f4\u5df2\u66f4\u6539\u3002\u8bf7\u6309\u65b0\u7684\u65e5\u8d39\u5206\u644a\u89c4\u5219\u91cd\u65b0\u586b\u5199\u5c0f\u8ba1\u3002"));
             return;
         }
         focus("opening.cycle_begin_utc_ms");
-        message=clearedHistory?"Cycle derived. Re-enter the prior monthly peaks.":
-            i18n::tariffMonthlyEnglish(Key::Derived);
+        message=clearedHistory?editorText(CANARY_TARIFF_EDITOR_NOTE("Cycle derived. Re-enter the prior monthly peaks.", u8"\u5468\u671f\u5df2\u63a8\u7b97\u3002\u8bf7\u91cd\u65b0\u586b\u5199\u6b64\u524d\u5404\u6708\u7684\u5cf0\u503c\u3002")):
+            editorText(Key::Derived);
     }
-    std::string hint(const std::string &s)const{
-        if(path()=="opening.tier_register_kwh")return "Enter nonnegative opening kWh for this register. All balances must sum to imported kWh.";
-        if(path()=="plan.tier_registers")return "Rename this ID to update its opening balance key and every tariff period that uses it.";
-        if(s=="base_tier_register"||s=="tier_register")return "Enter a register ID from plan.tier_registers.";
+    std::string hint(const std::string &s
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+                     ,bool chinese=false
+#endif
+                     )const{
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+#define CANARY_TARIFF_HINT(source, translated) (chinese ? (translated) : (source))
+#else
+#define CANARY_TARIFF_HINT(source, translated) (source)
+#endif
+        const auto location=path();
+        if(location=="opening.tier_register_kwh")return CANARY_TARIFF_HINT(
+            "Enter nonnegative opening kWh for this register. All balances must sum to imported kWh.",
+            u8"\u586b\u5199\u6b64\u5bc4\u5b58\u5668\u7684\u671f\u521d\u7535\u91cf\uff0c\u5355\u4f4d\u4e3a kWh\uff0c\u4e14\u5fc5\u987b\u4e3a\u975e\u8d1f\u503c\u3002\u5404\u5bc4\u5b58\u5668\u4f59\u989d\u4e4b\u548c\u5fc5\u987b\u7b49\u4e8e\u8fdb\u53e3\u7535\u91cf\u3002");
+        if(location=="plan.tier_registers")return CANARY_TARIFF_HINT(
+            "Rename this ID to update its opening balance key and every tariff period that uses it.",
+            u8"\u91cd\u547d\u540d\u4f1a\u66f4\u65b0\u6b64\u5bc4\u5b58\u5668\u7684\u671f\u521d\u4f59\u989d\u6807\u8bc6\uff0c\u4ee5\u53ca\u6240\u6709\u5f15\u7528\u5b83\u7684\u8d39\u7387\u65f6\u6bb5\u3002");
+        if(s=="base_tier_register"||s=="tier_register")return CANARY_TARIFF_HINT(
+            "Enter a register ID from plan.tier_registers.",u8"\u586b\u5199 plan.tier_registers \u4e2d\u7684\u4e00\u4e2a\u5bc4\u5b58\u5668\u6807\u8bc6\u3002");
         using HintKey=i18n::TariffHintMessageKey;
         using Key=i18n::TariffMonthlyMessageKey;
-        if(s=="monthly_day"||s=="annual_day"||s=="bimonthly_day")return i18n::tariffMonthlyEnglish(Key::Day);
-        if(s=="annual_month")return i18n::tariffMonthlyEnglish(Key::AnnualMonth);
-        if(s=="bimonthly_start_month")return i18n::tariffMonthlyEnglish(Key::BimonthlyMonth);
-        if(seasonal()&&s=="through_kwh")return i18n::tariffMonthlyEnglish(Key::SeasonalBand);
+        const auto monthly=[&](Key key){return CANARY_TARIFF_HINT(i18n::tariffMonthlyEnglish(key),std::string(i18n::tariffMonthlyChinese(key)));};
+        const auto common=[&](HintKey key){return CANARY_TARIFF_HINT(i18n::tariffHintEnglish(key),std::string(i18n::tariffHintMessage("zh-Hans",key).text));};
+        if(s=="monthly_day"||s=="annual_day"||s=="bimonthly_day")return monthly(Key::Day);
+        if(s=="annual_month")return monthly(Key::AnnualMonth);
+        if(s=="bimonthly_start_month")return monthly(Key::BimonthlyMonth);
+        if(seasonal()&&s=="through_kwh")return monthly(Key::SeasonalBand);
         if(s=="minimum_cycle_subtotal"||s=="through_kwh"){
-            const auto optional=i18n::tariffHintEnglish(HintKey::OptionalDecimal);
-            return bimonthly()?i18n::tariffMonthlyEnglish(Key::MonthlyAmount)+" "+optional:optional;
+            const auto optional=common(HintKey::OptionalDecimal);
+            return bimonthly()?monthly(Key::MonthlyAmount)+" "+optional:optional;
         }
-        if(bimonthly()&&s=="cycle_charge")return i18n::tariffMonthlyEnglish(Key::MonthlyAmount);
-        if(s=="tiers")return i18n::tariffHintEnglish(HintKey::Tiers);
-        if(s=="time_mode")return i18n::tariffHintEnglish(HintKey::TimeMode);
-        if(s=="window_minutes")return "Choose 5 to 60 minutes. The window must divide one hour.";
-        if(s=="offset_minutes")return "Enter the UTC grid offset in minutes, smaller than the window.";
-        if(s=="accrued_import_subtotal")return "Enter signed import energy charges only, before the multiplier. Enter zero at cycle start.";
-        if(s=="expires_utc_ms")return "Enter the absolute UTC ms expiry. List lots in increasing expiry order.";
-        if(s=="amount"&&path().rfind("restricted_credit.lots[",0)==0)
-            return "Enter the positive unused balance at the opening, in the plan currency.";
-        if(s=="exported_kwh")return "Enter nonnegative exported energy since the cycle start. Enter zero at the start.";
-        if(s=="accrued_export_payment")return "Enter the accrued export payment in the plan currency. Use a negative amount for a net export charge under scheduled rates. Enter zero without prior exports.";
-        if(s=="rate_per_kwh"&&path().rfind("plan.export_payment.dynamic[",0)==0)
-            return "Enter the amount per exported kWh in the plan currency. A negative rate charges for exports.";
-        if(path()=="plan.export_payment"&&s=="rate_per_kwh")return "Enter the separate payment per exported kWh in the plan currency.";
+        if(bimonthly()&&s=="cycle_charge")return monthly(Key::MonthlyAmount);
+        if(s=="tiers")return common(HintKey::Tiers);
+        if(s=="time_mode")return common(HintKey::TimeMode);
+        if(s=="window_minutes")return CANARY_TARIFF_HINT("Choose 5 to 60 minutes. The window must divide one hour.",
+            u8"\u8bf7\u9009\u62e9 5 \u5230 60 \u5206\u949f\u3002\u7a97\u53e3\u957f\u5ea6\u5fc5\u987b\u80fd\u6574\u9664\u4e00\u5c0f\u65f6\u3002");
+        if(s=="offset_minutes")return CANARY_TARIFF_HINT("Enter the UTC grid offset in minutes, smaller than the window.",
+            u8"\u586b\u5199 UTC \u65f6\u95f4\u7f51\u683c\u7684\u504f\u79fb\u5206\u949f\u6570\uff0c\u987b\u5c0f\u4e8e\u7a97\u53e3\u957f\u5ea6\u3002");
+        if(s=="accrued_import_subtotal")return CANARY_TARIFF_HINT(
+            "Enter signed import energy charges only, before the multiplier. Enter zero at cycle start.",
+            u8"\u4ec5\u586b\u5199\u4e58\u6570\u5e94\u7528\u524d\u7684\u8fdb\u53e3\u7535\u91cf\u8d39\u7528\uff0c\u53ef\u4e3a\u8d1f\u6570\u3002\u5468\u671f\u8d77\u70b9\u586b\u96f6\u3002");
+        if(s=="expires_utc_ms")return CANARY_TARIFF_HINT("Enter the absolute UTC ms expiry. List lots in increasing expiry order.",
+            u8"\u586b\u5199\u5230\u671f\u65f6\u523b\uff0c\u4f7f\u7528 UTC \u6beb\u79d2\u65f6\u95f4\u6233\u3002\u6309\u5230\u671f\u65f6\u95f4\u4ece\u65e9\u5230\u665a\u5217\u51fa\u5404\u7b14\u4f59\u989d\u3002");
+        if(s=="amount"&&location.rfind("restricted_credit.lots[",0)==0)
+            return CANARY_TARIFF_HINT("Enter the positive unused balance at the opening, in the plan currency.",
+                u8"\u6309\u8ba1\u5212\u5e01\u79cd\u586b\u5199\u671f\u521d\u672a\u7528\u4f59\u989d\uff0c\u91d1\u989d\u5fc5\u987b\u4e3a\u6b63\u6570\u3002");
+        if(s=="exported_kwh")return CANARY_TARIFF_HINT(
+            "Enter nonnegative exported energy since the cycle start. Enter zero at the start.",
+            u8"\u586b\u5199\u5468\u671f\u8d77\u70b9\u4ee5\u6765\u7684\u975e\u8d1f\u5916\u9001\u7535\u91cf\u3002\u5468\u671f\u8d77\u70b9\u586b\u96f6\u3002");
+        if(s=="accrued_export_payment")return CANARY_TARIFF_HINT(
+            "Enter the accrued export payment in the plan currency. Use a negative amount for a net export charge under scheduled rates. Enter zero without prior exports.",
+            u8"\u6309\u8ba1\u5212\u5e01\u79cd\u586b\u5199\u7d2f\u8ba1\u5916\u9001\u6b3e\u9879\u3002\u6309\u65f6\u6bb5\u8d39\u7387\u8ba1\u7b97\u4e3a\u51c0\u652f\u51fa\u65f6\u586b\u8d1f\u6570\u3002\u65e0\u5386\u53f2\u5916\u9001\u7535\u91cf\u65f6\u586b\u96f6\u3002");
+        if(s=="rate_per_kwh"&&location.rfind("plan.export_payment.dynamic[",0)==0)
+            return CANARY_TARIFF_HINT("Enter the amount per exported kWh in the plan currency. A negative rate charges for exports.",
+                u8"\u6309\u8ba1\u5212\u5e01\u79cd\u586b\u5199\u6bcf kWh \u7684\u5916\u9001\u6b3e\u9879\u3002\u8d1f\u8d39\u7387\u8868\u793a\u5916\u9001\u9700\u8981\u4ed8\u8d39\u3002");
+        if(location=="plan.export_payment"&&s=="rate_per_kwh")return CANARY_TARIFF_HINT(
+            "Enter the separate payment per exported kWh in the plan currency.",u8"\u6309\u8ba1\u5212\u5e01\u79cd\u586b\u5199\u6bcf kWh \u7684\u72ec\u7acb\u5916\u9001\u6b3e\u9879\u3002");
         if(s=="rate_per_kw"||s=="rate_per_kva"){
-            const std::string when=independentDemand()?" for each demand month.":" for this cycle.";
+            const std::string when=independentDemand()?CANARY_TARIFF_HINT(" for each demand month.",u8"\uff0c\u6bcf\u4e2a\u9700\u91cf\u6708\u8ba1\u7b97\u4e00\u6b21\u3002"):
+                CANARY_TARIFF_HINT(" for this cycle.",u8"\uff0c\u6309\u5f53\u524d\u5468\u671f\u8ba1\u7b97\u3002");
             if(node()->find("contracted_capacity"))
-                return "Enter the rate per demand unit above the contracted capacity"+when;
-            return std::string("Enter the price per ")+(s=="rate_per_kw"?"kW":"kVA")+" of the billable demand"+when;
+                return CANARY_TARIFF_HINT("Enter the rate per demand unit above the contracted capacity",u8"\u586b\u5199\u8d85\u8fc7\u5408\u540c\u5bb9\u91cf\u90e8\u5206\u7684\u5355\u4f4d\u9700\u91cf\u8d39\u7387")+when;
+            return std::string(CANARY_TARIFF_HINT("Enter the price per ",u8"\u586b\u5199\u8ba1\u8d39\u9700\u91cf\u6bcf "))+(s=="rate_per_kw"?"kW":"kVA")+
+                CANARY_TARIFF_HINT(" of the billable demand",u8" \u7684\u8d39\u7387")+when;
         }
-        if(s=="capacity"&&path().find(".contracted_capacity")!=std::string::npos)
-            return "Enter the positive contracted capacity in this rule's demand unit.";
-        if(s=="rate_per_unit"&&path().find(".contracted_capacity")!=std::string::npos)
-            return independentDemand()?"Enter the charge per contracted demand unit for each demand month.":
-                "Enter the charge per contracted demand unit for the whole cycle.";
-        if(s=="power_factor_va_places")return "Leave blank for measured VA only. Enter 0 to 18 decimals for power-factor conversion.";
-        if(s=="lookback_months")return "Enter one to twelve completed monthly cycles.";
-        if(s=="fraction")return "Enter a positive fraction up to one. For 80 percent, use 0.8.";
+        if(s=="capacity"&&location.find(".contracted_capacity")!=std::string::npos)
+            return CANARY_TARIFF_HINT("Enter the positive contracted capacity in this rule's demand unit.",
+                u8"\u6309\u672c\u89c4\u5219\u7684\u9700\u91cf\u5355\u4f4d\u586b\u5199\u5408\u540c\u5bb9\u91cf\uff0c\u6570\u503c\u5fc5\u987b\u4e3a\u6b63\u3002");
+        if(s=="rate_per_unit"&&location.find(".contracted_capacity")!=std::string::npos)
+            return independentDemand()?CANARY_TARIFF_HINT("Enter the charge per contracted demand unit for each demand month.",
+                u8"\u586b\u5199\u6bcf\u4e2a\u9700\u91cf\u6708\u7684\u5355\u4f4d\u5408\u540c\u9700\u91cf\u8d39\u7528\u3002"):
+                CANARY_TARIFF_HINT("Enter the charge per contracted demand unit for the whole cycle.",u8"\u586b\u5199\u6574\u4e2a\u5468\u671f\u7684\u5355\u4f4d\u5408\u540c\u9700\u91cf\u8d39\u7528\u3002");
+        if(s=="power_factor_va_places")return CANARY_TARIFF_HINT(
+            "Leave blank for measured VA only. Enter 0 to 18 decimals for power-factor conversion.",
+            u8"\u7559\u7a7a\u65f6\u76f4\u63a5\u4f7f\u7528\u5b9e\u6d4b VA\u3002\u6309\u529f\u7387\u56e0\u6570\u6362\u7b97\u65f6\u586b\u5199 0 \u5230 18 \u4f4d\u5c0f\u6570\u3002");
+        if(s=="lookback_months")return CANARY_TARIFF_HINT("Enter one to twelve completed monthly cycles.",u8"\u586b\u5199 1 \u5230 12 \u4e2a\u5df2\u7ed3\u675f\u7684\u6708\u5ea6\u5468\u671f\u3002");
+        if(s=="fraction")return CANARY_TARIFF_HINT("Enter a positive fraction up to one. For 80 percent, use 0.8.",
+            u8"\u586b\u5199\u5927\u4e8e\u96f6\u4e14\u4e0d\u8d85\u8fc7 1 \u7684\u6bd4\u4f8b\u300280% \u586b 0.8\u3002");
         if((s=="peak_kw"||s=="peak_kva")&&collectionName().rfind("demand_history[",0)==0)
-            return "Enter the actual measured peak, before applying any historical floor.";
-        if(path()=="opening.demand_billing"&&s=="imported_kwh")
-            return "Enter imported kWh since the open demand month began. Use zero at a demand reset.";
-        if(path()=="opening.demand_billing"&&s=="posted_subtotal")
-            return "Enter closed demand charges already posted to this supply cycle, before taxes or multiplier.";
+            return CANARY_TARIFF_HINT("Enter the actual measured peak, before applying any historical floor.",
+                u8"\u586b\u5199\u5e94\u7528\u5386\u53f2\u9700\u91cf\u4e0b\u9650\u524d\u7684\u5b9e\u6d4b\u5cf0\u503c\u3002");
+        if(location=="opening.demand_billing"&&s=="imported_kwh")return CANARY_TARIFF_HINT(
+            "Enter imported kWh since the open demand month began. Use zero at a demand reset.",
+            u8"\u586b\u5199\u5f53\u524d\u9700\u91cf\u6708\u4ee5\u6765\u7684\u8fdb\u53e3\u7535\u91cf\uff0c\u5355\u4f4d\u4e3a kWh\u3002\u9700\u91cf\u91cd\u7f6e\u65f6\u586b\u96f6\u3002");
+        if(location=="opening.demand_billing"&&s=="posted_subtotal")return CANARY_TARIFF_HINT(
+            "Enter closed demand charges already posted to this supply cycle, before taxes or multiplier.",
+            u8"\u586b\u5199\u5df2\u8ba1\u5165\u5f53\u524d\u4f9b\u7535\u5468\u671f\u7684\u5df2\u7ed3\u7b97\u9700\u91cf\u8d39\u7528\uff0c\u4f7f\u7528\u5e94\u7528\u7a0e\u9879\u548c\u4e58\u6570\u524d\u7684\u91d1\u989d\u3002");
         if((s=="peak_demand_kw"||s=="peak_demand_kva")&&independentDemand())
-            return "Enter the open demand month's established peak. Use zero at a demand reset.";
-        if(s=="peak_demand_kw"||s=="peak_demand_kva")return "Enter the established average-window peak. Use zero at cycle start.";
-        if(s=="accrued_subtotal"&&demand())return "Enter accrued energy and fees before demand or the subtotal multiplier.";
-        if(s=="base_multiplier")return "Enter the fallback factor as a nonnegative decimal. Use 0 in dynamic mode.";
-        if(s=="multiplier")return "Enter the nonnegative factor for the multiplied part of the unit rate.";
+            return CANARY_TARIFF_HINT("Enter the open demand month's established peak. Use zero at a demand reset.",
+                u8"\u586b\u5199\u5f53\u524d\u9700\u91cf\u6708\u7684\u5df2\u786e\u8ba4\u5cf0\u503c\u3002\u9700\u91cf\u91cd\u7f6e\u65f6\u586b\u96f6\u3002");
+        if(s=="peak_demand_kw"||s=="peak_demand_kva")return CANARY_TARIFF_HINT(
+            "Enter the established average-window peak. Use zero at cycle start.",u8"\u586b\u5199\u5df2\u786e\u8ba4\u7684\u5e73\u5747\u7a97\u53e3\u5cf0\u503c\u3002\u5468\u671f\u8d77\u70b9\u586b\u96f6\u3002");
+        if(s=="accrued_subtotal"&&demand())return CANARY_TARIFF_HINT(
+            "Enter accrued energy and fees before demand or the subtotal multiplier.",u8"\u586b\u5199\u8ba1\u5165\u9700\u91cf\u548c\u5c0f\u8ba1\u4e58\u6570\u524d\u7684\u7d2f\u8ba1\u7535\u91cf\u8d39\u7528\u53ca\u5176\u4ed6\u8d39\u7528\u3002");
+        if(s=="base_multiplier")return CANARY_TARIFF_HINT("Enter the fallback factor as a nonnegative decimal. Use 0 in dynamic mode.",
+            u8"\u586b\u5199\u975e\u8d1f\u5341\u8fdb\u5236\u56de\u9000\u4e58\u6570\u3002\u52a8\u6001\u6a21\u5f0f\u4e0b\u586b 0\u3002");
+        if(s=="multiplier")return CANARY_TARIFF_HINT("Enter the nonnegative factor for the multiplied part of the unit rate.",
+            u8"\u586b\u5199\u5355\u4f4d\u8d39\u7387\u4e2d\u9700\u8981\u4e58\u4ee5\u7cfb\u6570\u7684\u90e8\u5206\u6240\u7528\u7684\u975e\u8d1f\u4e58\u6570\u3002");
         if(componentRevision()&&(s=="base_rate_per_kwh"||s=="rate_per_kwh")){
-            const auto location=path();
-            if(collectionName()=="component_multiplier")return "Enter the sum per kWh of the charges that use the factor.";
+            if(collectionName()=="component_multiplier")return CANARY_TARIFF_HINT(
+                "Enter the sum per kWh of the charges that use the factor.",u8"\u586b\u5199\u5e94\u7528\u4e58\u6570\u7684\u5404\u9879\u8d39\u7528\u4e4b\u548c\uff0c\u6309\u6bcf kWh \u8ba1\u3002");
             if(location.find(".bands[")==std::string::npos)
-                return "Enter the sum per kWh of the charges excluded from the factor.";
+                return CANARY_TARIFF_HINT("Enter the sum per kWh of the charges excluded from the factor.",
+                    u8"\u586b\u5199\u4e0d\u5e94\u7528\u4e58\u6570\u7684\u5404\u9879\u8d39\u7528\u4e4b\u548c\uff0c\u6309\u6bcf kWh \u8ba1\u3002");
         }
-        if(s=="kind")return i18n::tariffHintEnglish(HintKey::ClockKind);
-        if(s=="zone")return "Enter an IANA zone from the reviewed time database, for example America/New_York.";
-        if(s=="date")return i18n::tariffHintEnglish(HintKey::Date);
-        if(s.find("utc_ms")!=std::string::npos)return i18n::tariffHintEnglish(HintKey::UtcMs);
-        if(s=="imported_kwh"||s=="accrued_subtotal")return i18n::tariffHintEnglish(HintKey::Opening);
-        if(s.find("mask")!=std::string::npos)return i18n::tariffHintEnglish(HintKey::Mask);
-        if(s=="fixed_offset_seconds")return i18n::tariffHintEnglish(HintKey::FixedOffset);
-        if(s.find("minute")!=std::string::npos)return i18n::tariffHintEnglish(HintKey::Minute);
-        return i18n::tariffHintEnglish(HintKey::Default);
+        if(s=="kind")return common(HintKey::ClockKind);
+        if(s=="zone")return CANARY_TARIFF_HINT("Enter an IANA zone from the reviewed time database, for example America/New_York.",
+            u8"\u586b\u5199\u5df2\u5ba1\u67e5\u65f6\u533a\u6570\u636e\u5e93\u4e2d\u7684 IANA \u65f6\u533a\uff0c\u5982 America/New_York\u3002");
+        if(s=="date")return common(HintKey::Date);
+        if(s.find("utc_ms")!=std::string::npos)return common(HintKey::UtcMs);
+        if(s=="imported_kwh"||s=="accrued_subtotal")return common(HintKey::Opening);
+        if(s.find("mask")!=std::string::npos)return common(HintKey::Mask);
+        if(s=="fixed_offset_seconds")return common(HintKey::FixedOffset);
+        if(s.find("minute")!=std::string::npos)return common(HintKey::Minute);
+        return common(HintKey::Default);
+#undef CANARY_TARIFF_HINT
     }
     bool findPath(JsonValue &v,const std::string &current,const std::string &wanted,std::vector<size_t> &found,size_t &selectedField){
         if(!v.isObject()&&!v.isArray())return false;
@@ -1475,10 +1698,14 @@ class TariffSettingsPanel {
     }
     void focus(const std::string &wanted){std::vector<size_t> found;size_t f=0;if(findPath(draft,"",wanted,found,f)){route=std::move(found);field=f;}}
     void showProblem(const TariffProblem &error){
+        clearNotice();
         using Key=i18n::TariffErrorMessageKey;
         i18n::MessageArguments arguments={{"reason",tariffDiagnosticReasonEnglish(error)}};
         if(!error.path.empty())arguments.emplace_back("path",error.path);
         message=i18n::tariffErrorEnglish(error.path.empty()?Key::OriginalRoot:Key::OriginalPath,arguments);
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+        nativeProblem_=error;
+#endif
         focus(error.path);
     }
     static std::vector<std::string> reviewLines(const JsonValue &before,const JsonValue &after){
@@ -1490,7 +1717,15 @@ class TariffSettingsPanel {
         }
         return lines;
     }
-    void beginReview(){
+    void beginReview([[maybe_unused]] bool nativeReview){
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+        nativeReviewBody_.reset();
+        if(nativeReview&&tariffJson(draft).size()>tariffDeclarationMaxBytes){
+            showProblem({"","Declaration exceeds 64 KiB.",TariffProblemKind::Oversized,{},{}});
+            leaveReview(true);
+            return;
+        }
+#endif
         using PanelKey=i18n::TariffPanelMessageKey;
         using MonthlyKey=i18n::TariffMonthlyMessageKey;
         const bool prorated=recurring()&&draft.find("reset_policy")->find("daily_fee_allocation");
@@ -1546,7 +1781,12 @@ class TariffSettingsPanel {
         if(diff.empty())review.push_back(i18n::tariffPanelEnglish(PanelKey::NoChanges));
         const auto complete=reviewLines({},draft);review.insert(review.end(),complete.begin(),complete.end());
         review.push_back(i18n::tariffPanelEnglish(PanelKey::ConfirmationOnly));
-        page=TariffSettingsPage::Review;reviewOffset=0;message.clear();
+        page=TariffSettingsPage::Review;reviewOffset=0;clearNotice();
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+        nativeReplacementPending_=false;
+        clearNativeReviewFrame();
+#endif
     }
 };
 } // namespace om
+#undef CANARY_TARIFF_EDITOR_NOTE

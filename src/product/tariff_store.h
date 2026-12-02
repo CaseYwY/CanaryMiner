@@ -16,6 +16,8 @@ class TariffDeclarationStore {
         if(!loaded_)return fail(error,"Tariff target must be successfully reopened before saving.");
         TariffDeclaration declaration;TariffProblem problem;
         if(!decodeTariffDeclaration(value,&declaration,&problem))return fail(error,problem.path+": "+problem.message);
+        const auto encoded=tariffJson(value)+"\n";
+        if(encoded.size()>tariffDeclarationMaxBytes)return fail(error,"Declaration exceeds 64 KiB including its final newline.");
         if(existed_){
             const auto *oldPlan=baseline_.find("plan"),*newPlan=value.find("plan");
             const auto identity=[](const JsonValue &v){
@@ -64,7 +66,7 @@ class TariffDeclarationStore {
 #endif
             std::filesystem::remove(temporary,ec);return fail(error,"Cannot open temporary tariff declaration.");
         }
-        const auto encoded=tariffJson(value)+"\n";bool ok=fwrite(encoded.data(),1,encoded.size(),f)==encoded.size()&&fflush(f)==0;
+        bool ok=fwrite(encoded.data(),1,encoded.size(),f)==encoded.size()&&fflush(f)==0;
 #if defined(_WIN32)
         ok=(_commit(fd)==0)&&ok;
 #else

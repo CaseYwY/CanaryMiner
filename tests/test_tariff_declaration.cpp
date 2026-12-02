@@ -3,6 +3,7 @@
 #include "product_test_util.h"
 #include <chrono>
 #include <fstream>
+#include <iterator>
 #include <sstream>
 using namespace om;
 namespace {
@@ -34,6 +35,87 @@ void checkComparison(const TariffCycleComparison &value,const char *base,const c
     CHECK(value.withoutMining.format(6,&amount)&&amount==base);
     CHECK(value.withMining.format(6,&amount)&&amount==with);
     CHECK(value.difference.format(6,&amount)&&amount==delta);
+}
+
+void storeSizeBoundary(JsonValue value,const std::filesystem::path &root){
+    auto &revisions=member(member(value,"plan"),"revisions").items;
+    const auto source=revisions.front();
+    revisions.clear();
+    constexpr size_t rowsPerRevision=240;
+    constexpr uint64_t intervalMs=180000;
+    const auto sample=tariffRowTemplate("dynamic",false,false);
+    for(size_t index=0;index<2;++index){
+        const auto begin=T+index*rowsPerRevision*intervalMs;
+        auto revision=source;
+        member(revision,"key").text="synthetic-boundary-"+std::to_string(index);
+        member(revision,"begin_utc_ms").text=std::to_string(begin);
+        member(revision,"end_utc_ms").text=std::to_string(begin+rowsPerRevision*intervalMs);
+        member(revision,"time_mode").text="dynamic";
+        member(revision,"base_rate_per_kwh").text="0";
+        member(revision,"calendar").items.clear();
+        auto &rates=member(revision,"dynamic").items;
+        for(size_t i=0;i<rowsPerRevision;++i){
+            const auto start=begin+i*intervalMs;
+            auto row=sample;
+            member(row,"begin_utc_ms").text=std::to_string(start);
+            member(row,"end_utc_ms").text=std::to_string(start+intervalMs);
+            member(row,"published_utc_ms").text=std::to_string(T-1000);
+            member(row,"rate_per_kwh").text="1";
+            rates.push_back(std::move(row));
+        }
+        revisions.push_back(std::move(revision));
+    }
+
+    const auto baseSize=tariffJson(value).size();
+    CHECK(baseSize<tariffDeclarationMaxBytes);
+    if(baseSize>=tariffDeclarationMaxBytes)return;
+    auto digits=tariffDeclarationMaxBytes-1-baseSize;
+    for(auto &revision:revisions){
+        for(auto &row:member(revision,"dynamic").items){
+            const auto additional=(std::min)(digits,size_t{37}); // Up to 38 canonical decimal digits.
+            member(row,"rate_per_kwh").text.append(additional,'1');
+            digits-=additional;
+        }
+    }
+    CHECK(digits==0);
+    const auto exact=tariffJson(value)+"\n";
+    CHECK(exact.size()==tariffDeclarationMaxBytes);
+    auto oversized=value;
+    member(oversized,"confirmed_utc").text=std::to_string(T/100);
+    const auto legacy=tariffJson(oversized);
+    CHECK(legacy.size()==tariffDeclarationMaxBytes);
+    JsonValue loaded;
+    CHECK(parseTariffDeclaration(exact,&loaded));
+    CHECK(parseTariffDeclaration(legacy,&loaded));
+
+    const auto file=root/"maximum-file"/"tariff-declaration.json";
+    TariffDeclarationStore store(file);
+    std::string reason;
+    const auto contents=[](const auto &path){
+        std::ifstream input(path,std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(input),{});
+    };
+    CHECK(store.load(&loaded,&reason)&&store.save(value,&reason));
+    CHECK(contents(file)==exact);
+    TariffDeclarationStore reopened(file);
+    CHECK(reopened.load(&loaded,&reason)&&tariffJson(loaded)+"\n"==exact);
+    CHECK(!reopened.save(oversized,&reason)&&reason.find("64 KiB")!=std::string::npos);
+    CHECK(contents(file)==exact);
+
+    const auto missing=root/"oversized-refusal"/"tariff-declaration.json";
+    TariffDeclarationStore absent(missing);
+    CHECK(absent.load(&loaded,&reason)&&!absent.save(oversized,&reason));
+    CHECK(!std::filesystem::exists(missing.parent_path()));
+    CHECK(absent.save(value,&reason)&&contents(missing)==exact);
+
+    const auto legacyFile=root/"legacy-without-newline.json";
+    {std::ofstream output(legacyFile,std::ios::binary); output<<legacy;}
+    TariffDeclarationStore old(legacyFile);
+    CHECK(old.load(&loaded,&reason)&&tariffJson(loaded)==legacy);
+    CHECK(!old.save(loaded,&reason)&&contents(legacyFile)==legacy);
+    auto lock=legacyFile;
+    lock+=".lock";
+    CHECK(!std::filesystem::exists(lock));
 }
 
 void separateTierRegisters(JsonValue draft) {
@@ -1669,6 +1751,7 @@ int main(int argc,char **argv){
     CHECK(evaluateBill(d.plan,d.opening,trace,T+86400000,T).charge->format(2,&text)&&text=="12.54");
     // Load/save/CAS/version binding and failed loads across independent store instances.
     const auto root=std::filesystem::path(makeScratchDir("tariff-declaration")),file=root/"tariff-declaration.json";
+    storeSizeBoundary(original,root);
     seasonalCycles(original,root/"seasonal-version-test.json");
     componentMultipliers(original,root/"component-version-test.json");
     demandWindows(original,root/"demand-version-test.json");
