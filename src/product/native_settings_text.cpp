@@ -1,4 +1,5 @@
 #include "native_settings_text.h"
+#include "terminal_message.h"
 
 #include <algorithm>
 #include <cstring>
@@ -84,6 +85,17 @@ bool NativeSettingsText::append(std::vector<std::string> &rows, std::string text
         TerminalTextAtom::None, TerminalTextRecovery::UnicodeOnly), tone)});
 }
 
+void NativeSettingsText::appendMessage(std::vector<std::string> &rows, const TerminalMessageRows &message,
+                                       std::string_view marker, Tone markerTone) const {
+    for (const auto &row : message.rows) {
+        auto line = dash_detail::paintLiteral(std::string(marker), markerTone, color_);
+        for (const auto &run : row.runs)
+            if (!run.content.control) line += dash_detail::paintLiteral(run.content.text, run.tone, color_);
+        rows.push_back(std::move(line));
+        if (!marker.empty()) marker = "  ";
+    }
+}
+
 bool NativeSettingsText::appendControls(std::vector<std::string> &rows,
     std::initializer_list<std::pair<std::string_view, std::string_view>> controls) const {
     std::vector<TerminalSegment> segments;
@@ -98,11 +110,18 @@ bool NativeSettingsText::appendControls(std::vector<std::string> &rows,
 }
 
 std::optional<std::string> renderNativeSettingsPending(const LanguagePreferences &preferences,
-                                                       int columns, int rows, ColorLevel color, bool language) {
+                                                       int columns, int rows, ColorLevel color, NativeSettingsPending pending) {
     const NativeSettingsText layout(preferences, columns, color);
     std::vector<std::string> parts;
-    const char *caption = language ? u8"等待确认语言设置。尚未保存。" : u8"正在等待显示设置的保存回执。结果尚未确认。";
-    const char *cancel = language ? u8"取消" : u8"停止等待";
+    const char *caption = nullptr;
+    switch (pending) {
+        case NativeSettingsPending::LanguageSave: caption = u8"等待确认语言设置。尚未保存。"; break;
+        case NativeSettingsPending::DisplaySave: caption = u8"正在等待显示设置的保存回执。结果尚未确认。"; break;
+        case NativeSettingsPending::GameLoad: caption = u8"正在读取游戏设置。"; break;
+        case NativeSettingsPending::GameSave: caption = u8"正在等待游戏设置的保存回执。结果尚未确认。"; break;
+    }
+    if (!caption) return std::nullopt;
+    const char *cancel = pending == NativeSettingsPending::LanguageSave ? u8"取消" : u8"停止等待";
     if (!layout.append(parts, caption, Tone::Canary) ||
         !layout.appendControls(parts, {{"[Q]", u8"停止"}, {"[Esc]", cancel}}) ||
         (rows > 0 && parts.size() >= static_cast<std::size_t>(rows))) return std::nullopt;

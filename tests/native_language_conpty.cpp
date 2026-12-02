@@ -105,7 +105,11 @@ std::string hex(const std::string &bytes) {
     return encoded;
 }
 
+BOOL WINAPI ignoreHostControl(DWORD) { return TRUE; }
+
 int consoleHost(const wchar_t *name, const std::wstring &binary, const std::wstring &arguments) {
+    // The product child has its own handler list and still receives this console's control events.
+    if (!SetConsoleCtrlHandler(ignoreHostControl, TRUE)) return 15;
     ScreenMapping mapping;
     if (!mapping.open(name, false)) return 10;
     SECURITY_ATTRIBUTES inheritable{sizeof(inheritable), nullptr, TRUE};

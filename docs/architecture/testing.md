@@ -262,6 +262,8 @@ test. It uses the ordinary idle command and the Dashboard and Settings entries o
 review, persistence, frozen session language, reopening, Dashboard switching, opaque worker output, log follow, ASCII
 recovery, unsupported layout choices and narrow windows.
 The display-settings flow checks localized fields and review values, then verifies confirmed preferences and discard behavior.
+Games checks all six configured fields, invalid input, discard, saved JSON, an unchanged current session, and complete
+128-byte basename review in a narrow terminal. It also checks literal Q/D/L/S and Ctrl+C during editing.
 The Log renderer's direct regression checks cover long redacted records and adjacent pages under both row and byte limits.
 Test with and without the native capability. The optional installed artifact also checks its ICU imports and license.
 

@@ -28,17 +28,6 @@ const char *displaySaveText(DisplaySaveNotice status, bool compact = false) {
     }
 }
 
-void appendMessageRows(std::vector<std::string> &rows, const TerminalMessageRows &message,
-                       ColorLevel color, Tone tone, std::string_view marker = {}) {
-    for (const auto &row : message.rows) {
-        auto line = dash_detail::paintLiteral(std::string(marker), tone, color);
-        for (const auto &run : row.runs)
-            if (!run.content.control) line += dash_detail::paintLiteral(run.content.text, run.tone, color);
-        rows.push_back(std::move(line));
-        if (!marker.empty()) marker = "  ";
-    }
-}
-
 } // namespace
 
 std::optional<std::string> SettingsPanel::renderNative(int columns, int rows, ColorLevel color,
@@ -98,7 +87,7 @@ std::optional<std::string> SettingsPanel::renderNative(int columns, int rows, Co
                 TerminalMessageRows prepared;
                 if (!wrapTerminalSettingsChangeMessage(request, layout.policy(), 128, &prepared)) return std::nullopt;
                 if (i == start) essentialRows = prepared.rows.size();
-                appendMessageRows(body, prepared, color, Tone::Plain);
+                layout.appendMessage(body, prepared);
                 reviewEnds.push_back(body.size());
             }
         }
@@ -110,6 +99,15 @@ std::optional<std::string> SettingsPanel::renderNative(int columns, int rows, Co
             if (!layout.append(body, std::string(groupsFocused ? "  " : "> ") + "语言 / 格式设置 [Enter]",
                                groupsFocused ? Tone::Plain : Tone::Canary) ||
                 !layout.append(body, "下次启动时读取语言设置。")) return std::nullopt;
+        } else if (group == 5) {
+            using ActionKey = i18n::SettingsActionMessageKey;
+            using PanelKey = i18n::GamePanelMessageKey;
+            const auto entry = i18n::settingsActionMessage("zh-Hans", ActionKey::GameDefaults).text;
+            if (!layout.append(body, std::string(groupsFocused ? "  " : "> ") + std::string(entry),
+                               groupsFocused ? Tone::Plain : Tone::Canary) ||
+                !layout.append(body, std::string(i18n::gamePanelMessage("zh-Hans", PanelKey::ConfiguredOnly).text)) ||
+                !layout.append(body, std::string(i18n::gamePanelMessage("zh-Hans", PanelKey::NextParentStart).text)))
+                return std::nullopt;
         } else if (const auto fields = displayFields(); !fields.empty()) {
             using FieldKey = i18n::UiFieldMessageKey;
             using ActionKey = i18n::SettingsActionMessageKey;
@@ -141,7 +139,7 @@ std::optional<std::string> SettingsPanel::renderNative(int columns, int rows, Co
                 }
                 if (i == start) essentialRows = prepared.rows.size();
                 const auto marker = item.index < 0 ? "" : tone == Tone::Canary ? "> " : "  ";
-                appendMessageRows(body, prepared, color, tone, marker);
+                layout.appendMessage(body, prepared, marker, tone);
             }
         } else {
             if (!layout.append(header, "字段和专业设置使用英文。")) return std::nullopt;
@@ -156,6 +154,7 @@ std::optional<std::string> SettingsPanel::renderNative(int columns, int rows, Co
 
     const auto notice = [&]() -> std::string {
         if (message.empty()) return "简体中文为机器辅助译稿。";
+        if (group == 5 && gameLoadUnavailable) return "无法读取游戏设置。原有文件保留。";
         if (const auto *text = displaySaveText(displaySaveNotice)) return text;
         for (const auto key : {Key::Saved, Key::SaveFailed})
             if (message == i18n::settingsEnglish(key)) return chinese(key);

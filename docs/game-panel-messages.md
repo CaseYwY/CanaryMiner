@@ -2,18 +2,20 @@
 
 M-I18N/M-UI; R-I18N-001/002; T-I18N/T-UI/T-CONFIG/T-PRIVACY; D-122.
 
-**English-only native source extraction with independent typed drafts.** Thirty-three stable `game.panel.*` literal keys
+Thirty-three stable `game.panel.*` literal keys
 in sixteen packs (528 texts) cover titles/footers/short-window/leave/review/save/default notices, four contextual editor
 validation messages, current-session unavailable/frozen headings and scope/safety/Coexist/no-activation limitations. The
 earlier nine [field/human-scope labels](game-field-messages.md) remain a separate historical domain. Non-English entries are
-machine-assisted drafts, not human-reviewed translations, effective native UI or game qualification.
+machine-assisted drafts.
 
-Native Game settings explicitly selects English-only helpers, retaining the exact old strings, field/page/row/scroll order,
+Default Game settings selects English helpers, retaining the exact old strings, field/page/row/scroll order,
 input handling, draft/save/discard/error paths and machine serialization. Nonempty callback errors and preference/parser/
 store validation originals are not interpreted or translated by this extraction. The four editor messages retain their
 existing integer ranges and ASCII basename constraints; the renderer supplies no validation authority. All keyboard tokens,
 `Q/D/L/S`, `Esc`, `CLI`, `off`, `Coexist`, file/range/unit tokens and `[End of game defaults]` remain explicit. Q/D/L/S stay
-editor input rather than global shortcuts, and Ctrl+C still stops under the existing controller.
+editor input rather than global shortcuts, and Ctrl+C still stops under the existing controller. The
+[Simplified Chinese preview](language-settings.md#simplified-chinese-preview) uses these literals and renders
+save results according to the existing writer receipts.
 
 The separate argument-free `TerminalGamePanelMessageRequest` and four layout/wrap/paint wrappers accept **no target input,
 mode, timing, credentials or private identity**. They reuse complete English ASCII/disabled recovery, source/requested review
@@ -22,10 +24,8 @@ into policy, start a helper, scan processes, acknowledge safety, activate coexis
 The ten-minute nonpositive-profit lock, unknown-detection hold, foreign-platform scope limits, native safety/CLI refusal and
 no-game-from-Save boundaries remain unchanged and authoritative elsewhere.
 
-Dynamic field/value/before/after/current/frozen-mode envelopes and the private editor-input row are **not** extracted in
-this batch. Their values and existing byte-based clipping remain untouched; a literal unit/range in a prompt is not an
-atomic localized numeric value. This does not claim complete Game or full-domain typed rendering. Preferences and other
-low-level helpers do not import the UI catalog, and ordinary rendering still calls no typed renderer or Unicode backend.
+Dynamic fields, before/after values, frozen mode and private editor input use the separate
+[Game value envelopes](game-value-messages.md). Preferences and other low-level helpers remain independent of the UI.
 
 Fixtures check all 528 texts, exact English, unique keys/review/RTL/parameter parity, keyboard/range/reference tokens,
 order/direction/width/plain/paint/source provenance, independent wrapped rows and transactional invalid-language/key/tone/

@@ -2,17 +2,18 @@
 
 M-I18N/M-UI; R-I18N-001/002; T-I18N/T-UI/T-CONFIG/T-PRIVACY; D-120.
 
-**English-only native source extraction and independent typed drafts.** Nine stable `game.field.*` / `game.value.*` keys
+Nine stable `game.field.*` / `game.value.*` keys
 in sixteen packs (144 texts) cover the six ordered Mode/Target/Scope/Poll/Exit-debounce/Maximum-age labels, invalid-label
 recovery and the two human Windows-session/Linux-native-UID scope descriptions. Literal `ms`, `Windows`, `Linux` and `UID`
-tokens stay explicit. All non-English entries remain machine-assisted drafts, not reviewed translations or effective UI.
+tokens stay explicit. The non-English entries are machine-assisted drafts.
 
-Native Game settings uses English-only helpers for these labels, retaining exact previous frame bytes, field order,
+Default Game settings uses English helpers for these labels, retaining exact previous frame bytes, field order,
 contextual editing, review/scroll/save/discard, immutable current session and stop behavior. The adapter-value display branch
 is unchanged; preference validation, not a display label, rejects unknown adapters. `gameModeName`, `gameScopeName`, saved
 machine tokens, ASCII basenames and timing integers are unchanged and remain outside this catalog. No low-level preferences
 header imports this UI catalog. A human scope label is not an adapter parser, identity proof, complete-detection result or
-permission to scan; foreign-platform or unknown detection still cannot imply game exit.
+permission to scan; foreign-platform or unknown detection still cannot imply game exit. The
+[Simplified Chinese preview](language-settings.md#simplified-chinese-preview) uses these catalog labels in Games.
 
 The argument-free `TerminalGameFieldMessageRequest` and four wrappers separately provide source-review metadata, complete
 English ASCII/disabled recovery, original literal tone, bounded line/row layout and transactional refusal. They accept no

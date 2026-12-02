@@ -2,12 +2,13 @@
 
 M-I18N/M-UI; R-I18N-001/002; T-I18N/T-UI/T-CONFIG/T-PRIVACY; D-123.
 
-**English-only native source extraction and independent typed drafts.** Seven stable `game.envelope.*` keys in sixteen
+Seven stable `game.envelope.*` keys in sixteen
 packs (112 texts) cover field/value, before/after, separate human-scope value/change, edit prompt/input and effective frozen
-mode. All non-English entries remain machine-assisted drafts, not effective native translations or human-reviewed UI.
+mode. The [Simplified Chinese preview](language-settings.md#simplified-chinese-preview) uses the checked envelopes in
+Games. The non-English entries are machine-assisted drafts.
 The earlier [field labels](game-field-messages.md) and [literal shell](game-panel-messages.md) remain separate domains.
 
-The native Game panel uses bounded English expansion, preserving old punctuation, field/page/scroll order, contextual
+The default native Game panel uses bounded English expansion, preserving old punctuation, field/page/scroll order, contextual
 Q/D/L/S input, byte-tail clipping, save/cancel/review, frozen current session and machine preference serialization. Expansion
 accepts at most three exactly named arguments, each printable ASCII and at most 128 bytes; duplicate/missing/extra names,
 controls and invalid keys refuse. Arguments expand once, so braces in private input are literal, never recursive templates.
@@ -34,6 +35,6 @@ unchanged outputs on failure. The fixed predecessor Game harness remains **12441
 resulting frames and active/draft serializations**, with empty save access; native store/CLI/PTY/supervisor checks are
 separate. Exact platform/sanitizer/privacy results are in the [execution ledger](architecture/execution-plan.md).
 
-This does not bind effective native typed rendering or live data owners, deploy ICU, complete other subpanels/dashboard/
-logs/raw domains, review translations or qualify physical terminals/fonts/shaping/accessibility. Real GPU/game/pool,
-financial/power/safety sources, global helper quarantine and production release gates remain open.
+The Chinese renderer checks the full invariant value before folding an overlength process name across display rows.
+Review preserves every byte in order and can scroll to both saved and draft names. Live game qualification, physical
+terminals, translation review and production release remain open.
