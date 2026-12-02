@@ -275,6 +275,9 @@ plan key, narrow-terminal review and file conflicts. The inert supervisor check 
 running collection and tariff settings. It also exercises the `--no-energy` override and ASCII recovery.
 The native editor regression checks the plan's pricing limits in Review. After a rejected save, new input errors
 remain visible and another review cannot retry the same write.
+The native energy authorization suite drives both Settings entrances with temporary records and synthetic device
+identities. It checks required terminal delivery before private confirmation, exact frozen enrollment input, rejection
+of invalid numeric drafts, and matching helper receipts. The ordinary build checks the unavailable and ASCII paths.
 Pools checks explicit review and saving of declarations and the Hong Kong Kryptex migration from TCP port 7048 to strict
 TLS port 8048. It checks current versus saved transport, exact confirmation tokens, English recovery and preservation of
 the original mining config. The narrow migration tests require acknowledged terminal output before scrolling or saving and

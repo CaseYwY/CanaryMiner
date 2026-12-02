@@ -2753,6 +2753,23 @@ target_compile_definitions(test_energy_runtime_supervisor PRIVATE CANARY_ENERGY_
 target_compile_options(test_energy_runtime_supervisor PRIVATE ${CANARY_TEST_WARN} ${CANARY_O1} ${CANARY_PTHREAD})
 target_link_options(test_energy_runtime_supervisor PRIVATE ${CANARY_PTHREAD})
 canary_enable_energy_runtime(test_energy_runtime_supervisor)
+if(TARGET canary_native_settings_language)
+  foreach(target energy_authorization_fixture test_pearl_energy_runtime_cli_host test_energy_runtime_supervisor)
+    target_link_libraries(${target} PRIVATE canary_native_settings_language)
+  endforeach()
+  add_test(NAME native_energy_authorization_terminal
+    COMMAND ${Python3_EXECUTABLE} -B ${R}/tests/test_native_language_terminal.py
+      $<TARGET_FILE:test_pearl_native_language_cli_host> ${native_language_test_driver}
+      --energy-authorization-settings
+      --energy-runtime-cli $<TARGET_FILE:test_pearl_energy_runtime_cli_host>
+      --energy-runtime-supervisor $<TARGET_FILE:test_energy_runtime_supervisor>
+      --energy-authorization-fixture $<TARGET_FILE:energy_authorization_fixture>
+      --energy-authorization-worker $<TARGET_FILE:energy_authorization_worker_fixture>)
+  set_tests_properties(native_energy_authorization_terminal PROPERTIES TIMEOUT 180)
+  add_test(NAME native_energy_authorization_review
+    COMMAND $<TARGET_FILE:energy_authorization_fixture> --native-review-test)
+  set_tests_properties(native_energy_authorization_review PROPERTIES TIMEOUT 30)
+endif()
 foreach(name cli log devices shutdown fee fee_session stats selftest supervisor gpu_tuning settings display history intent throttle runtime_settings)
   add_test(NAME product_${name} COMMAND $<TARGET_FILE:test_product_${name}> WORKING_DIRECTORY ${R})
 endforeach()

@@ -50,7 +50,7 @@ These leases serialize individual operations, not the lifetime of an active coll
 
 ## Native controls
 
-**S → Electricity → Energy persistence / authorization** and **S → Privacy → Energy persistence / authorization** use the existing ASCII renderer. The injected page has explicit ON/OFF, bounded numeric drafting, full policy/retention review, save, cancel/discard and default-hidden private identities. Q/Ctrl+C stops in every context.
+**S → Electricity → Energy persistence / authorization** and **S → Privacy → Energy persistence / authorization** open the same panel. The optional [Simplified Chinese preview](language-settings.md#simplified-chinese-preview) uses the native UTF-8 renderer. The page has explicit ON/OFF, bounded numeric drafting, full policy and retention review, save, cancel/discard and default-hidden private identities. Q/Ctrl+C stops in every context.
 
 - Arrows select; Enter edits/toggles; V/F2 reviews Save; Enter submits the reviewed request.
 - E reviews Enroll with consent OFF; I reveals selected/private data; Space acknowledges before Enter submits.
@@ -58,6 +58,11 @@ These leases serialize individual operations, not the lifetime of an active coll
 - After an unknown request, F loads; A reviews acknowledgement of the original/current state. No retry is performed.
 - Esc cancels review/edit or offers discard for a dirty draft; D discards local edits. PageUp/PageDown scroll long reviews/private details.
 - Queued and persisted confirmation are distinct. A changed owner revision cancels review, and a changed saved baseline cannot silently rebase an old dirty draft. Enrollment-fixed retention fields are read-only. Saved/effective capture and CLI override are separate labels.
+
+In the Chinese preview, the terminal must deliver each scrolled review before advancing. For enrollment, confirmation
+or unknown-result acknowledgement, press **I** in Review, read to the final row, press **Space** and wait for the
+updated review before pressing **Enter**. Changing terminal size clears that acknowledgement. Enrollment shows the
+exact device list captured when Review started. Unsupported numeric input and a tenth digit leave the draft unchanged.
 
 No key on this page provisions a sampling session. Missing callbacks show unavailable rather than a working switch. Opening this page never reads storage on the renderer thread or saves another page's draft.
 

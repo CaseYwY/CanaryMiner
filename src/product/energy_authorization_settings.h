@@ -7,6 +7,10 @@
 #include "energy_authorization_panel_messages.h"
 #include "energy_authorization_value_messages.h"
 #include "energy_authorization_private_messages.h"
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+#include "language_preferences.h"
+#include "native_review_delivery.h"
+#endif
 namespace om {
 struct EnergyAuthorizationAccess {
     std::function<std::shared_ptr<const EnergyAuthorizationSnapshot>()> snapshot;
@@ -18,11 +22,15 @@ struct EnergyAuthorizationAccess {
 };
 enum class EnergyAuthorizationPanelResult { None,Close,Quit };
 enum class EnergyAuthorizationPage { Browse,Edit,Review,Leave };
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+enum class NativeEnergyAuthorizationNotice { None, InputRejected, OwnerUnavailable, ActionUnavailable };
+#endif
 class EnergyAuthorizationPanel {
    public:
+    using NoticeKey=i18n::EnergyAuthorizationNoticeMessageKey;
     bool visible=false,reveal=false,acknowledged=false,replaceInput=true,ackReview=false,manualScroll=false;
     unsigned field=0;
-    size_t offset=0;
+    mutable size_t offset=0;
     uint64_t submittedTicket=0,submittedGeneration=0;
     EnergyAuthorizationPage page=EnergyAuthorizationPage::Browse;
     EnergyCapturePolicy draftPolicy;
@@ -30,76 +38,175 @@ class EnergyAuthorizationPanel {
     EnergyAuthorizationCommand reviewedCommand;
     std::shared_ptr<const EnergyAuthorizationSnapshot> current,baseline,reviewed;
     std::string message,input;
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+    std::optional<std::string> renderNative(int columns,int rows,ColorLevel color,const EnergyAuthorizationAccess &access,
+                                            const LanguagePreferences &preferences)const;
+    uint64_t nativeReviewFrameMarker()const{return visible?nativeReviewDelivery_.marker():0;}
+    void observeNativeReviewFrame(uint64_t marker,int columns,int rows){nativeReviewDelivery_.observe(marker,columns,rows);}
+    void clearNativeViewport()const{nativeReviewDelivery_.clear();}
+#endif
     void open(std::shared_ptr<const EnergyAuthorizationSnapshot> s={}){
         visible=true;reveal=acknowledged=ackReview=manualScroll=false;field=0;offset=0;submittedTicket=submittedGeneration=0;
-        page=EnergyAuthorizationPage::Browse;message.clear();current=std::move(s);resetDraft();
+        page=EnergyAuthorizationPage::Browse;clearNotice();current=std::move(s);resetDraft();
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+        nativeReviewActive_=nativeNonReviewFrameRequired_=nativeInputRejected_=false;
+        nativeReviewWidth_=nativeReviewRows_=0;
+        clearNativeReview();
+#endif
     }
     bool dirty()const{return baseline&&baseline->reply&&baseline->reply->document&&values(draftPolicy,draftLimits)!=values(baseline->reply->document->policy,baseline->reply->document->limits);}
     void resetDraft(){baseline=current;reviewed.reset();if(current&&current->reply&&current->reply->document){draftPolicy=current->reply->document->policy;draftLimits=current->reply->document->limits;}else{draftPolicy={};draftLimits={};}}
     void update(std::shared_ptr<const EnergyAuthorizationSnapshot> s){
-        using NoticeKey=i18n::EnergyAuthorizationNoticeMessageKey;
         if(page==EnergyAuthorizationPage::Review&&(!s||!reviewed||s->generation!=reviewed->generation||s->revision!=reviewed->revision)){
-            page=EnergyAuthorizationPage::Browse;reviewed.reset();acknowledged=ackReview=false;offset=0;message=i18n::energyAuthorizationNoticeEnglish(NoticeKey::OwnerChanged);}
+            leaveReview();notice(NoticeKey::OwnerChanged);
+        }
         const bool wasDirty=dirty();current=std::move(s);
         if(submittedTicket&&current&&current->generation==submittedGeneration&&!current->pending&&current->lastTicket==submittedTicket){
-            if(current->uncertain)message=i18n::energyAuthorizationNoticeEnglish(NoticeKey::UnknownOutcome);
-            else if(current->reply&&current->reply->status==EnergyAuthorizationStatus::Ok){message=i18n::energyAuthorizationNoticeEnglish(NoticeKey::ConfirmedSaved);resetDraft();}
-            else message="Request not confirmed: "+std::string(current&&current->reply?status(current->reply->status):"helper unavailable")+". Preserve local stores.";
+            if(current->uncertain)notice(NoticeKey::UnknownOutcome);
+            else if(current->reply&&current->reply->status==EnergyAuthorizationStatus::Ok){notice(NoticeKey::ConfirmedSaved);resetDraft();}
+            else {
+                clearNotice();
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+                if(current->reply)nativeResult_=current->reply->status;
+                else nativeSpecialNotice_=NativeEnergyAuthorizationNotice::OwnerUnavailable;
+#endif
+                message="Request not confirmed: "+std::string(current->reply?status(current->reply->status):"helper unavailable")+". Preserve local stores.";
+            }
             submittedTicket=submittedGeneration=0;
-        }else if(!wasDirty&&page!=EnergyAuthorizationPage::Edit&&page!=EnergyAuthorizationPage::Review)resetDraft();
+        }else{
+            if(submittedTicket&&current&&(current->generation!=submittedGeneration||current->lastTicket>submittedTicket)){
+                submittedTicket=submittedGeneration=0;
+                notice(NoticeKey::OwnerChanged);
+            }
+            if(!wasDirty&&page!=EnergyAuthorizationPage::Edit&&page!=EnergyAuthorizationPage::Review)resetDraft();
+        }
     }
-    EnergyAuthorizationPanelResult key(int key,const EnergyAuthorizationAccess &access={}){
+    EnergyAuthorizationPanelResult key(int key,const EnergyAuthorizationAccess &access={},bool nativeReview=false){
         using P=EnergyAuthorizationPage;using A=EnergyAuthorizationAction;
-        using NoticeKey=i18n::EnergyAuthorizationNoticeMessageKey;
         if(key==3||key=='q'||key=='Q')return EnergyAuthorizationPanelResult::Quit;
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+        if(nativeReview&&nativeNonReviewFrameRequired_){
+            if(nativeReviewDelivery_.delivered())nativeNonReviewFrameRequired_=false;
+            else if(key!=27)return EnergyAuthorizationPanelResult::None;
+        }
+#endif
         if(page==P::Leave){if(key=='d'||key=='D'){resetDraft();visible=reveal=false;return EnergyAuthorizationPanelResult::Close;}if(key==27)page=P::Browse;return EnergyAuthorizationPanelResult::None;}
         if(page==P::Edit){
-            if(key==27){page=P::Browse;message=i18n::energyAuthorizationNoticeEnglish(NoticeKey::EditCancelled);}
-            else if(key=='\r'||key=='\n'){uint64_t n=0;if(input.empty()||input.size()>9)message=i18n::energyAuthorizationNoticeEnglish(NoticeKey::InvalidInteger);
-                else{for(char c:input)n=n*10+static_cast<unsigned>(c-'0');setNumber(n);page=P::Browse;message=i18n::energyAuthorizationNoticeEnglish(NoticeKey::DraftOnly);}}
-            else if(key==8||key==127){if(replaceInput)input.clear();else if(!input.empty())input.pop_back();replaceInput=false;}
-            else if(key>='0'&&key<='9'){if(replaceInput)input.clear();replaceInput=false;if(input.size()<9)input+=static_cast<char>(key);}
+            if(key==27){page=P::Browse;notice(NoticeKey::EditCancelled);}
+            else if(key=='\r'||key=='\n'){
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+                if(nativeReview&&nativeInputRejected_)return EnergyAuthorizationPanelResult::None;
+#endif
+                if(input.empty()||input.size()>9)notice(NoticeKey::InvalidInteger);
+                else {
+                    uint64_t n=0;
+                    for(char c:input)n=n*10+static_cast<unsigned>(c-'0');
+                    setNumber(n);page=P::Browse;notice(NoticeKey::DraftOnly);
+                }
+            }
+            else if(key==8||key==127){
+                if(replaceInput)input.clear();else if(!input.empty())input.pop_back();replaceInput=false;
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+                if(nativeReview){nativeInputRejected_=false;clearNotice();}
+#endif
+            }
+            else if(key>='0'&&key<='9'){
+                if(replaceInput)input.clear();
+                replaceInput=false;
+                if(input.size()<9)input+=static_cast<char>(key);
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+                else if(nativeReview)rejectNativeInput();
+#endif
+            }
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+            else if(nativeReview&&key>0&&key<=255)rejectNativeInput();
+#endif
             return EnergyAuthorizationPanelResult::None;
         }
-        if(key=='i'||key=='I'){reveal=!reveal;acknowledged=false;offset=0;return EnergyAuthorizationPanelResult::None;}
+        if(key=='i'||key=='I'){
+            reveal=!reveal;acknowledged=false;offset=0;
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+            if(nativeReview){
+                clearNativeReview();
+                // Start a revealed review before its first physical row.
+                if(page==P::Review)clearNotice();
+            }
+#endif
+            return EnergyAuthorizationPanelResult::None;
+        }
         if(page==P::Review){
-            if(key==27){page=P::Browse;reviewed.reset();acknowledged=ackReview=false;offset=0;message=i18n::energyAuthorizationNoticeEnglish(NoticeKey::ReviewCancelled);}
-            else if(key==' ')acknowledged=reveal?!acknowledged:false;
-            else if(key=='\r'||key=='\n'||key==kKeyF2){
+            if(key==27){leaveReview();notice(NoticeKey::ReviewCancelled);}
+            else if(key==' '){
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+                if(nativeReview){
+                    if((ackReview||reviewedCommand.action!=A::Save)&&reveal&&reviewed&&deliveredReviewEnd()){
+                        acknowledged=!nativePrivateAcknowledged();
+                        nativeAckColumns_=acknowledged?nativeReviewWidth_:0;
+                        nativeAckRows_=acknowledged?nativeReviewRows_:0;
+                        clearNativeViewport();
+                        clearNotice();
+                    }
+                }else
+#endif
+                acknowledged=reveal?!acknowledged:false;
+            }
+            else if(key=='\r'||key=='\n'||(key==kKeyF2&&!nativeReview)){
                 const bool privateReview=ackReview||reviewedCommand.action!=A::Save;
-                if(privateReview&&(!reveal||!acknowledged))message=i18n::energyAuthorizationNoticeEnglish(NoticeKey::NeedRevealAck);
-                else if(!reviewed)message=i18n::energyAuthorizationNoticeEnglish(NoticeKey::ReviewUnavailable);
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+                if(nativeReview){
+                    if(privateReview&&(!reveal||!nativePrivateAcknowledged())){
+                        notice(NoticeKey::NeedRevealAck);
+                        return EnergyAuthorizationPanelResult::None;
+                    }
+                    if(!deliveredReviewEnd())return EnergyAuthorizationPanelResult::None;
+                }
+#endif
+                if(privateReview&&(!reveal||!acknowledged))notice(NoticeKey::NeedRevealAck);
+                else if(!reviewed)notice(NoticeKey::ReviewUnavailable);
                 else{
                     const auto result=ackReview?(access.acknowledge?access.acknowledge(reviewed->generation,reviewed->revision):EnergyHistoryAdmission::NotReady):
                         (access.submit?access.submit(reviewed->generation,reviewed->revision,reviewedCommand):EnergyHistoryAdmission::NotReady);
                     if(result==EnergyHistoryAdmission::Queued&&!ackReview){submittedTicket=reviewed->lastTicket+1;submittedGeneration=reviewed->generation;}
-                    message=i18n::energyAuthorizationNoticeEnglish(result==EnergyHistoryAdmission::Queued?(ackReview?NoticeKey::InspectionAck:NoticeKey::Queued):NoticeKey::ReviewChanged);
-                    page=P::Browse;reviewed.reset();acknowledged=ackReview=false;offset=0;
+                    notice(result==EnergyHistoryAdmission::Queued?(ackReview?NoticeKey::InspectionAck:NoticeKey::Queued):NoticeKey::ReviewChanged);
+                    leaveReview();
                 }
-            }else scroll(key);
+            }else {
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+                if(nativeReview)scrollNativeReview(key);else
+#endif
+                scroll(key);
+            }
             return EnergyAuthorizationPanelResult::None;
         }
         if(key==27){if(dirty())page=P::Leave;else{visible=reveal=false;return EnergyAuthorizationPanelResult::Close;}}
-        else if(key=='d'||key=='D'){resetDraft();message=i18n::energyAuthorizationNoticeEnglish(NoticeKey::DraftDiscarded);}
+        else if(key=='d'||key=='D'){resetDraft();notice(NoticeKey::DraftDiscarded);}
         else if(key=='f'||key=='F'){
-            if(dirty())message=i18n::energyAuthorizationNoticeEnglish(NoticeKey::DiscardBeforeInspect);
+            if(dirty())notice(NoticeKey::DiscardBeforeInspect);
             else if(current&&access.submit){EnergyAuthorizationCommand c;c.action=!current->uncertain&&current->reply&&current->reply->document&&current->reply->document->enrollment==EnergyEnrollment::Pending?A::Inspect:A::Load;
-                const auto result=access.submit(current->generation,current->revision,c);message=i18n::energyAuthorizationNoticeEnglish(result==EnergyHistoryAdmission::Queued?NoticeKey::InspectionQueued:NoticeKey::InspectionUnavailable);}
-        }else if(key=='v'||key=='V'||key==kKeyF2)review(A::Save,access);
-        else if(key=='e'||key=='E')review(A::Enroll,access);
-        else if(key=='c'||key=='C')review(A::Confirm,access);
+                const auto result=access.submit(current->generation,current->revision,c);notice(result==EnergyHistoryAdmission::Queued?NoticeKey::InspectionQueued:NoticeKey::InspectionUnavailable);}
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+            else if(nativeReview)notice(NoticeKey::InspectionUnavailable);
+#endif
+        }else if(key=='v'||key=='V'||key==kKeyF2)review(A::Save,access,nativeReview);
+        else if(key=='e'||key=='E')review(A::Enroll,access,nativeReview);
+        else if(key=='c'||key=='C')review(A::Confirm,access,nativeReview);
         else if(key=='a'||key=='A'){
-            if(current&&current->uncertain&&current->inspectionAvailable&&access.acknowledge){reviewed=current;ackReview=true;page=P::Review;offset=0;acknowledged=false;}
-            else message=i18n::energyAuthorizationNoticeEnglish(NoticeKey::NoUnknown);
+            if(current&&current->uncertain&&current->inspectionAvailable&&access.acknowledge){reviewed=current;beginReview(true,nativeReview);}
+            else notice(NoticeKey::NoUnknown);
         }else if(key==kKeyUp||key==kKeyDown){field=(field+(key==kKeyDown?1:13))%14;offset=field;manualScroll=false;}
         else if(key==kKeyPageUp||key==kKeyPageDown){manualScroll=true;scroll(key);}
         else if(key=='\r'||key=='\n'||key==' '){
-            if(!editable())message=i18n::energyAuthorizationNoticeEnglish(NoticeKey::NoEditable);
-            else if(field>=6&&baseline->reply->document->enrollment!=EnergyEnrollment::None)message=i18n::energyAuthorizationNoticeEnglish(NoticeKey::RetentionFixed);
+            if(!editable())notice(NoticeKey::NoEditable);
+            else if(field>=6&&baseline->reply->document->enrollment!=EnergyEnrollment::None)notice(NoticeKey::RetentionFixed);
             else if(field==0)draftPolicy.persistenceAuthorized=!draftPolicy.persistenceAuthorized;
             else if(field==11){if(draftLimits.compaction)draftLimits.compaction.reset();else draftLimits.compaction=EnergyCompactionPolicy{};}
-            else if(field>=12&&!draftLimits.compaction)message=i18n::energyAuthorizationNoticeEnglish(NoticeKey::NeedCompaction);
-            else{page=P::Edit;input=std::to_string(numbers()[field]);replaceInput=true;}
+            else if(field>=12&&!draftLimits.compaction)notice(NoticeKey::NeedCompaction);
+            else {
+                page=P::Edit;input=std::to_string(numbers()[field]);replaceInput=true;
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+                if(nativeReview){nativeInputRejected_=false;clearNotice();}
+#endif
+            }
         }
         return EnergyAuthorizationPanelResult::None;
     }
@@ -139,7 +246,8 @@ class EnergyAuthorizationPanel {
         if(!reveal)out.push_back(i18n::energyAuthorizationPanelEnglish(PanelKey::PrivateHidden));
         else{
             using PrivateKey=i18n::EnergyAuthorizationPrivateMessageKey;
-            const auto &ids=ackReview&&current->uncertain?current->uncertain->devices:access.selectedDevices;
+            const auto &ids=ackReview&&current->uncertain?current->uncertain->devices:
+                page==P::Review&&reviewedCommand.action==EnergyAuthorizationAction::Enroll?reviewedCommand.devices:access.selectedDevices;
             for(size_t i=0;i<ids.size()&&i<64;++i)out.push_back(privateIdentityLine(PrivateKey::SelectedUuid,PrivateKey::SelectedUuidEmpty,ids[i],{{"position",std::to_string(i+1)}}));
             if(doc&&doc->enrollment!=EnergyEnrollment::None){out.push_back(privateIdentityLine(PrivateKey::Namespace,PrivateKey::NamespaceEmpty,doc->privateNamespace));out.push_back(privateIdentityLine(PrivateKey::Scope,PrivateKey::ScopeEmpty,doc->binding.evidence.scope));
                 out.push_back(i18n::energyAuthorizationPrivateEnglish(PrivateKey::HistoryBegin,{{"instant",std::to_string(doc->binding.historyBeginUtcMs)}}));out.push_back(privateIdentityLine(PrivateKey::LastSession,PrivateKey::LastSessionEmpty,doc->lastSessionId));
@@ -168,21 +276,103 @@ class EnergyAuthorizationPanel {
         return out;
     }
    private:
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+    mutable NativeReviewDelivery nativeReviewDelivery_{NativeReviewDomain::EnergyAuthorization};
+    mutable unsigned reviewMaximum_=0;
+    mutable int nativeReviewWidth_=0,nativeReviewRows_=0;
+    mutable int nativeAckColumns_=0,nativeAckRows_=0;
+    bool nativeReviewActive_=false,nativeNonReviewFrameRequired_=false,nativeInputRejected_=false;
+    std::optional<NoticeKey> nativeNotice_;
+    std::optional<EnergyAuthorizationStatus> nativeResult_;
+    NativeEnergyAuthorizationNotice nativeSpecialNotice_=NativeEnergyAuthorizationNotice::None;
+
+    bool nativePrivateAcknowledged()const{
+        return acknowledged&&nativeAckColumns_>0&&nativeAckColumns_==nativeReviewWidth_&&nativeAckRows_==nativeReviewRows_;
+    }
+    void setNativeReviewGeometry(int columns,int rows)const{
+        if(nativeReviewWidth_!=columns)offset=0;
+        if(nativeReviewWidth_!=columns||nativeReviewRows_!=rows)nativeAckColumns_=nativeAckRows_=0;
+        nativeReviewWidth_=columns;nativeReviewRows_=rows;
+    }
+    bool deliveredReviewEnd()const{return nativeReviewDelivery_.canSave(static_cast<unsigned>(offset));}
+    void clearNativeReview(){
+        clearNativeViewport();
+        nativeAckColumns_=nativeAckRows_=0;
+        reviewMaximum_=0;
+    }
+    void rejectNativeInput(){
+        nativeInputRejected_=true;
+        notice(NoticeKey::InvalidInteger);
+        nativeSpecialNotice_=NativeEnergyAuthorizationNotice::InputRejected;
+    }
+    void scrollNativeReview(int key){
+        if(!nativeReviewDelivery_.delivered())return;
+        const auto before=offset;
+        if(key==kKeyUp||key==kKeyPageUp){if(offset)--offset;}
+        else if(key==kKeyDown||key==kKeyPageDown)offset=(std::min)(static_cast<size_t>(reviewMaximum_),offset+1);
+        // Even several queued input events can advance only one rendered row.
+        if(before!=offset)clearNativeViewport();
+    }
+#endif
+    void clearNotice(){
+        message.clear();
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+        nativeNotice_.reset();nativeResult_.reset();nativeSpecialNotice_=NativeEnergyAuthorizationNotice::None;
+#endif
+    }
+    void notice(NoticeKey key){
+        clearNotice();
+        message=i18n::energyAuthorizationNoticeEnglish(key);
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+        nativeNotice_=key;
+#endif
+    }
+    void beginReview(bool inspection,[[maybe_unused]] bool nativeReview){
+        page=EnergyAuthorizationPage::Review;offset=0;acknowledged=false;ackReview=inspection;
+        if(!inspection)clearNotice();
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+        nativeReviewActive_=nativeReview;
+        if(nativeReview){
+            reveal=false;
+            clearNativeReview();
+            clearNotice();
+        }
+#endif
+    }
+    void leaveReview(){
+        page=EnergyAuthorizationPage::Browse;reviewed.reset();acknowledged=ackReview=false;offset=0;
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+        if(nativeReviewActive_){
+            reveal=false;
+            nativeReviewActive_=false;
+            // Input stamped for the earlier review must not operate on a new
+            // owner view or reveal its private data.
+            nativeNonReviewFrameRequired_=true;
+            clearNativeReview();
+        }
+#endif
+    }
     bool editable()const{return current&&baseline&&current->reply&&baseline->reply&&baseline->reply->document&&current->reply->token==baseline->reply->token&&!current->pending&&!current->uncertain&&current->state==EnergyAuthorizationOwnerState::Ready;}
-    void review(EnergyAuthorizationAction action,const EnergyAuthorizationAccess &access){
-        using NoticeKey=i18n::EnergyAuthorizationNoticeMessageKey;
-        if(!editable()||!access.submit){message=i18n::energyAuthorizationNoticeEnglish(NoticeKey::BaselineUnavailable);return;}
+    void review(EnergyAuthorizationAction action,const EnergyAuthorizationAccess &access,bool nativeReview){
+        if(!editable()){notice(NoticeKey::BaselineUnavailable);return;}
+        if(!access.submit){
+            notice(NoticeKey::BaselineUnavailable);
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+            if(nativeReview)nativeSpecialNotice_=NativeEnergyAuthorizationNotice::ActionUnavailable;
+#endif
+            return;
+        }
         const auto &d=*baseline->reply->document;
         if(action==EnergyAuthorizationAction::Enroll){
             bool bounded=!access.selectedDevices.empty()&&access.selectedDevices.size()<=64;
             if(bounded)for(const auto &id:access.selectedDevices)if(id.size()!=40)bounded=false;
-            if(d.enrollment!=EnergyEnrollment::None||!bounded){message=i18n::energyAuthorizationNoticeEnglish(NoticeKey::EnrollmentRequired);return;}
+            if(d.enrollment!=EnergyEnrollment::None||!bounded){notice(NoticeKey::EnrollmentRequired);return;}
         }
-        if(action==EnergyAuthorizationAction::Confirm&&(d.enrollment!=EnergyEnrollment::Pending||!current->reply->emptyStoreVerified)){message=i18n::energyAuthorizationNoticeEnglish(NoticeKey::PendingInspectRequired);return;}
+        if(action==EnergyAuthorizationAction::Confirm&&(d.enrollment!=EnergyEnrollment::Pending||!current->reply->emptyStoreVerified)){notice(NoticeKey::PendingInspectRequired);return;}
         reviewed=current;reviewedCommand={};reviewedCommand.action=action;
         if(action==EnergyAuthorizationAction::Save||action==EnergyAuthorizationAction::Enroll){reviewedCommand.policy=draftPolicy;reviewedCommand.limits=draftLimits;}
         if(action==EnergyAuthorizationAction::Enroll){reviewedCommand.policy.persistenceAuthorized=false;reviewedCommand.devices=access.selectedDevices;}
-        page=EnergyAuthorizationPage::Review;offset=0;acknowledged=ackReview=false;message.clear();
+        beginReview(false,nativeReview);
     }
     void scroll(int key){if(key==kKeyUp||key==kKeyPageUp){const size_t step=key==kKeyUp?1:5;offset=offset>step?offset-step:0;}
         else if(key==kKeyDown||key==kKeyPageDown)offset=(std::min)(size_t(2048),offset+(key==kKeyDown?1:5));}
@@ -202,7 +392,8 @@ class EnergyAuthorizationPanel {
         const auto display=safe(identity);if(!display.empty())arguments.emplace_back("identity",display);
         return i18n::energyAuthorizationPrivateEnglish(display.empty()?empty:key,arguments);
     }
-    static std::string status(EnergyAuthorizationStatus s){using Key=i18n::EnergyAuthorizationValueMessageKey;auto key=Key::StatusUnknown;
-        switch(s){case EnergyAuthorizationStatus::Ok:key=Key::StatusOk;break;case EnergyAuthorizationStatus::Missing:key=Key::StatusMissing;break;case EnergyAuthorizationStatus::Invalid:key=Key::StatusInvalid;break;case EnergyAuthorizationStatus::Conflict:key=Key::StatusConflict;break;case EnergyAuthorizationStatus::Storage:key=Key::StatusStorage;break;case EnergyAuthorizationStatus::Clock:key=Key::StatusClock;break;case EnergyAuthorizationStatus::Selection:key=Key::StatusSelection;break;case EnergyAuthorizationStatus::Disabled:key=Key::StatusDisabled;break;case EnergyAuthorizationStatus::NeedsReview:key=Key::StatusNeedsReview;break;case EnergyAuthorizationStatus::Entropy:key=Key::StatusEntropy;break;}return i18n::energyAuthorizationValueEnglish(key);}
+    static i18n::EnergyAuthorizationValueMessageKey statusKey(EnergyAuthorizationStatus s){using Key=i18n::EnergyAuthorizationValueMessageKey;
+        switch(s){case EnergyAuthorizationStatus::Ok:return Key::StatusOk;case EnergyAuthorizationStatus::Missing:return Key::StatusMissing;case EnergyAuthorizationStatus::Invalid:return Key::StatusInvalid;case EnergyAuthorizationStatus::Conflict:return Key::StatusConflict;case EnergyAuthorizationStatus::Storage:return Key::StatusStorage;case EnergyAuthorizationStatus::Clock:return Key::StatusClock;case EnergyAuthorizationStatus::Selection:return Key::StatusSelection;case EnergyAuthorizationStatus::Disabled:return Key::StatusDisabled;case EnergyAuthorizationStatus::NeedsReview:return Key::StatusNeedsReview;case EnergyAuthorizationStatus::Entropy:return Key::StatusEntropy;}return Key::StatusUnknown;}
+    static std::string status(EnergyAuthorizationStatus s){return i18n::energyAuthorizationValueEnglish(statusKey(s));}
 };
 } // namespace om

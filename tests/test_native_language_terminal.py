@@ -5,6 +5,7 @@ Pass --supervisor with the optional synthetic Dashboard fixture binary.
 Pass --rejecting-preferences-helper with the optional typed save-refusal fixture.
 Use --manual-reference-settings for the offline price reference workflow.
 Use --electricity-settings for the session-energy and local tariff workflow.
+Use --energy-authorization-settings for the persistence authorization workflow.
 The test uses private configuration and state without any external market or energy providers.
 """
 
@@ -70,6 +71,18 @@ ZH_ELECTRICITY_END = "[电费审阅结束]"
 ZH_ELECTRICITY_WAIT = "滚至末尾后保存。"
 ZH_ELECTRICITY_SAVED = "已保存。供下次明确启动时使用。"
 ZH_ELECTRICITY_DASHBOARD = "会话 GPU 板卡耗电量与申报电费参考"
+EN_AUTHORIZATION = "Energy persistence / independent authorization"
+ZH_AUTHORIZATION = "能耗持久化／独立授权"
+ZH_AUTHORIZATION_OFF = "持久保存板卡能耗历史：关闭"
+ZH_AUTHORIZATION_ON = "持久保存板卡能耗历史：开启"
+ZH_AUTHORIZATION_FROZEN = "当前采集：冻结的活动计划"
+ZH_AUTHORIZATION_INACTIVE = "当前采集：未活动"
+ZH_AUTHORIZATION_END = "[授权审阅结束]"
+ZH_AUTHORIZATION_SUBMIT = "[Enter] 提交"
+ZH_AUTHORIZATION_ACKNOWLEDGE = "[Space] 确认"
+ZH_AUTHORIZATION_SAVED = "已 CONFIRMED 保存"
+AUTHORIZATION_UUID = "GPU-aaaaaaaa-0000-0000-0000-000000000001"
+AUTHORIZATION_OTHER_UUID = "GPU-bbbbbbbb-0000-0000-0000-000000000002"
 EN_POOL = "Pools / TLS declarations"
 ZH_POOL = "矿池 / TLS 声明"
 ZH_POOL_REVIEW = "仅审阅 pool-security-preferences.json"
@@ -234,12 +247,14 @@ class WindowsConPty:
 
 
 class Session:
-    def __init__(self, cli, driver, config, flags=(), columns=100, rows=36, locale="C.UTF-8", supervisor=None):
+    def __init__(self, cli, driver, config, flags=(), columns=100, rows=36, locale="C.UTF-8", supervisor=None,
+                 command=None):
         self.supervised = supervisor is not None
-        if self.supervised:
-            command = [supervisor, "--native-language-dashboard-test", "state", *flags]
-        else:
-            command = [cli, "settings", "--config", config, "--no-market", "--no-energy", *flags]
+        if command is None:
+            if self.supervised:
+                command = [supervisor, "--native-language-dashboard-test", "state", *flags]
+            else:
+                command = [cli, "settings", "--config", config, "--no-market", "--no-energy", *flags]
         environment = dict(os.environ, NO_COLOR="1", TERM="xterm-256color", LC_ALL=locale)
         options = (command, columns, rows, environment, config.parent)
         self.terminal = WindowsConPty(driver, *options) if driver else LinuxPty(*options)
@@ -1577,6 +1592,285 @@ def electricity_settings(cli, driver=None, supervisor=None):
     print(f"{terminal}: localized electricity, exact tariff and UTC, review, receipts, ASCII fallback{running} passed")
 
 
+def energy_authorization_config(directory):
+    config, language = make_config(directory)
+    document = json.loads(config.read_bytes())
+    document["devices"] = [AUTHORIZATION_UUID]
+    config.write_text(json.dumps(document), encoding="utf-8")
+    language.write_text(json.dumps({
+        "schema_version": 1, "language": "zh-Hans", "formatting_locale": "en", "digits": "latin",
+        "text_order": "logical", "direction": "auto", "ambiguous_cells": 1, "emoji_cells": 2, "grouping": True,
+    }) + "\n", encoding="ascii")
+    return config, language
+
+
+def open_energy_authorization(session, *, privacy=False, chinese=True):
+    session.until("CanaryMiner /", "设置" if chinese else "Settings")
+    if privacy:
+        session.send(LEFT * 3 + b"\t" + DOWN * 4)
+    else:
+        session.send(RIGHT * 2 + b"\t" + DOWN * 3)
+    if chinese:
+        session.until("能耗持久化", "授权", "[Enter]", join_rows=True)
+    else:
+        session.until("Energy persistence / authorization [Enter]", join_rows=True)
+    session.send(b"\r")
+    session.until(ZH_AUTHORIZATION if chinese else EN_AUTHORIZATION, join_rows=True)
+
+
+def authorization_document(path, *, enrolled, enabled):
+    raw = path.read_bytes()
+    record = json.loads(raw)
+    assert record[0] == "CMEP1" and record[5] == enrolled and record[3][0] is enabled
+    assert b"GPU-" not in raw
+    return record
+
+
+def authorization_screen_text(screen):
+    return "".join(line.strip() for line in screen.splitlines())
+
+
+def authorization_review_end(session, screen, *, columns=None, rows=None):
+    seen = []
+    for _ in range(256):
+        if columns is not None:
+            assert_fits(screen, columns, rows)
+        seen.append(screen)
+        if ZH_AUTHORIZATION_END in authorization_screen_text(screen):
+            return screen, seen
+        session.send(DOWN)
+        screen = session.until(changed_from=screen)
+    raise AssertionError("Energy authorization Review never reached its delivered final screen")
+
+
+def private_authorization_review(session, action, title, *, expected_absent=None):
+    session.send(action)
+    hidden = session.until(title, join_rows=True)
+    assert AUTHORIZATION_UUID not in hidden and AUTHORIZATION_OTHER_UUID not in hidden
+    session.send(b"i")
+    first = session.until(changed_from=hidden, missing=("[I] 显示私密",), join_rows=True)
+    final, _ = authorization_review_end(session, first)
+    assert ZH_AUTHORIZATION_ACKNOWLEDGE in authorization_screen_text(final), final
+    assert ZH_AUTHORIZATION_SUBMIT not in authorization_screen_text(final), final
+    if expected_absent is not None:
+        assert not expected_absent.exists()
+    session.send(b" ")
+    session.until(ZH_AUTHORIZATION_END, ZH_AUTHORIZATION_SUBMIT, changed_from=final, join_rows=True)
+    session.send(b"\r")
+
+
+def check_energy_authorization_default_off(cli, driver, root):
+    config, language = energy_authorization_config(root / "default-off")
+    for privacy in (False, True):
+        with Session(cli, driver, config, columns=116, rows=50) as session:
+            open_energy_authorization(session, privacy=privacy)
+            session.until("未提供授权辅助进程所有者", missing=(AUTHORIZATION_UUID, ZH_AUTHORIZATION_SUBMIT))
+            session.quit()
+    with Session(cli, driver, config, ("--ascii-ui",), columns=116, rows=50) as session:
+        open_energy_authorization(session, privacy=True, chinese=False)
+        session.until("no authorization helper owner supplied", missing=(AUTHORIZATION_UUID,))
+        session.quit(ascii_only=True)
+    assert {item.name for item in language.parent.iterdir()} == {language.name}
+
+
+def check_energy_authorization_enabled(cli, driver, root, *, supervisor=None):
+    config, language = energy_authorization_config(root / "native authorization")
+    state = language.parent
+    file = state / "energy-persistence.json"
+    original_config, original_language = config.read_bytes(), language.read_bytes()
+    command = [cli, "settings", "--config", config, "--no-market"]
+
+    with Session(cli, driver, config, columns=116, rows=52, command=command) as session:
+        open_energy_authorization(session, privacy=True)
+        session.until(ZH_AUTHORIZATION_OFF, ZH_AUTHORIZATION_INACTIVE, "缺失／禁用默认值", missing=(AUTHORIZATION_UUID,))
+        session.send(DOWN + b"\r")
+        session.until("选取间隔", "1000_")
+        for rejected in (b"x2000", b"6000000000"):
+            session.send(rejected + b"\r")
+            session.until("输入有界整数", "选取间隔", join_rows=True)
+            assert not file.exists()
+            session.send(ESCAPE)
+            session.until("选取间隔 ms [500..60000]：1000", join_rows=True)
+            session.send(b"\r")
+            session.until("1000_")
+        session.send(b"2000\r")
+        session.until("选取间隔 ms [500..60000]：2000", join_rows=True)
+        session.send(b"v")
+        frame = session.until("REVIEW SAVE", join_rows=True)
+        final, _ = authorization_review_end(session, frame)
+        assert ZH_AUTHORIZATION_SUBMIT in authorization_screen_text(final)
+        session.send(ESCAPE)
+        session.until("审阅已取消", join_rows=True)
+        assert not file.exists()
+        session.quit()
+
+    columns, rows = 20, 18
+    with Session(cli, driver, config, columns=columns, rows=rows, command=command) as session:
+        open_energy_authorization(session)
+        session.until(ZH_AUTHORIZATION_OFF, join_rows=True)
+        session.send(b"e")
+        hidden = session.until("REVIEW ENROLLMENT", join_rows=True)
+        assert AUTHORIZATION_UUID[:12] not in hidden
+        session.send(b" \r")
+        hidden = session.until("REVIEW ENROLLMENT", "[I] 显示私密", missing=(ZH_AUTHORIZATION_SUBMIT,),
+                               join_rows=True)
+        assert not file.exists()
+        session.send(b"i")
+        first = session.until(changed_from=hidden, missing=("[I] 显示私密", ZH_AUTHORIZATION_SUBMIT), join_rows=True)
+        session.send(b" \r")
+        assert ZH_AUTHORIZATION_END not in authorization_screen_text(first)
+        final, screens = authorization_review_end(session, first, columns=columns, rows=rows)
+        fragments = {}
+        for frame in screens:
+            for fragment in exact_plan_fragments(frame):
+                if fragment and fragment in AUTHORIZATION_UUID:
+                    fragments[AUTHORIZATION_UUID.index(fragment)] = fragment
+        assert "".join(part for _, part in sorted(fragments.items())) == AUTHORIZATION_UUID
+        assert ZH_AUTHORIZATION_SUBMIT not in authorization_screen_text(final) and not file.exists()
+        session.send(b"\r")
+        session.until(ZH_AUTHORIZATION_END, ZH_AUTHORIZATION_ACKNOWLEDGE, missing=(ZH_AUTHORIZATION_SUBMIT,),
+                      join_rows=True)
+        assert not file.exists()
+        session.send(b" ")
+        session.until(ZH_AUTHORIZATION_END, ZH_AUTHORIZATION_SUBMIT, changed_from=final, join_rows=True)
+        session.send(b"\r")
+        session.until(ZH_AUTHORIZATION_SAVED, join_rows=True)
+        registered = authorization_document(file, enrolled=2, enabled=False)
+        assert registered[8] == ""
+        assert (state / ("energy-history." + registered[6] + ".db")).is_file()
+        assert not (state / "energy-persistence.json.collector.lock").exists()
+        session.quit(chinese_ui=False)
+
+    with Session(cli, driver, config, columns=116, rows=52, command=command) as session:
+        open_energy_authorization(session, privacy=True)
+        session.until(ZH_AUTHORIZATION_OFF, ZH_AUTHORIZATION_INACTIVE,
+                      missing=(AUTHORIZATION_UUID, registered[6], registered[7][3]))
+        enrolled = file.read_bytes()
+        session.send(b" ")
+        session.until(ZH_AUTHORIZATION_ON)
+        session.send(b"v")
+        final, _ = authorization_review_end(session, session.until("REVIEW SAVE"))
+        assert ZH_AUTHORIZATION_SUBMIT in authorization_screen_text(final)
+        assert file.read_bytes() == enrolled
+        session.send(b"\r")
+        session.until(ZH_AUTHORIZATION_SAVED, ZH_AUTHORIZATION_INACTIVE)
+        saved = authorization_document(file, enrolled=2, enabled=True)
+        assert saved[6:8] == registered[6:8] and saved[8] == ""
+        session.quit()
+
+    saved_bytes = file.read_bytes()
+    with Session(cli, driver, config, columns=116, rows=52, command=[*command, "--ascii-ui", "--no-energy"]) as session:
+        open_energy_authorization(session, chinese=False)
+        session.until("Persist board-energy history: ON", "--no-energy overrides provisioning")
+        session.quit(ascii_only=True)
+    with Session(cli, driver, config, columns=116, rows=52, command=[*command, "--no-energy"]) as session:
+        open_energy_authorization(session)
+        session.until("--no-energy", ZH_AUTHORIZATION_ON, ZH_AUTHORIZATION_INACTIVE,
+                      missing=(AUTHORIZATION_UUID, registered[6]))
+        session.quit()
+    assert file.read_bytes() == saved_bytes
+    assert original_config == config.read_bytes() and original_language == language.read_bytes()
+    assert not (state / "ui-preferences.json").exists()
+    if supervisor is not None:
+        check_energy_authorization_running(cli, driver, supervisor, config, file)
+
+    corrupt_config, corrupt_language = energy_authorization_config(root / "corrupt")
+    corrupt = corrupt_language.parent / "energy-persistence.json"
+    invalid_bytes = b'["CMEP1","synthetic broken state"]'
+    corrupt.write_bytes(invalid_bytes)
+    with Session(cli, driver, corrupt_config, columns=116, rows=52,
+                 command=[cli, "settings", "--config", corrupt_config, "--no-market"]) as session:
+        open_energy_authorization(session)
+        session.until("最后结果：存储不可用", missing=("synthetic broken state", AUTHORIZATION_UUID))
+        session.send(b"e")
+        session.until("已保存基线不可用或已变化", missing=(ZH_AUTHORIZATION_SUBMIT,), join_rows=True)
+        session.quit()
+    assert corrupt.read_bytes() == invalid_bytes
+    assert not list(corrupt.parent.glob("energy-history.*.db"))
+
+
+def check_energy_authorization_running(cli, driver, supervisor, config, file):
+    start_path = file.parent / "fixture-worker-starts.txt"
+    command = [supervisor, "--energy-runtime-session-test", file.parent]
+    session_ids = []
+    for active, requested in ((True, False), (False, True), (True, True)):
+        started_before = start_path.read_bytes() if start_path.exists() else b""
+        capture = ZH_AUTHORIZATION_FROZEN if active else ZH_AUTHORIZATION_INACTIVE
+        initial = ZH_AUTHORIZATION_ON if active else ZH_AUTHORIZATION_OFF
+        with Session(cli, driver, config, columns=116, rows=52, supervisor=supervisor, command=command) as session:
+            session.until(ZH_DASHBOARD_SETTINGS)
+            session.send(b"s")
+            open_energy_authorization(session, privacy=True)
+            frame = session.until(capture, initial, "IDLE")
+            document = authorization_document(file, enrolled=2, enabled=active)
+            starts = start_path.read_bytes()
+            assert len(starts.splitlines()) == len(started_before.splitlines()) + 1
+            session_id = document[8]
+            assert session_id and session_id not in frame and document[6] not in frame
+            if requested != active:
+                session.send(b" ")
+                session.until(ZH_AUTHORIZATION_ON if requested else ZH_AUTHORIZATION_OFF, capture)
+                session.send(b"v")
+                final, _ = authorization_review_end(session, session.until("REVIEW SAVE"))
+                assert ZH_AUTHORIZATION_SUBMIT in authorization_screen_text(final)
+                session.send(b"\r")
+                session.until(ZH_AUTHORIZATION_SAVED, capture)
+                saved = authorization_document(file, enrolled=2, enabled=requested)
+                assert saved[8] == session_id and saved[6:8] == document[6:8]
+            assert start_path.read_bytes() == starts
+            session.quit()
+        session_ids.append(session_id)
+    assert session_ids[0] == session_ids[1] != session_ids[2]
+
+
+def check_energy_authorization_uncertain(cli, driver, fixture, worker, root):
+    config, language = energy_authorization_config(root / "unknown enrollment")
+    state = language.parent
+    file = state / "fixture-exit-created.json"
+    command = [fixture, worker, state, "--unknown-enroll"]
+    with Session(cli, driver, config, columns=116, rows=56, command=command) as session:
+        open_energy_authorization(session)
+        session.until(ZH_AUTHORIZATION_OFF, "缺失／禁用默认值")
+        private_authorization_review(session, b"e", "REVIEW ENROLLMENT", expected_absent=file)
+        session.until("结果 UNKNOWN", missing=(ZH_AUTHORIZATION_SAVED, AUTHORIZATION_UUID, AUTHORIZATION_OTHER_UUID))
+        stored_bytes = file.read_bytes()
+        pending = authorization_document(file, enrolled=1, enabled=False)
+        assert (state / ("energy-history." + pending[6] + ".db")).is_file()
+        session.send(b"a")
+        session.until("没有已检查的未知请求可确认", missing=("REVIEW INSPECTION",))
+        session.send(b"f")
+        session.until("检查已 QUEUED", "登记：PENDING", "IDLE", missing=(pending[6], pending[7][3]))
+        private_authorization_review(session, b"a", "REVIEW INSPECTION")
+        session.until("已确认检查", missing=(ZH_AUTHORIZATION_SAVED, AUTHORIZATION_UUID))
+        assert file.read_bytes() == stored_bytes
+        session.send(b"c")
+        session.until("确认前必须用 F 检查", missing=("REVIEW CONFIRM",))
+        session.send(b"f")
+        session.until("检查已 QUEUED", "IDLE", "最后结果：正常", missing=(pending[6], AUTHORIZATION_UUID))
+        private_authorization_review(session, b"c", "REVIEW CONFIRM")
+        session.until(ZH_AUTHORIZATION_SAVED, ZH_AUTHORIZATION_OFF)
+        confirmed = authorization_document(file, enrolled=2, enabled=False)
+        assert confirmed[6:8] == pending[6:8] and confirmed[8] == ""
+        session.quit()
+
+
+def energy_authorization_settings(cli, driver=None, *, runtime=None, runtime_supervisor=None, fixture=None,
+                                  worker=None, installed_runtime=False):
+    with tempfile.TemporaryDirectory(prefix="canary-energy-authorization-") as temporary:
+        root = Path(temporary)
+        if not installed_runtime:
+            check_energy_authorization_default_off(cli, driver, root)
+        if runtime or installed_runtime:
+            check_energy_authorization_enabled(runtime or cli, driver, root, supervisor=runtime_supervisor)
+        if fixture and worker:
+            check_energy_authorization_uncertain(cli, driver, fixture, worker, root)
+    terminal = "Windows ConPTY" if driver else "Linux PTY"
+    if runtime or installed_runtime:
+        print(f"{terminal}: localized energy authorization, private review, helper receipts, ASCII fallback passed")
+    else:
+        print(f"{terminal}: localized energy authorization default-off and ASCII fallback passed")
+
+
 def pool_rule(mode="unchanged", tls="", tcp="", consent=False):
     return {"mode": mode, "tls_url": tls, "plaintext_url": tcp, "plaintext_consent": consent}
 
@@ -2170,10 +2464,16 @@ if __name__ == "__main__":
         parser.add_argument("driver", type=Path)
     parser.add_argument("--supervisor", type=Path)
     parser.add_argument("--rejecting-preferences-helper", type=Path)
+    parser.add_argument("--energy-runtime-cli", type=Path)
+    parser.add_argument("--energy-runtime-supervisor", type=Path)
+    parser.add_argument("--energy-authorization-fixture", type=Path)
+    parser.add_argument("--energy-authorization-worker", type=Path)
+    parser.add_argument("--installed-energy-runtime", action="store_true")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--runtime-settings", action="store_true")
     mode.add_argument("--manual-reference-settings", action="store_true")
     mode.add_argument("--electricity-settings", action="store_true")
+    mode.add_argument("--energy-authorization-settings", action="store_true")
     args = parser.parse_args()
     driver = getattr(args, "driver", None)
     entries = (args.cli.resolve(strict=True), driver.resolve(strict=True) if driver else None,
@@ -2184,5 +2484,20 @@ if __name__ == "__main__":
         manual_reference_settings(*entries)
     elif args.electricity_settings:
         electricity_settings(*entries)
+    elif args.energy_authorization_settings:
+        if args.installed_energy_runtime and args.energy_runtime_cli:
+            parser.error("--installed-energy-runtime uses the positional CLI")
+        if args.energy_runtime_supervisor and not (args.energy_runtime_cli or args.installed_energy_runtime):
+            parser.error("--energy-runtime-supervisor needs a capable runtime CLI")
+        if bool(args.energy_authorization_fixture) != bool(args.energy_authorization_worker):
+            parser.error("the authorization fixture and its worker are required together")
+        paths = {
+            "runtime": args.energy_runtime_cli,
+            "runtime_supervisor": args.energy_runtime_supervisor,
+            "fixture": args.energy_authorization_fixture,
+            "worker": args.energy_authorization_worker,
+        }
+        energy_authorization_settings(entries[0], entries[1], installed_runtime=args.installed_energy_runtime,
+                                      **{key: path.resolve(strict=True) if path else None for key, path in paths.items()})
     else:
         main(*entries, args.rejecting_preferences_helper.resolve(strict=True) if args.rejecting_preferences_helper else None)
