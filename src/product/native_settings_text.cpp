@@ -5,6 +5,7 @@
 #include <iterator>
 #include <unicode/uclean.h>
 #include <unicode/udata.h>
+#include <unicode/putil.h>
 #if defined(_WIN32)
 #include <windows.h>
 #else
@@ -35,6 +36,8 @@ bool canRenderChineseSettings(const LanguagePreferences &preferences) {
         preferences.direction == TerminalTextDirection::RightToLeft) return false;
     // This is the only ICU owner in the native executable. Initialize it before the first layout.
     static const bool ready = [] {
+        // ICU's common-package extension can still consult ICU_DATA for a missing item.
+        u_setDataDirectory("");
         UErrorCode status = U_ZERO_ERROR;
         udata_setFileAccess(UDATA_NO_FILES, &status);
         if (U_FAILURE(status)) return false;

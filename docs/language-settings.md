@@ -11,7 +11,7 @@ preview adds Simplified Chinese to both Settings entries and preserves the saved
 Build from source with a private static ICU4C 79.1 prefix. Use `-DICU_ROOT=/path/to/icu`,
 `-DCANARY_ENABLE_TERMINAL_ICU=ON` and `-DCANARY_ENABLE_NATIVE_SETTINGS_LANGUAGE=ON`. With MSVC, also set
 `-DCANARY_ICU_STATIC_MSVC=ON` and use a prefix built for the same toolchain. The prefix's official `LICENSE` accompanies
-a native install. ICU loads its linked data with file-based data loading disabled.
+a native install. The preview sets an empty ICU data directory before initialization and uses the linked data.
 
 In Language, select `zh-Hans`, text order `logical` and direction `auto` or `ltr`. Press **V** to review and
 **Enter** to save, then restart the settings command or miner session. The Chinese navigation and editor require a UTF-8
