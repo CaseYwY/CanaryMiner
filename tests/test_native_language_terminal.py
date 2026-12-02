@@ -1656,6 +1656,20 @@ def settled_authorization_confirmation(session, previous, file=None, original=No
     return confirmed
 
 
+def wait_for_authorization_repaint(session):
+    # ConPTY's helper drains before acknowledging. The PTY parent drains on a later repaint cycle.
+    if not isinstance(session.terminal, LinuxPty):
+        return
+    goal = session.terminal.raw.count(FRAME_END) + 3
+    deadline = time.monotonic() + TIMEOUT
+    while time.monotonic() < deadline:
+        session.terminal.screen()
+        if session.terminal.raw.count(FRAME_END) >= goal:
+            return
+        time.sleep(0.02)
+    raise AssertionError("authorization replacement screen stopped repainting")
+
+
 def private_authorization_end(session, action, title):
     session.send(action)
     hidden = session.until(title, join_rows=True)
@@ -1885,22 +1899,27 @@ def check_energy_authorization_uncertain(cli, driver, fixture, worker, root):
     with Session(cli, driver, config, columns=116, rows=56, command=command) as session:
         open_energy_authorization(session)
         session.until(ZH_AUTHORIZATION_OFF, "缺失／禁用默认值")
+        wait_for_authorization_repaint(session)
         private_authorization_review(session, b"e", "REVIEW ENROLLMENT", expected_absent=file)
         session.until("结果 UNKNOWN", missing=(ZH_AUTHORIZATION_SAVED, AUTHORIZATION_UUID, AUTHORIZATION_OTHER_UUID))
         stored_bytes = file.read_bytes()
         pending = authorization_document(file, enrolled=1, enabled=False)
         assert (state / ("energy-history." + pending[6] + ".db")).is_file()
+        wait_for_authorization_repaint(session)
         session.send(b"a")
         session.until("没有已检查的未知请求可确认", missing=("REVIEW INSPECTION",))
         session.send(b"f")
         session.until("检查已 QUEUED", "登记：PENDING", "IDLE", missing=(pending[6], pending[7][3]))
+        wait_for_authorization_repaint(session)
         private_authorization_review(session, b"a", "REVIEW INSPECTION")
         session.until("已确认检查", missing=(ZH_AUTHORIZATION_SAVED, AUTHORIZATION_UUID))
         assert file.read_bytes() == stored_bytes
+        wait_for_authorization_repaint(session)
         session.send(b"c")
         session.until("确认前必须用 F 检查", missing=("REVIEW CONFIRM",))
         session.send(b"f")
         session.until("检查已 QUEUED", "IDLE", "最后结果：正常", missing=(pending[6], AUTHORIZATION_UUID))
+        wait_for_authorization_repaint(session)
         private_authorization_review(session, b"c", "REVIEW CONFIRM")
         session.until(ZH_AUTHORIZATION_SAVED, ZH_AUTHORIZATION_OFF)
         confirmed = authorization_document(file, enrolled=2, enabled=False)
