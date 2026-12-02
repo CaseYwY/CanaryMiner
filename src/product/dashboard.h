@@ -111,7 +111,7 @@ struct DashView {
     UiPreferences options;
     bool logFrozen = false, logScrollHeld = false;
     std::vector<DashLogEntry> frozenLog;
-    int localizedPageRows = 0;
+    int localizedPageRows = 0, localizedPreviousRows = 0;
 };
 
 inline std::string utcIsoClock(time_t t);
@@ -604,6 +604,7 @@ inline std::size_t dashboardFirstRow(DashView &view, std::size_t count, std::siz
 inline std::string renderDashboard(const DashModel &input, DashView &view) {
     using namespace dash_detail;
     view.localizedPageRows = 0;
+    view.localizedPreviousRows = 0;
     const DashModel m = dashboardModelForView(input, view);
     const size_t W = static_cast<size_t>(view.columns < 60 ? 60 : view.columns);
     const std::vector<Line> body = view.page == DashPage::Details ? detailsPage(m, W, view.options)
@@ -675,7 +676,8 @@ inline bool handleDashKey(DashView &view, int key) {
         case kKeyDown: view.scroll += 1; return true;  // the renderer clamps it to the page
         case kKeyPageUp:
             if (view.page == DashPage::Log) view.logScrollHeld = true;
-            view.scroll = std::max(0, view.scroll - page); return true;
+            view.scroll = std::max(0, view.scroll - (view.localizedPreviousRows > 0 ? view.localizedPreviousRows : page));
+            return true;
         case kKeyPageDown: view.scroll += page; return true;
         default: return false;
     }

@@ -9,6 +9,17 @@ namespace {
 
 using namespace dash_detail;
 
+// Leave room for the footer and the supervisor's erase-to-end sequences.
+constexpr auto dashboardBodyByteLimit = consoleOutputLimit - 16384;
+
+std::size_t dashboardPageStart(const std::vector<std::string_view> &body, std::size_t end, std::size_t rows) {
+    auto start = end;
+    std::size_t bytes = 0;
+    while (start > 0 && end - start < rows && body[start - 1].size() + 1 <= dashboardBodyByteLimit - bytes)
+        bytes += body[--start].size() + 1;
+    return start;
+}
+
 const char *zh(DashLabel key) {
     return dashboardLabel(true, key);
 }
@@ -85,6 +96,7 @@ std::optional<std::string> renderChineseDashboard(const DashModel &input, DashVi
     const auto limitRows = static_cast<std::size_t>(view.rows > 0 ? std::clamp(view.rows - 1, 1, 256) : 256);
     if (view.columns < 4) {
         view.localizedPageRows = 1;
+        view.localizedPreviousRows = 1;
         return std::string("Q");
     }
     const int columns = std::min(view.columns, 240);
@@ -100,6 +112,7 @@ std::optional<std::string> renderChineseDashboard(const DashModel &input, DashVi
             compact += actions[i];
         }
         view.localizedPageRows = 1;
+        view.localizedPreviousRows = 1;
         return compact;
     }
 
@@ -166,16 +179,17 @@ std::optional<std::string> renderChineseDashboard(const DashModel &input, DashVi
     }
     footer.resize(std::min(footer.size(), footerRoom));
     const auto budget = limitRows - actions.size() - footer.size() - counterRows;
-    // Reserve space for the footer and the supervisor's erase-to-end sequences.
-    constexpr auto byteBudget = consoleOutputLimit - 16384;
-    auto lastPage = body.size();
-    std::size_t suffixBytes = 0;
-    while (lastPage > 0 && body.size() - lastPage < budget && body[lastPage - 1].size() + 1 <= byteBudget - suffixBytes)
-        suffixBytes += body[--lastPage].size() + 1;
+    const auto lastPage = dashboardPageStart(body, body.size(), budget);
     const auto from = dashboardFirstRow(view, body.size(), body.size() - lastPage);
+    // Page Up holds Log follow and may add the [F] action on the next frame.
+    const bool willAddFollow = view.page == DashPage::Log && view.options.logFollow && !view.logScrollHeld;
+    const auto previousBudget = budget - (willAddFollow && budget > 1 ? 1 : 0);
+    const auto previousPage = dashboardPageStart(body, from, previousBudget);
+    view.localizedPreviousRows = static_cast<int>(std::max<std::size_t>(1, from - previousPage));
+
     auto to = from;
     std::string frame;
-    while (to < std::min(body.size(), from + budget) && body[to].size() + 1 <= byteBudget - frame.size()) {
+    while (to < std::min(body.size(), from + budget) && body[to].size() + 1 <= dashboardBodyByteLimit - frame.size()) {
         frame += body[to++];
         frame += '\n';
     }

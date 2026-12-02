@@ -20,7 +20,7 @@ enum class DashLabel {
     Donation, DonationOff, ShareFootnote, DeveloperDonation, RecentEvents, NoneYet,
     Details, NoGpus, Restarts, LastError, WorkerOutput, NoMatchingEntries, TimeUnavailable,
     DataAge, DataIntervals, DetailsKey, LogKey, MainKey, QuitKey, SettingsKey, Frozen, ScrollHeld, FollowKey, Following,
-    Rows, ScrollHint,
+    Rows,
 };
 
 inline const char *dashboardLabel(bool chinese, DashLabel key) {
@@ -108,7 +108,6 @@ inline const char *dashboardLabel(bool chinese, DashLabel key) {
     case DashLabel::FollowKey: return chinese ? u8"\u8ddf\u968f" : "Follow";
     case DashLabel::Following: return chinese ? u8"\u8ddf\u968f\u4e2d" : "Following";
     case DashLabel::Rows: return chinese ? u8"\u884c" : "Rows";
-    case DashLabel::ScrollHint: return chinese ? u8"Up/Down \u6216 PgUp/PgDn \u6eda\u52a8" : "Up/Down or PgUp/PgDn scroll";
     }
     return "";
 }

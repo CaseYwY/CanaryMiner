@@ -1147,6 +1147,56 @@ int testNativeDashboardLogLayout() {
         }
     }
 
+    const auto recordTag = [](int index) { return "[page-record-" + std::to_string(index) + "]"; };
+    const auto checkAdjacentPages = [&](const DashModel &records, int rows, const std::string &scenario) {
+        DashView pageView;
+        pageView.page = DashPage::Log;
+        pageView.columns = 240;
+        pageView.rows = rows;
+        NativeDashboardLogLayout cache;
+        const auto visible = [&] {
+            const auto frame = renderChineseDashboard(records, pageView, preferences, &cache);
+            std::vector<int> indices;
+            if (frame) for (int index = 0; index < 200; ++index)
+                if (frame->find(recordTag(index)) != frame->npos) indices.push_back(index);
+            return indices;
+        };
+
+        const auto tailPage = visible();
+        CHECK_MSG((scenario + ": following shows the end of the log").c_str(),
+                  !tailPage.empty() && tailPage.front() > 0 && tailPage.back() == 199);
+        CHECK(handleDashKey(pageView, kKeyPageUp));
+        const auto previousPage = visible();
+        CHECK_MSG((scenario + ": Page Up shows the immediately preceding record").c_str(),
+                  !tailPage.empty() && !previousPage.empty() && previousPage.front() < tailPage.front() &&
+                  std::find(previousPage.begin(), previousPage.end(), tailPage.front() - 1) != previousPage.end());
+        CHECK(handleDashKey(pageView, kKeyPageDown));
+        const auto nextPage = visible();
+        CHECK_MSG((scenario + ": Page Down advances with no gap").c_str(),
+                  !previousPage.empty() && !nextPage.empty() && nextPage.front() > previousPage.front() &&
+                  nextPage.front() <= previousPage.back() + 1);
+        if (!nextPage.empty() && nextPage.back() < 199) {
+            CHECK(handleDashKey(pageView, kKeyPageDown));
+            const auto lastPage = visible();
+            CHECK_MSG((scenario + ": Page Down reaches the bottom while follow is held").c_str(),
+                      !lastPage.empty() && lastPage.front() > nextPage.front() &&
+                      lastPage.front() <= nextPage.back() + 1 && lastPage.back() == 199);
+        }
+    };
+
+    std::string denseCell = "a";
+    for (int mark = 0; mark < 19; ++mark) denseCell += u8"\u0301";
+    std::string denseRecord;
+    for (int cell = 0; cell < 200; ++cell) denseRecord += denseCell;
+    DashModel mixedPages, shortPages;
+    for (int index = 0; index < 200; ++index) {
+        const auto tag = recordTag(index);
+        shortPages.logEntries.push_back({tag, {}, {}, DashLogSeverity::Unclassified});
+        mixedPages.logEntries.push_back({index < 150 ? tag + " " + denseRecord : tag, {}, {}, DashLogSeverity::Unclassified});
+    }
+    checkAdjacentPages(mixedPages, 256, "mixed byte-limited log");
+    checkAdjacentPages(shortPages, 15, "row-limited log with follow control");
+
     DashModel ring;
     const std::string evicted = "evicted-log-record";
     const std::string repeated = "A repeated record wraps at the narrow width";

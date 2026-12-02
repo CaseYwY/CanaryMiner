@@ -261,6 +261,7 @@ The [native Simplified Chinese preview](../language-settings.md#simplified-chine
 test. It uses the ordinary idle command and the Dashboard and Settings entries of an inert supervisor. The checks cover
 review, persistence, frozen session language, reopening, Dashboard switching, opaque worker output, log follow, ASCII
 recovery, unsupported layout choices and narrow windows.
+The Log renderer's direct regression checks cover long redacted records and adjacent pages under both row and byte limits.
 Test with and without the native capability. The optional installed artifact also checks its ICU imports and license.
 
 Test all declared locales/key coverage, placeholders/plurals, review/fallback status, UTF-8/grapheme/combining/wide/RTL snapshots, numeric/date/currency formatting and invariant flags/JSON/protocol/event codes. Changing language must not change tariff, timezone, currency, device or prices.
