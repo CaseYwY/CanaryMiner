@@ -1,4 +1,4 @@
-// Separate CPU fixture only: real typed service + deliberately held/lost/malformed acknowledgement. Not linked into worker.
+// Separate CPU fixture: real typed service with controlled hold or reply faults. Not linked into worker.
 #include "product/preferences_service.h"
 #include "product/duplex_task_process.h"
 #include "product/startup_config_service.h"
@@ -51,7 +51,16 @@ int main(int argc,char **argv){using namespace om;
                             auto marker=std::filesystem::u8path(targets[static_cast<unsigned>(request.kind)]);marker+=".fixture-save-held";std::ofstream(marker).put('1');}
                         if((CANARY_PREFERENCES_FIXTURE_MODE==3&&request.operation==PreferencesOperation::Load&&request.kind==PreferencesKind::Ui)||
                            (CANARY_PREFERENCES_FIXTURE_MODE==5&&request.operation==PreferencesOperation::Save)){hold();return 0;}
-                        if(!service.transact(request,&reply))return 2;
+                        if (CANARY_PREFERENCES_FIXTURE_MODE == 7 && request.operation == PreferencesOperation::Save &&
+                            request.kind == PreferencesKind::Ui) {
+                            const auto release = std::filesystem::u8path(targets[0]).parent_path() / "fixture-release-ui-save";
+                            while (channel.parentAlive() && !std::filesystem::exists(release))
+                                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                            if (!channel.parentAlive()) return 0;
+                            reply.kind = request.kind;
+                            reply.ticket = request.ticket;
+                            reply.status = PreferencesReplyStatus::Rejected;
+                        } else if (!service.transact(request, &reply)) return 2;
                         if(reply.status==PreferencesReplyStatus::Saved){
                             if(CANARY_PREFERENCES_FIXTURE_MODE==1){hold();return 0;}
                             if(CANARY_PREFERENCES_FIXTURE_MODE==2){++reply.ticket;++reply.review;}

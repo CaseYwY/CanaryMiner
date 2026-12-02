@@ -97,13 +97,28 @@ bool NativeSettingsText::appendControls(std::vector<std::string> &rows,
     return append(rows, std::move(segments));
 }
 
-std::optional<std::string> renderNativeLanguagePending(const LanguagePreferences &preferences,
-                                                       int columns, int rows, ColorLevel color) {
+std::optional<std::string> renderNativeSettingsPending(const LanguagePreferences &preferences,
+                                                       int columns, int rows, ColorLevel color, bool language) {
     const NativeSettingsText layout(preferences, columns, color);
     std::vector<std::string> parts;
-    if (!layout.append(parts, u8"等待确认语言设置。尚未保存。", Tone::Canary) ||
-        !layout.appendControls(parts, {{"[Q]", u8"停止"}, {"[Esc]", u8"取消"}}) ||
+    const char *caption = language ? u8"等待确认语言设置。尚未保存。" : u8"正在等待显示设置的保存回执。结果尚未确认。";
+    const char *cancel = language ? u8"取消" : u8"停止等待";
+    if (!layout.append(parts, caption, Tone::Canary) ||
+        !layout.appendControls(parts, {{"[Q]", u8"停止"}, {"[Esc]", cancel}}) ||
         (rows > 0 && parts.size() >= static_cast<std::size_t>(rows))) return std::nullopt;
+    std::string frame;
+    for (const auto &line : parts) frame += line + "\n";
+    return frame;
+}
+
+std::optional<std::string> renderNativeSettingsConflict(const LanguagePreferences &preferences,
+                                                        int columns, int rows, ColorLevel color) {
+    const NativeSettingsText layout(preferences, columns, color);
+    std::vector<std::string> parts;
+    if (!layout.append(parts, u8"保存未确认。", Tone::Amber) ||
+        !layout.append(parts, u8"请放大窗口以检查。") ||
+        !layout.appendControls(parts, {{"[Q]", u8"停止"}, {"[Esc]", u8"返回"}}) ||
+        parts.size() >= static_cast<std::size_t>(rows)) return std::nullopt;
     std::string frame;
     for (const auto &line : parts) frame += line + "\n";
     return frame;

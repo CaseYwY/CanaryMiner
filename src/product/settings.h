@@ -4,6 +4,7 @@
 #include <functional>
 #include <signal.h>
 #include <string>
+#include <variant>
 #include <vector>
 
 #include "../core/telemetry.h"
@@ -36,6 +37,7 @@ namespace om {
 
 enum class SettingsPage { Browse, Review, Leave };
 enum class SettingsResult { None, Close, Quit, OpenRuntime, OpenManualMarket, OpenElectricity, OpenTariff, OpenGame, OpenPoolSecurity, OpenLanguage };
+enum class DisplaySaveNotice { None, NotAdmitted, Rejected, Unconfirmed };
 
 class SettingsPanel {
    public:
@@ -47,6 +49,9 @@ class SettingsPanel {
     SettingsPage page = SettingsPage::Browse;
     UiPreferences active, draft;
     std::string message;
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+    DisplaySaveNotice displaySaveNotice = DisplaySaveNotice::None;
+#endif
     RuntimeSettingsPanel runtime;
     GameSettingsPanel game;
     PoolSecuritySettingsPanel poolSecurity;
@@ -72,6 +77,9 @@ class SettingsPanel {
         page = SettingsPage::Browse;
         reviewOffset = 0;
         message.clear();
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+        displaySaveNotice = DisplaySaveNotice::None;
+#endif
         runtime.visible = false;
         game.visible = false;
         poolSecurity.visible=false;
@@ -112,12 +120,14 @@ class SettingsPanel {
     void updateBillingReview(){if(billingReview.visible)billingReview.sync(billingAccess);}
     void stopBillingReview(){meterArchive.close();billingReview.key(3,billingAccess);}
 
-    SettingsResult key(int key, const Save &save, const RuntimeSettingsPanel::Save &runtimeSave = {}, const ManualMarketSettingsPanel::Save &manualSave = {}, uint64_t nowUtc = 0, const ElectricitySettingsPanel::Save &electricitySave = {}, const TariffSettingsPanel::Save &tariffSave = {}, const GameSettingsPanel::Save &gameSave = {}, const PoolSecuritySettingsPanel::Save &poolSave = {},const LanguageSettingsPanel::Save &languageSave={}) {
-        const auto result=routeKey(key,save,runtimeSave,manualSave,nowUtc,electricitySave,tariffSave,gameSave,poolSave,languageSave);
+    SettingsResult key(int key, const Save &save, const RuntimeSettingsPanel::Save &runtimeSave = {}, const ManualMarketSettingsPanel::Save &manualSave = {}, uint64_t nowUtc = 0, const ElectricitySettingsPanel::Save &electricitySave = {}, const TariffSettingsPanel::Save &tariffSave = {}, const GameSettingsPanel::Save &gameSave = {}, const PoolSecuritySettingsPanel::Save &poolSave = {}, const LanguageSettingsPanel::Save &languageSave = {},
+                       const LanguageSettingsContext *presentation = nullptr) {
+        const auto result=routeKey(key,save,runtimeSave,manualSave,nowUtc,electricitySave,tariffSave,gameSave,poolSave,languageSave,presentation);
         if(result==SettingsResult::Quit)stopBillingReview();
         return result;
     }
-    SettingsResult routeKey(int key,const Save &save,const RuntimeSettingsPanel::Save &runtimeSave,const ManualMarketSettingsPanel::Save &manualSave,uint64_t nowUtc,const ElectricitySettingsPanel::Save &electricitySave,const TariffSettingsPanel::Save &tariffSave,const GameSettingsPanel::Save &gameSave,const PoolSecuritySettingsPanel::Save &poolSave,const LanguageSettingsPanel::Save &languageSave){
+    SettingsResult routeKey(int key,const Save &save,const RuntimeSettingsPanel::Save &runtimeSave,const ManualMarketSettingsPanel::Save &manualSave,uint64_t nowUtc,const ElectricitySettingsPanel::Save &electricitySave,const TariffSettingsPanel::Save &tariffSave,const GameSettingsPanel::Save &gameSave,const PoolSecuritySettingsPanel::Save &poolSave,const LanguageSettingsPanel::Save &languageSave,
+                            [[maybe_unused]] const LanguageSettingsContext *presentation = nullptr) {
         if(language.visible)return language.key(key,languageSave)==LanguageSettingsResult::Quit?SettingsResult::Quit:SettingsResult::None;
         if(poolSecurity.visible)return poolSecurity.key(key,poolSave)==PoolSecuritySettingsResult::Quit?SettingsResult::Quit:SettingsResult::None;
         if(game.visible)return game.key(key,gameSave)==GameSettingsResult::Quit?SettingsResult::Quit:SettingsResult::None;
@@ -143,15 +153,24 @@ class SettingsPanel {
             return SettingsResult::None;
         }
         if (page == SettingsPage::Review) {
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+            const int pageStep = presentation && presentation->nativeTerminal &&
+                canRenderChineseSettings(presentation->requested) ? 1 : 5;
+#else
+            const int pageStep = 5;
+#endif
             if (key == 27) { page = SettingsPage::Browse; message.clear(); }
-            else if (key == kKeyUp || key == kKeyPageUp) reviewOffset = std::max(0, reviewOffset - (key == kKeyUp ? 1 : 5));
+            else if (key == kKeyUp || key == kKeyPageUp) reviewOffset = std::max(0, reviewOffset - (key == kKeyUp ? 1 : pageStep));
             else if (key == kKeyDown || key == kKeyPageDown)
-                reviewOffset = std::min(std::max(0, static_cast<int>(changes().size()) - 1), reviewOffset + (key == kKeyDown ? 1 : 5));
+                reviewOffset = std::min(std::max(0, static_cast<int>(displayChanges().size()) - 1), reviewOffset + (key == kKeyDown ? 1 : pageStep));
             else if (key == '\r' || key == '\n' || key == kKeyF2) {
                 std::string error;
                 if (save && save(draft, &error)) {
                     active = draft;
                     message = i18n::settingsEnglish(i18n::SettingsMessageKey::Saved);
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+                    displaySaveNotice = DisplaySaveNotice::None;
+#endif
                     page = SettingsPage::Browse;
                 } else message = error.empty() ? i18n::settingsEnglish(i18n::SettingsMessageKey::SaveFailed) : error;
             }
@@ -194,27 +213,47 @@ class SettingsPanel {
     }
 
     std::vector<std::string> changes() const {
-        using ChangeKey=i18n::SettingsChangeMessageKey;
         std::vector<std::string> result;
-        if (active.refreshMs != draft.refreshMs) result.push_back(i18n::settingsChangeEnglish(ChangeKey::Refresh,std::to_string(active.refreshMs),std::to_string(draft.refreshMs)+" ms"));
-        if (active.color != draft.color) result.push_back(i18n::settingsChangeEnglish(ChangeKey::Color,on(active.color),on(draft.color)));
-        if (active.showEvents != draft.showEvents) result.push_back(i18n::settingsChangeEnglish(ChangeKey::Events,on(active.showEvents),on(draft.showEvents)));
-        if (active.hideWorker != draft.hideWorker) result.push_back(i18n::settingsChangeEnglish(ChangeKey::HideWorker,on(active.hideWorker),on(draft.hideWorker)));
-        if (active.showDonationLink != draft.showDonationLink)
-            result.push_back(i18n::settingsChangeEnglish(ChangeKey::DonationLink,on(active.showDonationLink),on(draft.showDonationLink)));
-        const std::pair<ChangeKey, std::pair<bool, bool>> switches[] = {
-            {ChangeKey::DetailsPage, {active.detailsEnabled, draft.detailsEnabled}}, {ChangeKey::LogPage, {active.logEnabled, draft.logEnabled}},
-            {ChangeKey::DetailsIdentity, {active.detailsIdentity, draft.detailsIdentity}}, {ChangeKey::DetailsPool, {active.detailsPool, draft.detailsPool}},
-            {ChangeKey::DetailsRestarts, {active.detailsRestarts, draft.detailsRestarts}}, {ChangeKey::DetailsErrors, {active.detailsErrors, draft.detailsErrors}},
-            {ChangeKey::UnclassifiedLogs, {active.logUnclassified, draft.logUnclassified}}, {ChangeKey::LogTimestamps, {active.logTimestamps, draft.logTimestamps}},
-            {ChangeKey::IsoUtcTime, {active.logIsoTime, draft.logIsoTime}}, {ChangeKey::LogFollow, {active.logFollow, draft.logFollow}}};
-        for (const auto &item : switches) if (item.second.first != item.second.second)
-            result.push_back(i18n::settingsChangeEnglish(item.first,on(item.second.first),on(item.second.second)));
-        if (active.logSeverity != draft.logSeverity) result.push_back(i18n::settingsChangeEnglish(ChangeKey::LogLevel,level(active.logSeverity),level(draft.logSeverity)));
-        if (active.logRows != draft.logRows) result.push_back(i18n::settingsChangeEnglish(ChangeKey::LogRecords,std::to_string(active.logRows),std::to_string(draft.logRows)));
+        for (const auto &change : displayChanges()) {
+            result.push_back(i18n::settingsChangeEnglish(change.key,
+                englishChangeValue(change.key, change.before, false), englishChangeValue(change.key, change.after, true)));
+        }
         return result;
     }
 
+  private:
+    struct DisplayChange {
+        i18n::SettingsChangeMessageKey key;
+        unsigned before, after;
+    };
+
+    std::vector<DisplayChange> displayChanges() const {
+        using ChangeKey=i18n::SettingsChangeMessageKey;
+        const DisplayChange candidates[] = {
+            {ChangeKey::Refresh, active.refreshMs, draft.refreshMs},
+            {ChangeKey::Color, active.color, draft.color},
+            {ChangeKey::Events, active.showEvents, draft.showEvents},
+            {ChangeKey::HideWorker, active.hideWorker, draft.hideWorker},
+            {ChangeKey::DonationLink, active.showDonationLink, draft.showDonationLink},
+            {ChangeKey::DetailsPage, active.detailsEnabled, draft.detailsEnabled},
+            {ChangeKey::LogPage, active.logEnabled, draft.logEnabled},
+            {ChangeKey::DetailsIdentity, active.detailsIdentity, draft.detailsIdentity},
+            {ChangeKey::DetailsPool, active.detailsPool, draft.detailsPool},
+            {ChangeKey::DetailsRestarts, active.detailsRestarts, draft.detailsRestarts},
+            {ChangeKey::DetailsErrors, active.detailsErrors, draft.detailsErrors},
+            {ChangeKey::UnclassifiedLogs, active.logUnclassified, draft.logUnclassified},
+            {ChangeKey::LogTimestamps, active.logTimestamps, draft.logTimestamps},
+            {ChangeKey::IsoUtcTime, active.logIsoTime, draft.logIsoTime},
+            {ChangeKey::LogFollow, active.logFollow, draft.logFollow},
+            {ChangeKey::LogLevel, active.logSeverity, draft.logSeverity},
+            {ChangeKey::LogRecords, active.logRows, draft.logRows}};
+        std::vector<DisplayChange> result;
+        for (const auto &change : candidates)
+            if (change.before != change.after) result.push_back(change);
+        return result;
+    }
+
+  public:
     std::string render(int columns, int rows, ColorLevel color,
                        [[maybe_unused]] const LanguageSettingsContext *presentation = nullptr) const {
 #if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
@@ -304,8 +343,17 @@ class SettingsPanel {
 #if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
     std::optional<std::string> renderNative(int columns, int rows, ColorLevel color, const LanguagePreferences &) const;
 #endif
-    static std::string on(bool value) { return i18n::uiFieldEnglish(value?i18n::UiFieldMessageKey::On:i18n::UiFieldMessageKey::Off); }
-    static std::string level(unsigned value) { return i18n::uiFieldEnglish(value==1?i18n::UiFieldMessageKey::Warnings:value==2?i18n::UiFieldMessageKey::Errors:i18n::UiFieldMessageKey::All); }
+    static i18n::UiFieldMessageKey severityKey(unsigned value) {
+        using Key = i18n::UiFieldMessageKey;
+        return value == 1 ? Key::Warnings : value == 2 ? Key::Errors : Key::All;
+    }
+    static std::string englishChangeValue(i18n::SettingsChangeMessageKey key, unsigned value, bool after) {
+        using ChangeKey = i18n::SettingsChangeMessageKey;
+        using FieldKey = i18n::UiFieldMessageKey;
+        if (key == ChangeKey::Refresh) return std::to_string(value) + (after ? " ms" : "");
+        if (key == ChangeKey::LogRecords) return std::to_string(value);
+        return i18n::uiFieldEnglish(key == ChangeKey::LogLevel ? severityKey(value) : value ? FieldKey::On : FieldKey::Off);
+    }
     void change() {
         message.clear();
         if (group == 8) draft.hideWorker = !draft.hideWorker;
@@ -332,6 +380,42 @@ class SettingsPanel {
             else message = i18n::settingsActionEnglish(i18n::SettingsActionMessageKey::RawDrain);
         } else message = i18n::settingsActionEnglish(i18n::SettingsActionMessageKey::NotChanged);
     }
+    using DisplayFieldKey = std::variant<std::monostate, i18n::UiFieldMessageKey, i18n::SettingsActionMessageKey>;
+    struct DisplayField {
+        int index;
+        DisplayFieldKey key;
+        std::string value{};
+    };
+
+    std::vector<DisplayField> displayFields() const {
+        using FieldKey = i18n::UiFieldMessageKey;
+        using ActionKey = i18n::SettingsActionMessageKey;
+        const auto mark = [](bool value) { return value ? "x" : " "; };
+        switch (group) {
+            case 0:
+                return {{0, FieldKey::Refresh, std::to_string(draft.refreshMs) + " ms"},
+                        {1, FieldKey::Color, mark(draft.color)}, {2, FieldKey::Events, mark(draft.showEvents)},
+                        {3, FieldKey::DonationLink, mark(draft.showDonationLink)}, {-1, std::monostate{}},
+                        {-1, FieldKey::SamplingNotice}, {-1, FieldKey::IntensityNotice}};
+            case 8:
+                return {{0, ActionKey::HideWorker, mark(draft.hideWorker)}, {1, ActionKey::HistoryDefaults},
+                        {2, ActionKey::CreditStatus}, {3, ActionKey::EnergyStatus}, {4, ActionKey::EnergyAuthorization},
+                        {5, ActionKey::BillingReview}, {-1, ActionKey::PrivacyPresentation}, {-1, ActionKey::PrivacyNotAnonymized}};
+            case 9:
+                return {{0, FieldKey::DetailsPage, mark(draft.detailsEnabled)}, {1, FieldKey::DeviceIdentity, mark(draft.detailsIdentity)},
+                        {2, FieldKey::PoolState, mark(draft.detailsPool)}, {3, FieldKey::Restarts, mark(draft.detailsRestarts)},
+                        {4, FieldKey::LastError, mark(draft.detailsErrors)}, {-1, FieldKey::SafetyNotice}};
+            case 10:
+                return {{0, FieldKey::LogPage, mark(draft.logEnabled)}, {1, FieldKey::Severity},
+                        {2, FieldKey::IncludeUnclassified, mark(draft.logUnclassified)},
+                        {3, FieldKey::Records, std::to_string(draft.logRows)}, {4, FieldKey::ObservedTime, mark(draft.logTimestamps)},
+                        {5, FieldKey::TimeFormat, draft.logIsoTime ? "ISO UTC" : "UTC HH:MM:SS"},
+                        {6, FieldKey::Follow, mark(draft.logFollow)}, {-1, FieldKey::RawSeverity}, {-1, FieldKey::FreezeNotice}};
+            default:
+                return {};
+        }
+    }
+
     std::vector<dash_detail::Seg> fieldsText(size_t width) const {
         using namespace dash_detail;
         using FieldKey=i18n::UiFieldMessageKey;
@@ -341,24 +425,18 @@ class SettingsPanel {
             result.push_back({std::string(!groupsFocused && field == index ? "> " : "  ") + text,
                               !groupsFocused && field == index ? Tone::Canary : Tone::Plain});
         };
-        auto toggle = [&](int index, FieldKey key, bool value) { row(index, i18n::uiFieldEnglish(key,value?"x":" ")); };
-        if (group == 0) {
-            row(0, i18n::uiFieldEnglish(FieldKey::Refresh,std::to_string(draft.refreshMs)+" ms"));
-            toggle(1,FieldKey::Color,draft.color);
-            toggle(2,FieldKey::Events,draft.showEvents);
-            toggle(3,FieldKey::DonationLink,draft.showDonationLink);
-            result.push_back({"", Tone::Plain});
-            result.push_back({i18n::uiFieldEnglish(FieldKey::SamplingNotice), Tone::Plain});
-            result.push_back({i18n::uiFieldEnglish(FieldKey::IntensityNotice), Tone::Plain});
-        } else if (group == 8) {
-            row(0, i18n::settingsActionEnglish(ActionKey::HideWorker,draft.hideWorker?"x":" "));
-            row(1, i18n::settingsActionEnglish(ActionKey::HistoryDefaults));
-            row(2, i18n::settingsActionEnglish(ActionKey::CreditStatus));
-            row(3, i18n::settingsActionEnglish(ActionKey::EnergyStatus));
-            row(4, i18n::settingsActionEnglish(ActionKey::EnergyAuthorization));
-            row(5, i18n::settingsActionEnglish(ActionKey::BillingReview));
-            result.push_back({i18n::settingsActionEnglish(ActionKey::PrivacyPresentation), Tone::Plain});
-            result.push_back({i18n::settingsActionEnglish(ActionKey::PrivacyNotAnonymized), Tone::Plain});
+        const auto display = displayFields();
+        if (!display.empty()) {
+            for (const auto &item : display) {
+                std::string text;
+                if (const auto *key = std::get_if<FieldKey>(&item.key))
+                    text = i18n::uiFieldEnglish(*key, *key == FieldKey::Severity
+                        ? i18n::uiFieldEnglish(severityKey(draft.logSeverity)) : item.value);
+                else if (const auto *key = std::get_if<ActionKey>(&item.key))
+                    text = i18n::settingsActionEnglish(*key, item.value);
+                if (item.index >= 0) row(item.index, text);
+                else result.push_back({std::move(text), Tone::Plain});
+            }
         } else if (group == 1) {
             row(0, i18n::settingsActionEnglish(ActionKey::HostWait));
             result.push_back({i18n::settingsActionEnglish(ActionKey::ManualControls), Tone::Plain});
@@ -399,23 +477,6 @@ class SettingsPanel {
                 result.push_back({i18n::settingsActionEnglish(ActionKey::EnergyNextStart),Tone::Plain});
                 result.push_back({i18n::settingsActionEnglish(ActionKey::EnergyNotWhole),Tone::Plain});
             }
-        } else if (group == 9) {
-            toggle(0, FieldKey::DetailsPage, draft.detailsEnabled);
-            toggle(1, FieldKey::DeviceIdentity, draft.detailsIdentity);
-            toggle(2, FieldKey::PoolState, draft.detailsPool);
-            toggle(3, FieldKey::Restarts, draft.detailsRestarts);
-            toggle(4, FieldKey::LastError, draft.detailsErrors);
-            result.push_back({i18n::uiFieldEnglish(FieldKey::SafetyNotice), Tone::Plain});
-        } else if (group == 10) {
-            toggle(0, FieldKey::LogPage, draft.logEnabled);
-            row(1, i18n::uiFieldEnglish(FieldKey::Severity,level(draft.logSeverity)));
-            toggle(2, FieldKey::IncludeUnclassified, draft.logUnclassified);
-            row(3, i18n::uiFieldEnglish(FieldKey::Records,std::to_string(draft.logRows)));
-            toggle(4, FieldKey::ObservedTime, draft.logTimestamps);
-            row(5, i18n::uiFieldEnglish(FieldKey::TimeFormat,draft.logIsoTime?"ISO UTC":"UTC HH:MM:SS"));
-            toggle(6, FieldKey::Follow, draft.logFollow);
-            result.push_back({i18n::uiFieldEnglish(FieldKey::RawSeverity), Tone::Plain});
-            result.push_back({i18n::uiFieldEnglish(FieldKey::FreezeNotice), Tone::Plain});
         } else {
             result.push_back({i18n::settingsActionEnglish(ActionKey::Unimplemented), Tone::Plain});
             result.push_back({i18n::settingsActionEnglish(ActionKey::NoActionable), Tone::Plain});

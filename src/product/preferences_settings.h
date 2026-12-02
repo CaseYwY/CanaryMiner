@@ -35,7 +35,7 @@ class PreferencesSettings {
         view_=owner_.snapshot();
         if(ticket_||view_.uncertain){
             if(key==3||key=='q'||key=='Q')return SettingsResult::Quit;
-            if(ticket_){if(key==27){owner_.requestStop();ticket_=0;receipt_.reset();view_=owner_.snapshot();notice("Preference owner cancelled for this session; an issued write may be UNKNOWN. No automatic retry.", LanguageSettingsNotice::Unknown);}return SettingsResult::None;}
+            if(ticket_){if(key==27){owner_.requestStop();ticket_=0;receipt_.reset();view_=owner_.snapshot();notice("Preference owner cancelled for this session; an issued write may be UNKNOWN. No automatic retry.", LanguageSettingsNotice::Unknown, displayNotice(DisplaySaveNotice::Unconfirmed));}return SettingsResult::None;}
             if(key==27){panel_.visible=false;reveal_=acknowledged_=false;return SettingsResult::Close;}
             if(key=='r'||key=='R'){reveal_=!reveal_;acknowledged_=false;offset_=0;originalEnd_=currentEnd_=false;}
             else if(key=='\t'){currentData_=!currentData_;offset_=0;acknowledged_=false;}
@@ -64,7 +64,8 @@ class PreferencesSettings {
             [&](const JsonValue &p,std::string *e){return save(PreferencesKind::Tariff,tariffJson(p)+"\n",e);},
             [&](const GamePreferences &p,std::string *e){return save(PreferencesKind::Game,gamePreferencesJson(p),e);},
             [&](const PoolSecurityPreferences &p,std::string *e){return save(PreferencesKind::Pool,poolSecurityPreferencesJson(p),e);},
-            [&](const LanguagePreferences &p,std::string *e){return save(PreferencesKind::Language,languagePreferencesJson(p),e);});}
+            [&](const LanguagePreferences &p,std::string *e){return save(PreferencesKind::Language,languagePreferencesJson(p),e);},
+            &context.language);}
         catch(...){notice("Preference action unavailable; no confirmed setting applied. Any already-admitted original remains pending.");}
         switch(result){
             case SettingsResult::OpenRuntime:load(PreferencesKind::Runtime);break;
@@ -84,7 +85,8 @@ class PreferencesSettings {
         if(view_.state==PreferencesOwnerState::Faulted||view_.state==PreferencesOwnerState::Stopped){
             if(ticket_){ticket_=0;receipt_.reset();notice(
                 view_.uncertain?"UNKNOWN preference write; original retained. No retry. Inspect after workers stop if this owner is unavailable.":"Preference helper unavailable; no current setting applied. Reopen explicitly after workers stop.",
-                view_.uncertain ? LanguageSettingsNotice::Unknown : LanguageSettingsNotice::Unavailable);}
+                view_.uncertain ? LanguageSettingsNotice::Unknown : LanguageSettingsNotice::Unavailable,
+                displayNotice(DisplaySaveNotice::Unconfirmed));}
             completion_.reset();return {};
         }
         if(completion_){auto result=completion_;completion_.reset();return result;}
@@ -103,23 +105,36 @@ class PreferencesSettings {
                 panel_=std::move(next);ticket_=0;receipt_.reset();view_=current;return result;
             }
             notice(status==PreferencesReplyStatus::Unknown?"UNKNOWN preference write; not Saved. Original retained; explicit inspection required.":"Preference operation refused; no confirmed save. Draft retained; explicitly reopen before another Save.",
-                status==PreferencesReplyStatus::Unknown ? LanguageSettingsNotice::Unknown : LanguageSettingsNotice::Refused);
+                status==PreferencesReplyStatus::Unknown ? LanguageSettingsNotice::Unknown : LanguageSettingsNotice::Refused,
+                displayNotice(status == PreferencesReplyStatus::Unknown ? DisplaySaveNotice::Unconfirmed : DisplaySaveNotice::Rejected));
             ticket_=0;receipt_.reset();view_=owner_.snapshot();return {};
-        }catch(...){notice("Preference completion unavailable; retained receipt and draft are not a confirmed current setting.");return {};}
+        }catch(...){notice("Preference completion unavailable; retained receipt and draft are not a confirmed current setting.",
+            LanguageSettingsNotice::Unavailable, displayNotice(DisplaySaveNotice::Unconfirmed));return {};}
     }
     bool overlay()const{return ticket_||static_cast<bool>(view_.uncertain);}
     bool pending()const{return ticket_!=0;}
     std::string render(int columns,int rows,ColorLevel color)const{
         if(owner_.foreignCaller())return "Preferences unavailable for this caller.\n";
 #if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
-        if (ticket_ && panel_.language.visible && context.language.nativeTerminal &&
+        if (ticket_ && (panel_.language.visible || pendingPresentationSave_) && context.language.nativeTerminal &&
             canRenderChineseSettings(context.language.requested)) {
-            if (auto frame = renderNativeLanguagePending(context.language.requested, columns, rows, color))
+            if (auto frame = renderNativeSettingsPending(context.language.requested, columns, rows, color,
+                                                         panel_.language.visible))
                 return std::move(*frame);
         }
 #endif
         using namespace dash_detail;const size_t width=static_cast<size_t>(std::max(20,columns)-1);
-        if(rows>0&&(rows<12||(columns<40&&rows<20))){originalEnd_=currentEnd_=false;return "Preferences\nNOT Saved\nResize for review\nQ/^C Stop\nEsc Cancel/Back\n";}
+        if(rows>0&&(rows<12||(columns<40&&rows<20))){
+            originalEnd_=currentEnd_=false;
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+            if (!ticket_ && view_.uncertain && view_.uncertain->kind == PreferencesKind::Ui &&
+                context.language.nativeTerminal && canRenderChineseSettings(context.language.requested)) {
+                if (auto frame = renderNativeSettingsConflict(context.language.requested, columns, rows, color))
+                    return std::move(*frame);
+            }
+#endif
+            return "Preferences\nNOT Saved\nResize for review\nQ/^C Stop\nEsc Cancel/Back\n";
+        }
         std::vector<std::string> header,footer,body;
         header.push_back(ticket_?"Preferences PENDING - NOT Saved":"Preferences UNKNOWN - NOT Saved");
         if(ticket_){header.push_back("One immutable request; edits/navigation held. Worker control continues.");footer={"Q/^C Stop; Esc Cancel"};}
@@ -149,6 +164,9 @@ class PreferencesSettings {
   private:
     PreferencesOwner &owner_;SettingsPanel &panel_;PreferencesOwnerSnapshot view_;
     PreferencesSettingsContext pendingContext_;uint64_t ticket_=0,submittedUtc_=0,submittedMono_=0;
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+    bool pendingPresentationSave_ = false;
+#endif
     bool inspecting_=false,reveal_=false,currentData_=false,acknowledged_=false;
     RuntimeSettingsSection runtimeSection_=RuntimeSettingsSection::Controls;
     size_t offset_=0;mutable size_t rowBytes_=1;mutable bool originalEnd_=false,currentEnd_=false;
@@ -159,10 +177,20 @@ class PreferencesSettings {
         static const char hex[]="0123456789abcdef";std::string out;
         for(size_t i=from;i<through;++i){const auto c=static_cast<unsigned char>(text[i]);if(c>=32&&c<=126&&c!='\\')out+=static_cast<char>(c);else{out+="\\x";out+=hex[c>>4];out+=hex[c&15];}}return out;
     }
-    void notice(std::string_view text, LanguageSettingsNotice status=LanguageSettingsNotice::Unavailable) noexcept {
+    DisplaySaveNotice displayNotice([[maybe_unused]] DisplaySaveNotice status) const {
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+        if (pendingPresentationSave_) return status;
+#endif
+        return DisplaySaveNotice::None;
+    }
+    void notice(std::string_view text, LanguageSettingsNotice status=LanguageSettingsNotice::Unavailable,
+                [[maybe_unused]] DisplaySaveNotice display=DisplaySaveNotice::None) noexcept {
         try {
             const auto set = [&](std::string &target){target.assign(text.data(),text.size());};
             set(panel_.message);
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+            panel_.displaySaveNotice = display;
+#endif
             if(panel_.runtime.visible)set(panel_.runtime.message);
             if(panel_.manual.visible)set(panel_.manual.message);
             if(panel_.electricity.visible)set(panel_.electricity.message);
@@ -178,6 +206,9 @@ class PreferencesSettings {
             const auto result=operation==PreferencesOperation::Load?owner_.load(kind):owner_.save(kind,review,document);
             if(result.status!=PreferencesAdmission::Queued){notice("Preference request unavailable; no operation admitted. Wait for readiness or explicitly reopen after workers stop.");return false;}
             pendingContext_=std::move(frozen);ticket_=result.ticket;inspecting_=inspecting;
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+            pendingPresentationSave_ = kind == PreferencesKind::Ui && operation == PreferencesOperation::Save;
+#endif
             if(kind==PreferencesKind::Runtime&&!inspecting)
                 runtimeSection_=panel_.runtimeSection();
             receipt_.reset();view_=owner_.snapshot();notice("Preference operation QUEUED; NOT Saved. No duplicate request or automatic retry.", LanguageSettingsNotice::Queued);return true;
@@ -185,10 +216,15 @@ class PreferencesSettings {
     }
     bool save(PreferencesKind kind,const std::string &document,std::string *error){
         const auto snapshot=owner_.snapshot();const bool queued=admit(kind,PreferencesOperation::Save,false,document,snapshot.reviews[static_cast<unsigned>(kind)]);
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+        if (kind == PreferencesKind::Ui && !queued) panel_.displaySaveNotice = DisplaySaveNotice::NotAdmitted;
+#endif
         if(error)*error=queued?"Preference Save QUEUED; NOT Saved. Original time/value frozen; wait for matching acknowledgement.":"Preference Save not admitted; draft retained. Explicitly reopen if review is unavailable.";
         return false; // async admission is never the synchronous panel's confirmed Save
     }
-    std::shared_ptr<PreferencesSettingsCompletion> failReply(){owner_.requestStop();ticket_=0;receipt_.reset();notice("Preference document refused; owner stopped. No current setting applied.", LanguageSettingsNotice::Refused);return {};}
+    std::shared_ptr<PreferencesSettingsCompletion> failReply(){owner_.requestStop();ticket_=0;receipt_.reset();
+        notice("Preference document refused; owner stopped. No current setting applied.", LanguageSettingsNotice::Refused,
+            displayNotice(DisplaySaveNotice::Unconfirmed));return {};}
     void acknowledge(){
         if(!acknowledged_||!reveal_||!inspection_||!originalEnd_||!currentEnd_)return;
         try{

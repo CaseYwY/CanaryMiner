@@ -17,8 +17,12 @@ a native install. The preview sets an empty ICU data directory before initializa
 In Language, select `zh-Hans`, text order `logical` and direction `auto` or `ltr`. Press **V** to review and
 **Enter** to save, then restart the settings command or miner session. The Chinese navigation and editor require a UTF-8
 terminal with enough rows and columns. Other language or layout requests and `--ascii-ui` use the English interface.
-The Dashboard translates navigation, section titles, known states and hardware and share labels. The numeric formatting
-requests remain separate. Specialist settings, reference details and the miner's redacted log text keep their existing language.
+The Dashboard translates navigation, section titles, known states and hardware and share labels. In Settings, the Display,
+Privacy, Details and Log groups include translated fields and before/after values in the review. A display save shows a
+pending message while waiting for a writer receipt. If that save conflicts with a newer file, the narrow view marks it
+unconfirmed and asks for a larger window before inspecting the conflict. A rejected or unadmitted request leaves the draft
+open and reports that result separately. The numeric formatting requests remain separate.
+Specialist settings, reference details and the miner's redacted log text keep their existing language.
 The Chinese copy is machine-assisted and still needs human review.
 
 Use **M**, **D** and **L** for Main, Details and Log. The localized Dashboard wraps by display cells. At narrow

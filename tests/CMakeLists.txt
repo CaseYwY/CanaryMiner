@@ -2339,6 +2339,15 @@ target_include_directories(test_pearl_cuda_cli_host PRIVATE ${R}/tests/pearl_cli
 target_compile_options(test_pearl_cuda_cli_host PRIVATE ${CANARY_CLI_FLAGS})
 
 if(CANARY_ENABLE_NATIVE_SETTINGS_LANGUAGE)
+  add_executable(preferences_ui_save_rejection_fixture ${R}/tests/preferences_owner_fixture.cpp)
+  target_compile_definitions(preferences_ui_save_rejection_fixture PRIVATE CANARY_PREFERENCES_FIXTURE_MODE=7)
+  target_link_libraries(preferences_ui_save_rejection_fixture PRIVATE canary_preferences_service canary_duplex_tasks Threads::Threads)
+  if(MSVC)
+    target_compile_definitions(preferences_ui_save_rejection_fixture PRIVATE NOMINMAX)
+    target_compile_options(preferences_ui_save_rejection_fixture PRIVATE /W3 /utf-8 /wd4996)
+  else()
+    target_compile_options(preferences_ui_save_rejection_fixture PRIVATE -Wall -Wextra -Werror)
+  endif()
   add_executable(test_pearl_native_language_cli_host
     ${R}/src/core/miner.cu ${R}/src/core/registry.cu ${R}/tests/test_pearl_cli_stubs.cpp)
   target_compile_features(test_pearl_native_language_cli_host PRIVATE cxx_std_17)
@@ -2347,7 +2356,7 @@ if(CANARY_ENABLE_NATIVE_SETTINGS_LANGUAGE)
   target_link_libraries(test_pearl_native_language_cli_host PRIVATE
     canary_economics canary_preferences_owner canary_native_settings_language
     $<$<PLATFORM_ID:Windows>:ws2_32> ${CMAKE_DL_LIBS})
-  add_dependencies(test_pearl_native_language_cli_host canary_preferences_worker)
+  add_dependencies(test_pearl_native_language_cli_host canary_preferences_worker preferences_ui_save_rejection_fixture)
   set_target_properties(test_pearl_native_language_cli_host PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
   add_executable(test_native_language_supervisor ${R}/tests/test_product_supervisor.cpp)
   target_compile_features(test_native_language_supervisor PRIVATE cxx_std_17)
@@ -2379,7 +2388,8 @@ if(CANARY_ENABLE_NATIVE_SETTINGS_LANGUAGE)
   add_test(NAME native_language_terminal
     COMMAND ${Python3_EXECUTABLE} -B ${R}/tests/test_native_language_terminal.py
       $<TARGET_FILE:test_pearl_native_language_cli_host> ${native_language_test_driver}
-      --supervisor $<TARGET_FILE:test_native_language_supervisor>)
+      --supervisor $<TARGET_FILE:test_native_language_supervisor>
+      --rejecting-preferences-helper $<TARGET_FILE:preferences_ui_save_rejection_fixture>)
   set_tests_properties(native_language_terminal PROPERTIES TIMEOUT 120)
 endif()
 

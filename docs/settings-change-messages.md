@@ -2,11 +2,10 @@
 
 M-I18N/M-UI; R-I18N-001/002; T-I18N/T-UI/T-CONFIG/T-PRIVACY; D-112.
 
-**Source extraction and separate typed draft rendering, not effective native translation.** Sixteen stable
-`settings.change.*` keys in sixteen source/draft packs cover the complete root `SettingsPanel::changes()` domain (256
-texts). Each is a whole sentence/template with named `{before}` and `{after}` roles, rather than a translated label glued
-to a universal punctuation rule. All non-English packs remain machine-assisted drafts. Native review explicitly calls
-English-only helpers and preserves its old change order, strings, scrolling, save/cancel/conflict behavior and stop routes.
+Seventeen `settings.change.*` keys in sixteen packs cover each editable root setting. Each template has named
+`{before}` and `{after}` roles. The default renderer uses the original English strings and scrolling. The
+[Simplified Chinese preview](language-settings.md#simplified-chinese-preview) uses the typed messages in the
+same change order and keeps each visible change complete. The arrow and page keys move by one change in the preview.
 
 The roles are opaque presentation arguments. Their vector order does not determine their placement, and literal braces
 inside a value are never interpreted again. Both roles must be present exactly once and nonempty; bounded arguments and
@@ -19,8 +18,8 @@ fragments mixed into an English sentence. Failure preserves the previous text/me
 Both arguments of refresh/record-count messages must be atomic-LTR human presentation spans. A refresh quantity includes
 its explicit `ms` unit in its own span for both before and after; no conversion, unit inference or preference parsing is
 performed. The legacy native byte output still uses its original asymmetric `500 -> 1000 ms` spelling, supplied explicitly
-to the same source template, while the independent typed fixture uses complete `500 ms` / `1000 ms` quantities. This is not
-activation of new native formatting. Boolean and severity values can use the separate [field-value catalog](ui-field-messages.md)
+to the same source template. The Chinese preview and typed fixture use complete `500 ms` / `1000 ms` quantities.
+Boolean and severity values use the separate [field-value catalog](ui-field-messages.md)
 with explicit English recovery, but are never used to reconstruct stored bools, severity classes, timestamps or dirty state.
 Even equal displayed values do not authorize the renderer to invent whether a preference changed.
 

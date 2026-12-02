@@ -2,12 +2,10 @@
 
 M-I18N/M-UI; R-I18N-001/002; T-I18N/T-UI/T-CONFIG/T-PRIVACY; D-111.
 
-**English source extraction plus independent draft rendering, not effective native translation.** This adds a separate
-25-key domain in sixteen packs (400 texts): fifteen root Display/Details/Log field templates, five explanatory notices and
-five on/off/severity value labels. Stable keys are `settings.field.*` / `settings.value.*`. All non-English entries remain
-machine-assisted drafts. The actual native settings renderer calls English-only source helpers and keeps its previous
-spacing, group/field indices, preferences, review/save/stop behavior and full frame bytes. Merely adding catalogs never
-changes the effective language reported by the Language request panel.
+The root Display, Details and Log groups use a 26-key domain in sixteen packs, including the donation-link field.
+Stable keys are `settings.field.*` and `settings.value.*`. The default native renderer uses the original English
+spacing and field order. The [Simplified Chinese preview](language-settings.md#simplified-chinese-preview) uses the
+typed message wrappers for these fields. The other non-English entries remain machine-assisted drafts.
 
 `{state}` and `{value}` are opaque named arguments, not translated fragments or preference parsers. The typed field wrappers
 reuse the settings/common fixed-domain bridge and publish text plus requested/rendered review/fallback metadata together.
