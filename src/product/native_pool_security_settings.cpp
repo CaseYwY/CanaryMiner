@@ -238,6 +238,7 @@ std::string frame(const ScreenRows &header, const ScreenRows &body, const Screen
 
 std::optional<std::string> PoolSecuritySettingsPanel::renderNative(int columns, int rows, ColorLevel color,
                                                                    const LanguagePreferences &preferences) const {
+    const auto previousMigration = nativeMigrationViewport_;
     clearNativeViewport();
     if (rows == 1) return std::nullopt;
     const NativeSettingsText layout(preferences, columns, color);
@@ -381,7 +382,7 @@ std::optional<std::string> PoolSecuritySettingsPanel::renderNative(int columns, 
 
     const auto noticeText = [&](bool compact) {
         if (editing && unsupportedInput_)
-            return std::string(compact ? "仅限 ASCII。Esc 重输。" : "输入仅支持 ASCII 字符。按 Esc 后重新输入。");
+            return std::string(compact ? "仅限可打印 ASCII。" : "输入仅支持可打印的 ASCII 字符。按 Esc 后重新输入。");
         auto text = saveStatus(saveNotice, compact);
         if (!text.empty()) return text;
         if (saveConfirmed)
@@ -422,12 +423,21 @@ std::optional<std::string> PoolSecuritySettingsPanel::renderNative(int columns, 
         const auto maximum = static_cast<unsigned>(body.size() > budget ? body.size() - budget : 0);
         reviewOffset = std::min(reviewOffset, maximum);
         first = reviewOffset;
-        // A burst of scroll keys may advance only past rows already rendered at this width.
+        // The key handler uses this limit only after the terminal owner confirms the matching frame.
         reviewMaximum_ = reviewingMigration ? (std::min)(maximum, reviewOffset + static_cast<unsigned>(budget)) : maximum;
-        if (reviewingMigration && reviewOffset == maximum) {
-            footer.pop_back();
-            if (!appendControls(layout, footer, {{"[Enter]", "保存"}})) return std::nullopt;
-            nativeMigrationAtEnd_ = true;
+        if (reviewingMigration) {
+            const bool atEnd = reviewOffset == maximum;
+            if (atEnd) {
+                footer.pop_back();
+                if (!appendControls(layout, footer, {{"[Enter]", "保存"}})) return std::nullopt;
+            }
+            const bool same = previousMigration.marker && previousMigration.columns == columns && previousMigration.rows == rows &&
+                previousMigration.first == reviewOffset && previousMigration.through == reviewMaximum_ &&
+                previousMigration.atEnd == atEnd;
+            // Coalescing repeated copies of the same viewport must not invalidate their receipt.
+            if (!same && nextMigrationMarker_ == UINT64_MAX) return std::nullopt;
+            const auto marker = same ? previousMigration.marker : ++nextMigrationMarker_;
+            nativeMigrationViewport_ = {marker, columns, rows, reviewOffset, reviewMaximum_, atEnd};
         }
     } else if (browsing) {
         browseMaximum_ = static_cast<unsigned>(body.size() > budget ? body.size() - budget : 0);

@@ -28,7 +28,8 @@ int main(int argc,char **argv){using namespace om;if(argc!=3)return 2;
         C(output.start());C(!output.start());
         const bool ready=wait([&]{return output.snapshot().state==ConsoleOutputState::Ready;});C(ready);if(!ready){output.stop();return 1;}
         C(output.snapshot().issued==1&&output.snapshot().accepted==1);
-        C(!output.snapshot().outputAccepted&&output.pollKey()==0);
+        const auto key=output.pollKey();
+        C(!output.snapshot().outputAccepted&&output.snapshot().acceptedScreenMarker==0&&key.key==0&&key.screenMarker==0);
         if(mode=="healthy"){
             C(output.submit(payload()));C(wait([&]{return output.snapshot().accepted==2;}));
             C(output.snapshot().outputAccepted);
@@ -38,16 +39,22 @@ int main(int argc,char **argv){using namespace om;if(argc!=3)return 2;
             C(!output.submit(std::string(consoleOutputLimit+1,'x')));C(output.snapshot().state==ConsoleOutputState::Faulted);C(output.snapshot().transport==LocalTaskStatus::Invalid);
             output.requestStop();output.stop();C(output.snapshot().transport==LocalTaskStatus::Invalid);
         }else{
-            C(output.submit(payload()));C(wait([&]{return output.snapshot().inFlight&&output.snapshot().issued==2;}));barrier("ISSUED");
+            if(mode=="screen-ack")C(output.submit(payload(),true,99));
+            else C(output.submit(payload()));
+            C(wait([&]{return output.snapshot().inFlight&&output.snapshot().issued==2;}));barrier("ISSUED");
             if(mode=="timeout"){
                 C(wait([&]{return output.snapshot().state==ConsoleOutputState::Faulted;}));
                 const auto failed=output.snapshot();C(failed.transport==LocalTaskStatus::Timeout&&failed.accepted==1&&failed.issued==2);
                 C(!output.start()&&!output.submit("not-replayed"));output.requestStop();output.stop();C(output.snapshot().transport==LocalTaskStatus::Timeout);
             }else{
                 std::string command;std::getline(std::cin,command);C(command=="blocked");
-                if(mode=="coalesce"||mode=="overflow"||mode=="foreign"){
-                    for(unsigned i=0;i<64;++i)C(output.submit("unissued-screen-"+std::to_string(i),true));
-                    C(output.snapshot().queued==1&&output.snapshot().queuedBytes==18&&output.snapshot().accepted==1&&output.snapshot().issued==2);
+                constexpr uint64_t firstScreenMarker=100;
+                constexpr unsigned screens=64;
+                if(mode=="coalesce"||mode=="overflow"||mode=="foreign"||mode=="screen-ack"){
+                    C(output.snapshot().acceptedScreenMarker==0);
+                    for(unsigned i=0;i<screens;++i)C(output.submit("unissued-screen-"+std::to_string(i),true,firstScreenMarker+i));
+                    const auto held=output.snapshot();
+                    C(held.queued==1&&held.queuedBytes==18&&held.accepted==1&&held.issued==2&&held.acceptedScreenMarker==0);
                     if(mode=="foreign"){
                         const auto original=output.snapshot();
                         {NativeProcessScope foreign(nativeProcessEpoch()+1);C(output.snapshot().state==ConsoleOutputState::Stopped);C(!output.submit("foreign"));output.requestStop();output.stop();}
@@ -62,11 +69,28 @@ int main(int argc,char **argv){using namespace om;if(argc!=3)return 2;
                     NativeProcessAdmission fault;C(fault.begin());fault.markUnresolved();fault.settled();
                     C(!nativeProcessUnresolved()&&!intent.permits(token));C(output.snapshot().state==ConsoleOutputState::Faulted&&output.snapshot().transport==LocalTaskStatus::Unreaped);C(!output.submit("old-epoch"));
                 }
-                const auto began=std::chrono::steady_clock::now();intent.stop();output.requestStop(ConsoleCleanup::Cursor);output.stop();
-                C(std::chrono::steady_clock::now()-began<std::chrono::milliseconds(900));C(output.snapshot().settled&&output.snapshot().queued==0&&!output.snapshot().inFlight);
-                if(mode=="overflow")C(output.snapshot().transport==LocalTaskStatus::Invalid);
-                if(mode=="epoch")C(output.snapshot().transport==LocalTaskStatus::Unreaped);
-                C(!output.start()&&!output.submit("stopped-replay"));
+                if(mode=="screen-ack"){
+                    // The pipe oracle starts draining only after the screen queue has coalesced.
+                    barrier("SCREEN_QUEUE_HELD");
+                    C(wait([&]{return output.snapshot().accepted==3;}));
+                    const auto expected=firstScreenMarker+screens-1;
+                    C(output.snapshot().acceptedScreenMarker==expected);
+                    C(output.pollKey().key==0&&output.snapshot().acceptedScreenMarker==expected);
+                    C(output.submit("\nORDERED-TAIL\n"));
+                    C(wait([&]{return output.snapshot().accepted==4;}));
+                    C(output.snapshot().acceptedScreenMarker==expected);
+                    C(output.submit("\nUNTAGGED-SCREEN\n",true));
+                    C(wait([&]{return output.snapshot().accepted==5;}));
+                    C(output.snapshot().acceptedScreenMarker==0);
+                    output.stop();C(output.snapshot().settled);
+                }else{
+                    const auto began=std::chrono::steady_clock::now();intent.stop();output.requestStop(ConsoleCleanup::Cursor);output.stop();
+                    C(std::chrono::steady_clock::now()-began<std::chrono::milliseconds(900));C(output.snapshot().settled&&output.snapshot().queued==0&&!output.snapshot().inFlight);
+                    if(mode=="overflow")C(output.snapshot().transport==LocalTaskStatus::Invalid);
+                    if(mode=="epoch")C(output.snapshot().transport==LocalTaskStatus::Unreaped);
+                    C(output.snapshot().acceptedScreenMarker==0);
+                    C(!output.start()&&!output.submit("stopped-replay"));
+                }
             }
         }
 #if !defined(_WIN32)

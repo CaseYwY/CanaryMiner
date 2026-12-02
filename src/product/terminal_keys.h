@@ -12,6 +12,15 @@ constexpr int kKeyLeft = 0x10005, kKeyRight = 0x10006, kKeyBackTab = 0x10007, kK
 // A Windows Unicode input event that ASCII-only editors must reject. Fits the existing byte-key IPC.
 constexpr int kKeyNonAscii = 0x80;
 
+struct TerminalSize {
+    int columns=80,rows=24;
+};
+struct ConsoleInputKey {
+    int key=0;
+    uint64_t screenMarker=0;
+    TerminalSize size;
+};
+
 class TerminalKeyDecoder {
    public:
     void feed(unsigned char byte, uint64_t nowMs) {

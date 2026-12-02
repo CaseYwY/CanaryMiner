@@ -181,36 +181,84 @@ void nativeMigrationViewport() {
     LanguagePreferences language;
     language.language = "zh-Hans";
     language.textOrder = TerminalTextOrder::Logical;
+    constexpr int columns = 20;
+    constexpr int rows = 12;
+    const PoolSecurityRule strict{PoolSecurityMode::StrictTls, "stratum+ssl://prl-hk.kryptex.network:8048", "", false};
     PoolSecuritySettingsPanel panel;
     panel.open({}, context);
     unsigned saves = 0;
     const auto save = [&](const PoolSecurityPreferences &value, std::string *) {
         ++saves;
-        CHECK(value.users.front().tlsUrl == "stratum+ssl://prl-hk.kryptex.network:8048");
+        CHECK(value.users == std::vector<PoolSecurityRule>{strict});
+        CHECK(value.donation == PoolSecurityRule{});
         return true;
     };
-    const auto render = [&] { return panel.renderNative(20, 12, ColorLevel::None, language).value_or(""); };
+    const auto render = [&] { return panel.renderNative(columns, rows, ColorLevel::None, language).value_or(""); };
     const auto canSave = [](const std::string &frame) { return frame.find("[Enter] 保存") != frame.npos; };
+    const auto pageDownBurst = [&] {
+        for (int i = 0; i < 32; ++i) panel.key(kKeyPageDown, save, true);
+    };
+
+    CHECK(panel.nativeMigrationFrameMarker() == 0);
     panel.key('m', save, true);
     const auto first = render();
+    const auto firstMarker = panel.nativeMigrationFrameMarker();
     CHECK(!first.empty() && !canSave(first));
-    for (int i = 0; i < 32; ++i) panel.key(kKeyPageDown, save, true);
-    CHECK(panel.reviewOffset > 0 && panel.reviewOffset < 12);
+    CHECK(firstMarker != 0);
+    pageDownBurst();
+    CHECK(panel.reviewOffset == 0);
+    panel.key('\r', save, true);
+    CHECK(saves == 0);
+    panel.observeNativeMigrationFrame(firstMarker, columns, rows);
+    pageDownBurst();
+    CHECK(panel.reviewOffset > 0 && panel.reviewOffset < static_cast<unsigned>(rows));
+
+    auto frame = render();
+    auto marker = panel.nativeMigrationFrameMarker();
+    CHECK(marker > firstMarker && !canSave(frame));
+    const auto firstAdvance = panel.reviewOffset;
+    panel.observeNativeMigrationFrame(firstMarker, columns, rows);
+    pageDownBurst();
+    CHECK(panel.reviewOffset == firstAdvance);
+
+    for (int i = 0; i < 125 && !canSave(frame); ++i) {
+        const auto before = panel.reviewOffset;
+        panel.observeNativeMigrationFrame(marker, columns, rows);
+        pageDownBurst();
+        CHECK(panel.reviewOffset > before && panel.reviewOffset - before < static_cast<unsigned>(rows));
+        frame = render();
+        const auto nextMarker = panel.nativeMigrationFrameMarker();
+        CHECK(nextMarker > marker);
+        marker = nextMarker;
+    }
+    CHECK(canSave(frame) && frame.find("[End of TLS review]") != frame.npos);
+    panel.key('\r', save, true);
+    panel.observeNativeMigrationFrame(marker, columns + 1, rows);
+    panel.key('\r', save, true);
+    panel.observeNativeMigrationFrame(marker, columns, rows + 1);
     panel.key('\r', save, true);
     CHECK(saves == 0);
 
-    auto frame = render();
-    for (int i = 0; i < 64 && !canSave(frame); ++i) {
-        for (int page = 0; page < 12; ++page) panel.key(kKeyPageDown, save, true);
-        frame = render();
-    }
-    CHECK(canSave(frame) && frame.find("[End of TLS review]") != frame.npos);
+    frame = render();
+    marker = panel.nativeMigrationFrameMarker();
+    CHECK(canSave(frame) && marker != 0);
+    panel.observeNativeMigrationFrame(marker, columns, rows);
     panel.key(kKeyPageUp, save, true);
     panel.key('\r', save, true);
     CHECK(saves == 0);
+    const auto previousFinalMarker = marker;
     CHECK(!canSave(render()));
+    marker = panel.nativeMigrationFrameMarker();
+    CHECK(marker > previousFinalMarker);
+    panel.observeNativeMigrationFrame(marker, columns, rows);
     panel.key(kKeyPageDown, save, true);
     CHECK(canSave(render()));
+    marker = panel.nativeMigrationFrameMarker();
+    CHECK(marker > previousFinalMarker);
+    panel.observeNativeMigrationFrame(previousFinalMarker, columns, rows);
+    panel.key('\r', save, true);
+    CHECK(saves == 0);
+    panel.observeNativeMigrationFrame(marker, columns, rows);
     panel.key('\r', save, true);
     CHECK(saves == 1 && !panel.dirty());
 }

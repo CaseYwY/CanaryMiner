@@ -26,8 +26,9 @@ Games uses the Chinese preview for the six defaults, validation, review and save
 explicit start's defaults and the running session's frozen values. A long process name wraps for review.
 Pools / TLS includes the seven declaration fields, before/after rules for each user slot and the independent donation scope,
 and the [explicit old-config migration](pool-tls-migration.md). Scroll through both addresses, ports and launch conditions
-to the end of the migration review to make Save available. Endpoints show canonical bytes. The ASCII confirmation phrases
-are case-sensitive. The editor rejects unsupported input and asks you to re-enter the field. The panel
+to the end of the migration review. Each screen must be written to the terminal before the next portion can be reached.
+Save requires the matching end screen at the current terminal size. Endpoints show canonical bytes. The ASCII confirmation
+phrases are case-sensitive. The editor rejects unsupported input and asks you to re-enter the field. The panel
 distinguishes the running transport from saved declarations. The next explicit start checks whether it can apply those
 declarations. Use arrows or Page Up / Page Down
 to scroll the review by one display row. In the text editors, Q/D/L/S are input and Ctrl+C stops.

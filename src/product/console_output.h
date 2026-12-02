@@ -3,6 +3,7 @@
 #include "console_output_protocol.h"
 #include "duplex_task_process.h"
 #include "session_intent.h"
+#include "terminal_keys.h"
 #include <chrono>
 #include <condition_variable>
 #include <deque>
@@ -15,14 +16,18 @@ struct ConsoleOutputPolicy {unsigned operationTimeoutMs=2000,reapMs=250,cleanupM
 struct ConsoleOutputSnapshot {
     ConsoleOutputState state=ConsoleOutputState::Dormant;
     LocalTaskStatus transport=LocalTaskStatus::Unavailable;
-    uint64_t issued=0,accepted=0;
+    uint64_t issued=0,accepted=0,acceptedScreenMarker=0;
     std::size_t queued=0,queuedBytes=0;
     bool inFlight=false,settled=false,outputAccepted=false;
     unsigned columns=80,rows=24;
+    uint64_t matchingScreenMarker(const ConsoleInputKey &input,TerminalSize size)const{
+        return state==ConsoleOutputState::Ready&&input.screenMarker==acceptedScreenMarker&&
+            input.size.columns==size.columns&&input.size.rows==size.rows?input.screenMarker:0;
+    }
 };
 class ConsoleOutput {
     using Clock=std::chrono::steady_clock;
-    struct Job {std::string bytes;Clock::time_point admitted;bool screen=false;};
+    struct Job {std::string bytes;Clock::time_point admitted;bool screen=false;uint64_t screenMarker=0;};
     std::filesystem::path helper_;
     const SessionIntent &intent_;SessionToken token_;ConsoleOutputPolicy policy_;
     NativeProcessLifetime life_;mutable std::mutex mutex_;std::mutex lifecycle_;
@@ -30,10 +35,10 @@ class ConsoleOutput {
     bool attempted_=false,shutdown_=false;Clock::time_point started_;
     ConsoleCleanup cleanup_=ConsoleCleanup::None;
     uint64_t finalWorkers_=0,finalSeconds_=0;bool finalDashboard_=false,finalFailure_=false;
-    ConsoleOutputSnapshot view_;std::deque<Job> queue_;std::deque<int> keys_;
+    ConsoleOutputSnapshot view_;std::deque<Job> queue_;std::deque<ConsoleInputKey> keys_;
     bool foreign()const{return intent_.foreignCaller(token_)||(life_.bound()&&life_.current()&&!life_.permitted());}
     void revoke(ConsoleOutputState state,LocalTaskStatus status){
-        cancel_=true;queue_.clear();keys_.clear();view_.queued=view_.queuedBytes=0;
+        cancel_=true;queue_.clear();keys_.clear();view_.queued=view_.queuedBytes=0;view_.acceptedScreenMarker=0;
         // A later Stop cannot turn a known output failure into successful cancellation.
         if(view_.state!=ConsoleOutputState::Faulted){view_.state=state;view_.transport=status;}
         wake_.notify_all();
@@ -71,7 +76,9 @@ class ConsoleOutput {
                 if(terminal){std::lock_guard<std::mutex> lock(mutex_);
                     if(cancel.load()||!life_.current())return life_.current()?LocalTaskStatus::Cancelled:LocalTaskStatus::Unreaped;
                     if(key&&keys_.size()>=64)return LocalTaskStatus::Invalid;
-                    view_.columns=columns;view_.rows=rows;if(key)keys_.push_back(key);
+                    view_.columns=columns;view_.rows=rows;
+                    // The helper reads the key before writing this job. It belongs to the previous screen.
+                    if(key)keys_.push_back({key,view_.acceptedScreenMarker,{static_cast<int>(columns),static_cast<int>(rows)}});
                 }
                 return LocalTaskStatus::Ok; // accepted by the native output operation, not proof a human saw it
             }
@@ -154,7 +161,11 @@ class ConsoleOutput {
                 {std::lock_guard<std::mutex> lock(mutex_);
                     view_.inFlight=false;
                     if(status!=LocalTaskStatus::Ok){if(!cancel_.load())revoke(ConsoleOutputState::Faulted,status);break;}
-                    if(!cancel_.load()&&life_.current()){view_.accepted=ticket;view_.outputAccepted=view_.outputAccepted||!job.bytes.empty();}
+                    if(!cancel_.load()&&life_.current()){
+                        view_.accepted=ticket;
+                        view_.outputAccepted=view_.outputAccepted||!job.bytes.empty();
+                        if(job.screen)view_.acceptedScreenMarker=job.screenMarker;
+                    }
                 }
             }
             settled=process.terminate(policy_.reapMs);
@@ -182,7 +193,7 @@ class ConsoleOutput {
         attempted_=true;cancel_=false;started_=Clock::now();view_.state=ConsoleOutputState::Starting;
         try{thread_=std::thread([this]{run();});return true;}catch(...){view_.settled=true;revoke(ConsoleOutputState::Faulted,LocalTaskStatus::Unavailable);return false;}
     }
-    bool submit(std::string bytes,bool screen=false){
+    bool submit(std::string bytes,bool screen=false,uint64_t screenMarker=0){
         std::lock_guard<std::mutex> lock(mutex_);
         if(foreign()||!current())return false;
         if(bytes.empty()||bytes.size()>consoleOutputLimit){revoke(ConsoleOutputState::Faulted,LocalTaskStatus::Invalid);return false;}
@@ -190,15 +201,19 @@ class ConsoleOutput {
             const auto began=Clock::now();const bool replace=screen&&!queue_.empty()&&queue_.back().screen;
             const auto old=replace?queue_.back().bytes.size():0;
             if((!replace&&queue_.size()>=32)||view_.queuedBytes-old+bytes.size()>1048576){revoke(ConsoleOutputState::Faulted,LocalTaskStatus::Invalid);return false;}
-            if(replace){queue_.back()=Job{std::move(bytes),began,true};view_.queuedBytes-=old;view_.queuedBytes+=queue_.back().bytes.size();}
-            else{queue_.push_back(Job{std::move(bytes),began,screen});view_.queuedBytes+=queue_.back().bytes.size();}
+            if(replace){queue_.back()=Job{std::move(bytes),began,true,screenMarker};view_.queuedBytes-=old;view_.queuedBytes+=queue_.back().bytes.size();}
+            else{queue_.push_back(Job{std::move(bytes),began,screen,screenMarker});view_.queuedBytes+=queue_.back().bytes.size();}
             view_.queued=queue_.size();wake_.notify_one();return true;
         }catch(...){revoke(ConsoleOutputState::Faulted,LocalTaskStatus::Unavailable);return false;}
     }
     ConsoleOutputSnapshot snapshot(){
         std::lock_guard<std::mutex> lock(mutex_);if(foreign()){ConsoleOutputSnapshot denied;denied.state=ConsoleOutputState::Stopped;denied.transport=LocalTaskStatus::Cancelled;return denied;}current();return view_;
     }
-    int pollKey(){std::lock_guard<std::mutex> lock(mutex_);if(foreign()||!current()||keys_.empty())return 0;const int key=keys_.front();keys_.pop_front();return key;}
+    ConsoleInputKey pollKey(){
+        std::lock_guard<std::mutex> lock(mutex_);
+        if(foreign()||!current()||keys_.empty())return {};
+        const auto key=keys_.front();keys_.pop_front();return key;
+    }
     void requestStop(ConsoleCleanup cleanup=ConsoleCleanup::None){std::lock_guard<std::mutex> lock(mutex_);if(!foreign()){if(cleanup_==ConsoleCleanup::None)cleanup_=cleanup;revoke(ConsoleOutputState::Stopped,LocalTaskStatus::Cancelled);}}
     void stop(){std::lock_guard<std::mutex> lifecycle(lifecycle_);{std::lock_guard<std::mutex> lock(mutex_);if(foreign())return;close(ConsoleCleanup::None);}if(thread_.joinable())thread_.join();}
     // Only typed non-private counts can cross Stop; no old frame/log or arbitrary footer is replayed.

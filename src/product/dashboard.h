@@ -722,35 +722,27 @@ inline std::string renderPlainSummary(const DashModel &m, time_t now) {
 
 // ---- terminal helpers
 
-inline int terminalColumns(int fallback = 80) {
+inline TerminalSize terminalSize(TerminalSize fallback = {}) {
 #if defined(_WIN32)
     CONSOLE_SCREEN_BUFFER_INFO info{};
     if (GetConsoleScreenBufferInfo(GetStdHandle(STD_OUTPUT_HANDLE), &info)) {
         const int w = info.srWindow.Right - info.srWindow.Left + 1;
-        if (w > 0) return w;
+        const int h = info.srWindow.Bottom - info.srWindow.Top + 1;
+        if (w > 0) fallback.columns = w;
+        if (h > 0) fallback.rows = h;
     }
-    return fallback;
 #else
     struct winsize ws {};
-    if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) == 0 && ws.ws_col > 0) return ws.ws_col;
-    return fallback;
+    if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) == 0) {
+        if (ws.ws_col > 0) fallback.columns = ws.ws_col;
+        if (ws.ws_row > 0) fallback.rows = ws.ws_row;
+    }
 #endif
+    return fallback;
 }
 
-inline int terminalRows(int fallback = 24) {
-#if defined(_WIN32)
-    CONSOLE_SCREEN_BUFFER_INFO info{};
-    if (GetConsoleScreenBufferInfo(GetStdHandle(STD_OUTPUT_HANDLE), &info)) {
-        const int h = info.srWindow.Bottom - info.srWindow.Top + 1;
-        if (h > 0) return h;
-    }
-    return fallback;
-#else
-    struct winsize ws {};
-    if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) == 0 && ws.ws_row > 0) return ws.ws_row;
-    return fallback;
-#endif
-}
+inline int terminalColumns(int fallback = 80) { return terminalSize({fallback, 24}).columns; }
+inline int terminalRows(int fallback = 24) { return terminalSize({80, fallback}).rows; }
 
 /** An environment variable's value; empty when unset or unreadable. */
 inline std::string envValue(const char *name) {
@@ -811,11 +803,7 @@ inline int windowsConsoleKey(const KEY_EVENT_RECORD &event) {
 class KeyReader {
    public:
     KeyReader() {
-#if defined(_WIN32)
-        // The display helper's stdin is an IPC pipe. Open the attached console explicitly.
-        input_ = CreateFileW(L"CONIN$", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
-                             nullptr, OPEN_EXISTING, 0, nullptr);
-#else
+#if !defined(_WIN32)
         if (isatty(STDIN_FILENO) && tcgetattr(STDIN_FILENO, &saved_) == 0) {
             termios raw = saved_;
             raw.c_lflag &= static_cast<tcflag_t>(~(ICANON | ECHO));
@@ -838,6 +826,12 @@ class KeyReader {
     /** The next key, or 0 when none is waiting. */
     int poll() {
 #if defined(_WIN32)
+        if (!attempted_) {
+            // Only a polling caller opens the console. The display helper's stdin is an IPC pipe.
+            attempted_ = true;
+            input_ = CreateFileW(L"CONIN$", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                 nullptr, OPEN_EXISTING, 0, nullptr);
+        }
         if (input_ == INVALID_HANDLE_VALUE) return 0;
         for (int n = 0; n < 64; ++n) {
             INPUT_RECORD record{};
@@ -850,24 +844,37 @@ class KeyReader {
         }
         return 0;
 #else
-        if (!active_) return 0;
-        const auto now = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
-            std::chrono::steady_clock::now().time_since_epoch()).count());
-        if (const int queued = decoder_.poll(now)) return queued;
-        unsigned char c = 0;
-        // Bound input work so paste/key-repeat cannot starve worker/safety polling.
-        for (int n = 0; n < 256 && read(STDIN_FILENO, &c, 1) == 1; ++n) decoder_.feed(c, now);
-        return decoder_.poll(now);
+        return pollWithContext(0, {}).key;
 #endif
     }
+
+#if !defined(_WIN32)
+    ConsoleInputKey pollWithContext(uint64_t screenMarker, TerminalSize size) {
+        if (!active_) return {};
+        const auto now = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count());
+        int key = decoder_.poll(now);
+        if (!key) {
+            // Input still queued after a key batch retains the screen and size at the original read.
+            batchInput_ = {0, screenMarker, size};
+            unsigned char c = 0;
+            // Bound input work so paste/key-repeat cannot starve worker/safety polling.
+            for (int n = 0; n < 256 && read(STDIN_FILENO, &c, 1) == 1; ++n) decoder_.feed(c, now);
+            key = decoder_.poll(now);
+        }
+        return {key, batchInput_.screenMarker, batchInput_.size};
+    }
+#endif
 
    private:
 #if !defined(_WIN32)
     termios saved_{};
     bool active_ = false;
     TerminalKeyDecoder decoder_;
+    ConsoleInputKey batchInput_;
 #else
     HANDLE input_ = INVALID_HANDLE_VALUE;
+    bool attempted_ = false;
 #endif
 };
 

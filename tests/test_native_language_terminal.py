@@ -48,6 +48,7 @@ ZH_POOL_SAVED = "已保存矿池默认值"
 ZH_POOL_LEAVE = "未保存的矿池声明"
 ZH_POOL_CONSENT_OFF = "off（需要明确短语）"
 ZH_POOL_CONSENT_ON = "YES（Enter 撤销）"
+ZH_POOL_PRINTABLE_ASCII = "输入仅支持可打印的 ASCII 字符"
 ZH_TLS_MIGRATION = "严格 TLS 迁移审阅"
 HK_HOST = "prl-hk.kryptex.network"
 HK_TCP = f"stratum+tcp://{HK_HOST}:7048"
@@ -699,6 +700,13 @@ def check_pool_declarations(cli, driver, root, saved_language, saved_game):
         session.send(ESCAPE)
         session.until("> TLS URL：未设置", missing=("[Ctrl+C]",))
 
+        # Removing a pasted Tab would silently turn the malformed URL into a valid endpoint.
+        session.send(b"\rstratum+ssl://qdls-\tfixture.test:8048\r")
+        session.until(ZH_POOL_PRINTABLE_ASCII, "[Ctrl+C]", missing=("[Q] 停止",))
+        assert preferences.read_bytes() == original_bytes
+        session.send(ESCAPE)
+        session.until("> TLS URL：未设置", missing=("[Ctrl+C]",))
+
         # Q/D/L/S keep their literal meaning within editable ASCII endpoints.
         session.send(b"\rstratum+ssl://QDLS-FIXTURE.test:8048")
         session.until("> stratum+ssl://QDLS-FIXTURE.test:8048_", "[Ctrl+C]", missing=("[Q] 停止",))
@@ -716,11 +724,12 @@ def check_pool_declarations(cli, driver, root, saved_language, saved_game):
         session.until("仅在配置优先 TLS", "> ALLOW PLAINTEXT _", missing=(ZH_POOL_REVIEW,))
         session.send(ESCAPE)
         session.until(ZH_POOL_CONSENT_OFF)
-        session.send("\rALLOW PLAINTEXT！\r".encode("utf-8"))
-        session.until("输入仅支持 ASCII 字符", "[Ctrl+C]", missing=(ZH_POOL_CONSENT_ON, ZH_POOL_REVIEW))
-        assert preferences.read_bytes() == original_bytes
-        session.send(ESCAPE)
-        session.until(ZH_POOL_CONSENT_OFF)
+        for invalid_phrase in ("ALLOW PLAINTEXT！".encode("utf-8"), b"ALLOW PLAIN\tTEXT"):
+            session.send(b"\r" + invalid_phrase + b"\r")
+            session.until(ZH_POOL_PRINTABLE_ASCII, "[Ctrl+C]", missing=(ZH_POOL_CONSENT_ON, ZH_POOL_REVIEW))
+            assert preferences.read_bytes() == original_bytes
+            session.send(ESCAPE)
+            session.until(ZH_POOL_CONSENT_OFF, missing=("[Ctrl+C]",))
         session.send(b"\rALLOW PLAINTEXT\rv")
         session.until(ZH_POOL_REVIEW, "之前：unchanged", "之后：prefer_tls", tls, tcp, "明文许可：YES",
                       "捐赠 — 独立范围", "没有活动会话", "首个用户矿池的 DNS 主机",
@@ -744,7 +753,7 @@ def check_pool_declarations(cli, driver, root, saved_language, saved_game):
         session.send(ESCAPE)
         session.until("范围：用户矿池 2", "> 移除用户矿池：")
         session.send("\rREMOVE POOLà\r".encode("utf-8"))
-        session.until("输入仅支持 ASCII 字符", "[Ctrl+C]", missing=(ZH_POOL_REVIEW,))
+        session.until(ZH_POOL_PRINTABLE_ASCII, "[Ctrl+C]", missing=(ZH_POOL_REVIEW,))
         session.send(ESCAPE)
         session.until("范围：用户矿池 2", "> 移除用户矿池：")
         session.send(b"\rREMOVE POOL\rv")
@@ -925,8 +934,20 @@ def check_narrow_pool_migration(cli, driver, root, saved_language, saved_game):
         session.send(PAGE_UP + b"\r")
         session.until(wait, missing=(save, end))
         assert not preferences.exists()
-        session.send(PAGE_DOWN)
+        if driver:
+            session.send(PAGE_DOWN)
+        else:
+            # One POSIX read can queue more keys than the controller dispatches before its next frame.
+            session.send(DOWN * 40 + b"\r")
         session.until(save, end)
+        if not driver:
+            terminal = session.terminal
+            previous = terminal.offset
+            deadline = time.monotonic() + TIMEOUT
+            while terminal.offset == previous and time.monotonic() < deadline:
+                terminal.screen()
+            assert terminal.offset > previous
+            assert not preferences.exists(), "an earlier read batch authorized Save on the newly written end screen"
         session.send(b"\r")
         session.until("已保存矿池默认值")
         session.quit(chinese_ui=False)

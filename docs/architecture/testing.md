@@ -266,7 +266,8 @@ Games checks all six configured fields, invalid input, discard, saved JSON, an u
 128-byte basename review in a narrow terminal. It also checks literal Q/D/L/S and Ctrl+C during editing.
 Pools checks explicit review and saving of declarations and the Hong Kong Kryptex migration from TCP port 7048 to strict
 TLS port 8048. It checks current versus saved transport, exact confirmation tokens, English recovery and preservation of
-the original mining config. The running fixture uses synthetic transport and starts no pool connection.
+the original mining config. The narrow migration tests require acknowledged terminal output before scrolling or saving and
+reject a receipt for an earlier screen or terminal size. The running fixture uses synthetic transport.
 The Log renderer's direct regression checks cover long redacted records and adjacent pages under both row and byte limits.
 Test with and without the native capability. The optional installed artifact also checks its ICU imports and license.
 

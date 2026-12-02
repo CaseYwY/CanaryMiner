@@ -293,6 +293,7 @@ class SettingsPanel {
                 if (auto localized = poolSecurity.renderNative(columns, rows, color, presentation->requested))
                     return std::move(*localized);
             }
+            poolSecurity.clearNativeViewport();
 #endif
             return poolSecurity.render(columns, rows, color);
         }

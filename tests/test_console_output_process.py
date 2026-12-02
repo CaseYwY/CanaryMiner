@@ -80,13 +80,13 @@ def main():
     from test_forecast_lifecycle import process_identity, wait
     fixture, helper = [Path(value).resolve() for value in sys.argv[1:3]]
     checks = 0
-    for mode in ('healthy', 'stopped-before-start', 'invalid', 'stop', 'coalesce', 'overflow', 'foreign', 'epoch', 'timeout', 'parent-death'):
+    for mode in ('healthy', 'stopped-before-start', 'invalid', 'stop', 'coalesce', 'screen-ack', 'overflow', 'foreign', 'epoch', 'timeout', 'parent-death'):
         actual_mode = 'stop' if mode == 'parent-death' else mode
         child = subprocess.Popen([str(fixture), str(helper), actual_mode], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0,
                                  creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
         identities = []
         stderr = bytearray()
-        reader = None
+        reader = output_reader = None
         try:
             if mode in ('healthy', 'stopped-before-start', 'invalid'):
                 output, error = child.communicate(timeout=10)
@@ -95,10 +95,10 @@ def main():
                 assert output == expected, mode + ': exact binary bytes/order'
                 checks += 2
                 continue
-            def capture_error():
-                while data := child.stderr.read(4096):
-                    stderr.extend(data)
-            reader = threading.Thread(target=capture_error)
+            def capture(stream, target):
+                while data := stream.read(4096):
+                    target.extend(data)
+            reader = threading.Thread(target=capture, args=(child.stderr, stderr))
             reader.start()
             deadline = time.monotonic() + 5
             blocked = 0
@@ -130,14 +130,29 @@ def main():
                 if mode != 'timeout':
                     child.stdin.write(b'blocked\n')
                     child.stdin.flush()
-                # Crucially do not drain stdout to make Stop or timeout pass.
+                if mode == 'screen-ack':
+                    deadline = time.monotonic() + 3
+                    while b'SCREEN_QUEUE_HELD\n' not in stderr.replace(b'\r', b''):
+                        assert child.poll() is None and time.monotonic() < deadline, stderr.decode(errors='replace')
+                        time.sleep(.01)
+                    stdout = bytearray()
+                    output_reader = threading.Thread(target=capture, args=(child.stdout, stdout))
+                    output_reader.start()
+                # Only the acknowledgement case drains the pipe. Stop and timeout must work without a reader.
                 child.wait(timeout=3)
                 reader.join(timeout=3)
                 assert not reader.is_alive()
                 assert child.returncode == 0, (mode, stderr.decode(errors='replace'))
+                if output_reader is not None:
+                    output_reader.join(timeout=3)
+                    assert not output_reader.is_alive()
+                    expected = bytes(range(256)) * 1024 + b'unissued-screen-63\nORDERED-TAIL\n\nUNTAGGED-SCREEN\n'
+                    assert stdout == expected, 'only the newest queued screen reached the pipe'
+                    checks += 1
             assert all(wait(lambda alive=identity[0]: not alive()) for identity in identities), mode + ': original helper retired'
             checks += 4 if os.name == 'nt' else 6
-            print(mode + ': PASS (owned output retained under native backpressure; original helper retired)', flush=True)
+            outcome = 'newest screen acknowledged after drain' if mode == 'screen-ack' else 'owned output retained under native backpressure'
+            print(f'{mode}: PASS ({outcome}; original helper retired)', flush=True)
         finally:
             if child.poll() is None:
                 child.kill()
@@ -145,12 +160,15 @@ def main():
             if reader is not None:
                 reader.join(timeout=3)
                 assert not reader.is_alive(), 'owned stderr reader did not finish'
+            if output_reader is not None:
+                output_reader.join(timeout=3)
+                assert not output_reader.is_alive(), 'owned stdout reader did not finish'
             for stream in (child.stdin, child.stdout, child.stderr):
                 if stream:
                     stream.close()
             for _, close in identities:
                 close()
-    print(f'console_output_process: {checks} checks across ten owned native scenarios, no devices/network/user terminal')
+    print(f'console_output_process: {checks} checks across eleven owned native scenarios, no devices/network/user terminal')
 
 
 if __name__ == '__main__':

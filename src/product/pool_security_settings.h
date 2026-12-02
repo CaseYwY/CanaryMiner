@@ -37,7 +37,12 @@ class PoolSecuritySettingsPanel {
     PreferenceSaveNotice saveNotice=PreferenceSaveNotice::None;
     bool saveConfirmed=false,conflictBaselineAccepted=false;
     std::optional<std::string> renderNative(int columns,int rows,ColorLevel color,const LanguagePreferences &preferences)const;
-    void clearNativeViewport()const{nativeViewportPage_.reset();nativeMigrationAtEnd_=false;}
+    void clearNativeViewport()const{nativeViewportPage_.reset();nativeMigrationViewport_={};}
+    uint64_t nativeMigrationFrameMarker()const{return visible?nativeMigrationViewport_.marker:0;}
+    void observeNativeMigrationFrame(uint64_t accepted,int columns,int rows){
+        const auto &viewport=nativeMigrationViewport_;
+        acceptedMigrationMarker_=accepted==viewport.marker&&columns==viewport.columns&&rows==viewport.rows?accepted:0;
+    }
     void confirmConflictBaseline(){clearMessage();conflictBaselineAccepted=true;}
 #endif
     void open(PoolSecurityPreferences value,PoolSecuritySettingsContext current={}){
@@ -80,9 +85,9 @@ class PoolSecuritySettingsPanel {
                 else message=i18n::poolNoticeEnglish(field==4?NoticeKey::InvalidConsent:field==6?NoticeKey::InvalidRemove:NoticeKey::InvalidEndpoint);
             }else if(key==8||key==127){if(replaceInput)input.clear();else if(!input.empty())input.pop_back();replaceInput=false;}
             else if(key>=32&&key<=126){if(replaceInput)input.clear();replaceInput=false;if(input.size()<300)input+=static_cast<char>(key);}
-            else if(key>=128&&key<=255){
+            else if(key>0&&key<=255){
                 unsupportedInput_=true;
-                message="Use ASCII input. Press Esc to cancel and re-enter the field.";
+                message="Use printable ASCII. Press Esc to cancel and re-enter the field.";
             }
             return PoolSecuritySettingsResult::None;
         }
@@ -107,26 +112,28 @@ class PoolSecuritySettingsPanel {
             const unsigned pageStep=nativeViewport?1u:5u;
 #if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
             const bool nativeMigration=nativeReview&&migrationDraft();
-            const auto previousOffset=reviewOffset;
+            const bool delivered=nativeViewport&&nativeMigrationViewport_.marker&&
+                acceptedMigrationMarker_==nativeMigrationViewport_.marker;
 #endif
             if(key==27){page=PoolSecuritySettingsPage::Browse;clearMessage();}
             else if(key==kKeyUp||key==kKeyPageUp){
 #if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
-                if(nativeMigration&&!nativeViewport)return PoolSecuritySettingsResult::None;
+                if(nativeMigration&&!delivered)return PoolSecuritySettingsResult::None;
 #endif
                 const unsigned step=key==kKeyUp?1u:pageStep;
                 reviewOffset=reviewOffset>step?reviewOffset-step:0;
             }else if(key==kKeyDown||key==kKeyPageDown){
                 unsigned limit=scrollLimit;
 #if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
-                if(nativeMigration&&!nativeViewport)return PoolSecuritySettingsResult::None;
+                if(nativeMigration&&!delivered)return PoolSecuritySettingsResult::None;
                 if(nativeViewport)limit=reviewMaximum_;
 #endif
                 reviewOffset=(std::min)(limit,reviewOffset+(key==kKeyDown?1u:pageStep));
             }else if(key=='\r'||key=='\n'||key==kKeyF2){
                 if(nativeReview&&!nativeViewport)return PoolSecuritySettingsResult::None;
 #if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
-                if(nativeMigration&&!nativeMigrationAtEnd_)return PoolSecuritySettingsResult::None;
+                if(nativeMigration&&(!delivered||!nativeMigrationViewport_.atEnd||reviewOffset!=nativeMigrationViewport_.first))
+                    return PoolSecuritySettingsResult::None;
 #endif
                 clearMessage();
                 if(!validate()){
@@ -138,9 +145,6 @@ class PoolSecuritySettingsPanel {
                 if(save&&save(draft,&error))confirmSaved(draft);
                 else message=error.empty()?i18n::poolNoticeEnglish(NoticeKey::SaveFailed):error;
             }
-#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
-            if(nativeMigration&&reviewOffset!=previousOffset)nativeMigrationAtEnd_=false;
-#endif
         }else if(key==27){if(dirty())page=PoolSecuritySettingsPage::Leave;else{visible=false;return PoolSecuritySettingsResult::Close;}}
         else if(key=='v'||key=='V'||key==kKeyF2)review(nativeReview);
         else if(key==kKeyUp||key==kKeyBackTab)field=(field+6)%7;
@@ -216,10 +220,18 @@ class PoolSecuritySettingsPanel {
     static constexpr unsigned scrollLimit=4096;
     bool unsupportedInput_=false;
 #if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+    struct NativeMigrationViewport {
+        uint64_t marker=0;
+        int columns=0,rows=0;
+        unsigned first=0,through=0;
+        bool atEnd=false;
+    };
     mutable unsigned reviewMaximum_=scrollLimit,browseMaximum_=scrollLimit;
     mutable std::optional<PoolSecuritySettingsPage> nativeViewportPage_;
     mutable int nativeMigrationWidth_=0;
-    mutable bool nativeMigrationAtEnd_=false;
+    mutable NativeMigrationViewport nativeMigrationViewport_;
+    mutable uint64_t nextMigrationMarker_=0;
+    uint64_t acceptedMigrationMarker_=0;
 #endif
     PoolSecurityRuleError validationError=PoolSecurityRuleError::None;
     void clearMessage(){
