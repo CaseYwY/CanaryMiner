@@ -20,6 +20,11 @@ struct ConsoleOutputSnapshot {
     std::size_t queued=0,queuedBytes=0;
     bool inFlight=false,settled=false,outputAccepted=false;
     unsigned columns=80,rows=24;
+    void observeTerminalSize(unsigned newColumns,unsigned newRows){
+        // A written screen marker is valid only at the size reported with its write.
+        if(columns!=newColumns||rows!=newRows)acceptedScreenMarker=0;
+        columns=newColumns;rows=newRows;
+    }
     uint64_t matchingScreenMarker(const ConsoleInputKey &input,TerminalSize size)const{
         return state==ConsoleOutputState::Ready&&input.screenMarker==acceptedScreenMarker&&
             input.size.columns==size.columns&&input.size.rows==size.rows?input.screenMarker:0;
@@ -76,7 +81,7 @@ class ConsoleOutput {
                 if(terminal){std::lock_guard<std::mutex> lock(mutex_);
                     if(cancel.load()||!life_.current())return life_.current()?LocalTaskStatus::Cancelled:LocalTaskStatus::Unreaped;
                     if(key&&keys_.size()>=64)return LocalTaskStatus::Invalid;
-                    view_.columns=columns;view_.rows=rows;
+                    view_.observeTerminalSize(columns,rows);
                     // The helper reads the key before writing this job. It belongs to the previous screen.
                     if(key)keys_.push_back({key,view_.acceptedScreenMarker,{static_cast<int>(columns),static_cast<int>(rows)}});
                 }

@@ -30,6 +30,19 @@ int main(int argc,char **argv){using namespace om;if(argc!=3)return 2;
         C(output.snapshot().issued==1&&output.snapshot().accepted==1);
         const auto key=output.pollKey();
         C(!output.snapshot().outputAccepted&&output.snapshot().acceptedScreenMarker==0&&key.key==0&&key.screenMarker==0);
+        if(mode=="screen-ack"){
+            ConsoleOutputSnapshot resized;
+            resized.state=ConsoleOutputState::Ready;
+            resized.observeTerminalSize(20,12);
+            resized.acceptedScreenMarker=99; // a screen job was written at the reduced size
+            C(resized.matchingScreenMarker({13,99,{20,12}},{20,12})==99);
+            resized.observeTerminalSize(80,24); // restore before reading the next Enter
+            C(resized.matchingScreenMarker({13,99,{80,24}},{80,24})==0);
+            const ConsoleInputKey restorationKey{13,resized.acceptedScreenMarker,{80,24}};
+            resized.acceptedScreenMarker=100; // require another write at the restored size
+            C(resized.matchingScreenMarker(restorationKey,{80,24})==0);
+            C(resized.matchingScreenMarker({13,100,{80,24}},{80,24})==100);
+        }
         if(mode=="healthy"){
             C(output.submit(payload()));C(wait([&]{return output.snapshot().accepted==2;}));
             C(output.snapshot().outputAccepted);
