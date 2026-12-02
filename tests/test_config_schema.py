@@ -173,6 +173,7 @@ class RuntimePreferencesSchemaTests(unittest.TestCase):
             ('public_market_max_attempts', 1, 3, 5),
             ('public_market_max_observation_age_seconds', 1, 120, 86400),
             ('public_reward_refresh_seconds', 60, 300, 86400),
+            ('public_reward_max_observation_age_seconds', 1, 120, 86400),
             ('economic_market_refresh_seconds', 60, 3600, 86400),
             ('economic_market_lookback_minutes', 1, 480, 719),
         ):

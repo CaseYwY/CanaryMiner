@@ -60,9 +60,9 @@ std::string krakenHourBody(int64_t start, int64_t observed, std::string_view mod
     return body;
 }
 
-int sendReceipt(const om::PublicJsonResponse &response) {
+int sendReceipt(const om::PublicJsonResponse &response, bool requestClock = false) {
     std::string wire;
-    if (!om::encodePublicJsonResponse(response, &wire)) return 5;
+    if (!om::encodePublicJsonResponse(response, &wire, requestClock)) return 5;
 #if defined(_WIN32)
     if (_setmode(_fileno(stdout), _O_BINARY) == -1) return 6;
 #endif
@@ -78,6 +78,8 @@ void recordMarketStart(const std::filesystem::path &dir, std::string_view feed) 
 }  // namespace
 
 int main(int argc, char **argv) {
+    const bool requestClock = argc >= 9 && std::string_view(argv[1]) == "6" && argv[argc - 1] == om::publicObservationClockArg;
+    if (requestClock) --argc;
     if (argc != 8 && argc != 9) return 2;
     if (argc == 9 && !om::validPublicDnsServer(argv[8])) return 2;
     const std::string_view feed(argv[1]);
@@ -158,6 +160,7 @@ int main(int argc, char **argv) {
             std::ifstream previous(requests);
             std::string line;
             while (std::getline(previous, line)) ++rewardStep;
+            if (requestClock) std::ofstream(dir / "reward-observation-clock-requests", std::ios::app) << rewardStep << '\n';
         }
         std::ofstream output(requests, std::ios::app);
         output << feed;
@@ -180,6 +183,7 @@ int main(int argc, char **argv) {
     response.status = om::PublicHttpsStatus::Ok;
     response.httpStatus = 200;
     // Match the real HTTPS worker's clock so coarse time() cannot lag the request's start second.
+    if (requestClock) response.observedMonoMs = om::publicObservationMonoMs(std::chrono::steady_clock::now());
     const auto observed = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
     response.observedUtc = static_cast<uint64_t>(observed);
     if (krakenHour) {
@@ -289,7 +293,7 @@ int main(int argc, char **argv) {
     }
     if (!candles && !reward && !trades && mode == "clock-rollback")
         response.observedUtc = feed == "0" ? 1760000061 : 1760000062;
-    if (const int status = sendReceipt(response)) return status;
+    if (const int status = sendReceipt(response, requestClock)) return status;
     if (mode == "lagged" && feed == "0") std::this_thread::sleep_for(std::chrono::seconds(2));
     return 0;
 }

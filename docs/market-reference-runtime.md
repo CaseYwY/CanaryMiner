@@ -630,9 +630,22 @@ The Dashboard shows the scheduled subsidy in PRL for the indicated next height,
 with the closing observation and index update times in UTC. The amount excludes
 transaction fees and is independent of the economic-mode setting.
 
-A rejected sample replaces the amount with its reason. An observation older
-than 120 seconds or an index update older than 30 minutes expires, so the
-default interval can show an unavailable value between successful cycles.
+A rejected sample replaces the amount with its reason. In the same panel,
+**Maximum observation age** sets how long a successful closing observation can
+supply the displayed subsidy. Choose 1 to 86,400 whole seconds. The default of
+120 seconds can leave the amount unavailable between 300-second refreshes.
+For example, an age of 360 seconds can keep a sample visible across a scheduled
+refresh. A rejected sample or an index update older than 30 minutes can still
+make it unavailable earlier. For the closing status request, the helper records
+UTC and monotonic time when it validates the response. Either clock can expire
+the sample. Delivery time counts toward its age, including fractions of a
+second. Time spent waiting for the provider before that observation does not.
+
+The optional `public_reward_max_observation_age_seconds` field in
+`runtime-preferences.json` applies on the next authorized Dashboard launch.
+Older settings use 120 seconds. Saving the default removes the field. Public
+price observations have a separate maximum age in **Market refresh**.
+
 A provider delay pauses further requests. If the closing response completes a
 valid sample, its subsidy stays visible until expiry. Consecutive HTTP 429
 responses without a Retry-After double the wait, up to one hour or the configured

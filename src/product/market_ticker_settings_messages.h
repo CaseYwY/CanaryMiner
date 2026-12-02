@@ -18,7 +18,8 @@ enum class MarketTickerSettingsKey {
     RefreshSessionAttempts, RefreshCompactSessionAttempts, RefreshAttemptsPrompt, RefreshAttemptsRange,
     RewardEntry, RewardTitle, RewardCompactTitle, RewardRequest, RewardChange, RewardSaved,
     RewardPermission, RewardBlocked, RewardRefreshChange, ObservationAge, CompactObservationAge, ObservationAgeChange, CompactObservationAgeChange,
-    RunObservationAge, CompactRunObservationAge, ObservationAgePrompt, Count
+    RunObservationAge, CompactRunObservationAge, ObservationAgePrompt, RewardObservationAgePrompt,
+    RewardCompactPermission, RewardCompactBlocked, Count
 };
 
 inline LocalizedMessage marketTickerSettingsMessage(std::string_view locale, MarketTickerSettingsKey key) {
@@ -63,7 +64,9 @@ inline LocalizedMessage marketTickerSettingsMessage(std::string_view locale, Mar
         "Maximum observation age {seconds} s", "Max age {seconds}s",
         "Maximum observation age {before} -> {after} s", "Age {before}>{after}s",
         "Session maximum observation age {seconds} s", "Run age {seconds}s",
-        "1 to 86400 seconds since observation. Trade event and hourly window limits still apply."
+        "1 to 86400 seconds since observation. Trade event and hourly window limits still apply.",
+        "1 to 86400 seconds since observation. The index update must be within 30 minutes.",
+        "--allow-public-reward", "--no-market blocks"
     }};
     const auto index=static_cast<size_t>(key);
     if(index>=messages.size())return {};

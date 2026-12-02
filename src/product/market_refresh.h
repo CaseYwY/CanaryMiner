@@ -26,6 +26,10 @@ constexpr bool validRewardRefreshSeconds(uint64_t seconds) {
     return seconds >= minRewardRefreshSeconds && seconds <= maxMarketRefreshSeconds;
 }
 
+constexpr bool validMarketObservationAgeSeconds(unsigned seconds) {
+    return seconds >= minMarketObservationAgeSeconds && seconds <= maxMarketObservationAgeSeconds;
+}
+
 struct MarketRefresh {
     unsigned latestSeconds = defaultMarketRefreshSeconds;
     unsigned hourSeconds = defaultMarketRefreshSeconds;
@@ -33,8 +37,7 @@ struct MarketRefresh {
     unsigned maxObservationAgeSeconds = defaultMarketObservationAgeSeconds;
     bool valid() const {
         return validMarketRefreshSeconds(latestSeconds) && validMarketRefreshSeconds(hourSeconds) &&
-               validMarketAttempts(maxAttempts) && maxObservationAgeSeconds >= minMarketObservationAgeSeconds &&
-               maxObservationAgeSeconds <= maxMarketObservationAgeSeconds;
+               validMarketAttempts(maxAttempts) && validMarketObservationAgeSeconds(maxObservationAgeSeconds);
     }
     bool operator==(const MarketRefresh &other) const {
         return latestSeconds == other.latestSeconds && hourSeconds == other.hourSeconds && maxAttempts == other.maxAttempts &&

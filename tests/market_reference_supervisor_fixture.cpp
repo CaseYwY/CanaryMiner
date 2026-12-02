@@ -74,7 +74,7 @@ int main(int argc,char **argv){
         if(!store.load(&saved,nullptr) || !saved.publicRewardRequested){local.stop();platformShutdown();return 2;}
         options.runtimeContext.effective=saved;
         auto factory=installedMarketRewardFactory(std::filesystem::u8path(options.exe),saved.rewardRefreshSeconds,
-            market_detail::dashboardMarketDnsServer("",saved.publicMarketCloudflareDoh));
+            saved.rewardMaxObservationAgeSeconds,market_detail::dashboardMarketDnsServer("",saved.publicMarketCloudflareDoh));
         if(factory){
             options.rewardReferenceFactory=[&rewardCounts,factory=std::move(factory)]{
                 ++rewardCounts.factories;

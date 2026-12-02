@@ -21,6 +21,22 @@ int main(int argc, char **argv) {
     CHECK(encodePublicJsonResponse(input, &wire));
     CHECK(decodePublicJsonResponse(wire, 1024, &output));
     CHECK(output.body == input.body && output.httpStatus == 200 && output.observedUtc == 1);
+    CHECK(!encodePublicJsonResponse(input, &wire, true));
+    CHECK(!decodePublicJsonResponse(wire, 1024, &output, true));
+    input.observedMonoMs = 19;
+    CHECK(!encodePublicJsonResponse(input, &wire));
+    CHECK(encodePublicJsonResponse(input, &wire, true) && wire == "CMJSON2 0 200 1 0 16 19\n{\"fixture\":true}");
+    CHECK(!decodePublicJsonResponse(wire, 1024, &output));
+    CHECK(decodePublicJsonResponse(wire, 1024, &output, true) && output.observedMonoMs == 19 && output.body == input.body);
+    for (const auto *bad : {"CMJSON2 0 200 1 0 2\n{}", "CMJSON2 0 200 1 0 2 01\n{}",
+                            "CMJSON2 0 200 1 0 2 18446744073709551616\n{}", "CMJSON2 0 200 1 0 2 9 extra\n{}",
+                            "CMJSON2 0 200 1 0 2 9 \n{}", "CMJSON2  0 200 1 0 2 9\n{}", "CMJSON2 0 200 1 0 2\t9\n{}",
+                            "CMJSON2 10 429 0 1 0 9\n", "CMJSON1 0 200 1 0 2 9\n{}"})
+        CHECK(!decodePublicJsonResponse(bad, 1024, &output, true));
+    CHECK(decodePublicJsonResponse("CMJSON1 10 429 0 19 0\n", 1024, &output, true));
+    CHECK(output.httpStatus == 429 && output.retryAfterSeconds == 19 && !output.observedMonoMs);
+    input.observedMonoMs.reset();
+    CHECK(encodePublicJsonResponse(input, &wire));
     for (const auto &bad : {"", "CMJSON2 0 200 1 0 2\n{}", "CMJSON1 0 200 1 0 3\n{}", "CMJSON1 0 200 1 0 2\n{}extra", "CMJSON1 0 200 1 0 2\n{",
                            "CMJSON1 0 200 1 0 02\n{}", "CMJSON1 99 200 1 0 2\n{}", "CMJSON1 0 201 1 0 2\n{}", "CMJSON1 0 200 0 0 2\n{}",
                            "CMJSON1 0 200 1 3601 2\n{}", "CMJSON1 0 200 1 0 2\n[]x", "CMJSON1 1 0 0 0 2\n{}", "CMJSON1 0 200 -1 0 2\n{}",
@@ -73,6 +89,25 @@ int main(int argc, char **argv) {
 #endif
     auto request = [](unsigned scenario) { return PublicJsonRequest{PublicFeed::GatePearlCandles, scenario * 60, (scenario + 1) * 60}; };
     const PublicHttpsLimits limits{300, 600, 8192, 2048};
+    auto clockLimits = limits;
+    clockLimits.requestObservationClock = true;
+    CHECK(client.get(request(1), cancel, clockLimits).status == PublicHttpsStatus::InvalidRequest);
+    const PublicJsonRequest tip{PublicFeed::PearlMainnetTip};
+    const auto dispatched = publicObservationMonoMs(std::chrono::steady_clock::now());
+    const auto timed = client.get(tip, cancel, clockLimits);
+    CHECK(timed.status == PublicHttpsStatus::Ok && timed.observedMonoMs && *timed.observedMonoMs >= dispatched &&
+          *timed.observedMonoMs <= publicObservationMonoMs(std::chrono::steady_clock::now()) && timed.retryAfterSeconds == 17);
+    // A missing, pre-dispatch or future observation withholds the payload and preserves the provider's pause.
+    for (unsigned budget : {2049u, 2050u, 2051u}) {
+        clockLimits.headerBytes = budget;
+        const auto badClock = client.get(tip, cancel, clockLimits);
+        CHECK(badClock.status == PublicHttpsStatus::InvalidObservationTime && badClock.body.empty() &&
+              !badClock.observedMonoMs && !badClock.observedUtc && badClock.retryAfterSeconds == 17);
+    }
+    clockLimits.headerBytes = 2052;
+    const auto limited = client.get(tip, cancel, clockLimits);
+    CHECK(limited.status == PublicHttpsStatus::HttpStatus && limited.httpStatus == 429 &&
+          limited.retryAfterSeconds == 19 && !limited.observedMonoMs);
     CHECK(client.get(request(1), cancel, limits).status == PublicHttpsStatus::Ok);
     CHECK(client.get({}, cancel, {0, 600}).status == PublicHttpsStatus::InvalidRequest);
     auto deadlineLimits = limits;

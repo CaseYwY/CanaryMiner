@@ -39,11 +39,12 @@ bool until(const std::function<bool()> &predicate) {
     return true;
 }
 
-PublicJsonResponse reply(const PublicJsonRequest &request, uint64_t utc, const std::string &hash = tipHash) {
+PublicJsonResponse reply(const PublicJsonRequest &request, const std::pair<uint64_t, uint64_t> &observed, const std::string &hash = tipHash) {
     PublicJsonResponse result;
     result.status = PublicHttpsStatus::Ok;
     result.httpStatus = 200;
-    result.observedUtc = utc;
+    result.observedMonoMs = observed.first;
+    result.observedUtc = observed.second;
     if (request.feed == PublicFeed::PearlIndexedBlockHash)
         result.body = R"({"blockHash":")" + hash + R"("})";
     else
@@ -60,13 +61,13 @@ void refreshAndMismatch() {
     auto sink = makeMarketRewardRuntime([&](const auto &q, const auto &, PublicHttpsLimits limits) {
         const auto i = calls++;
         if (i % 3 == 0) deadline = limits.parentDeadline;
-        if (limits.dnsServer != "cloudflare-doh" || limits.bodyBytes != 16384 || limits.totalMs != 15000 ||
+        if (limits.dnsServer != "cloudflare-doh" || limits.requestObservationClock != (i % 3 == 2) || limits.bodyBytes != 16384 || limits.totalMs != 15000 ||
             deadline != limits.parentDeadline || deadline <= std::chrono::steady_clock::now() ||
             q.fromUtc || q.toUtc || q.octopus ||
             (i % 3 == 1 ? q.feed != PublicFeed::PearlIndexedBlockHash || q.blockHeight != 148569 :
                           q.feed != PublicFeed::PearlMainnetTip || q.blockHeight.has_value())) ++badRequests;
-        return reply(q, clock.current().second, i == 4 ? std::string(64, 'b') : tipHash);
-    }, 60, "cloudflare-doh", [&] { return clock.read(); });
+        return reply(q, clock.current(), i == 4 ? std::string(64, 'b') : tipHash);
+    }, 60, defaultMarketObservationAgeSeconds, "cloudflare-doh", [&] { return clock.read(); });
     CHECK(!sink->view(epoch, 1000).enabled && calls == 0);
     CHECK(sink->start(3) && !sink->start(4));
     CHECK(until([&] { return display(*sink, clock).find(expected) != std::string::npos; }));
@@ -103,8 +104,8 @@ void retryDelay() {
             limited.retryAfterSeconds = n == 2 ? 125 : maxPublicRetryAfterSeconds;
             return limited;
         }
-        return reply(q, clock.current().second);
-    }, 60, "", [&] { return clock.read(); });
+        return reply(q, clock.current());
+    }, 60, defaultMarketObservationAgeSeconds, "", [&] { return clock.read(); });
     CHECK(sink->start(1));
     CHECK(until([&] { return display(*sink, clock).find("Retry-After: 125 s") != std::string::npos; }));
     CHECK(display(*sink, clock).find("HTTP 429") != std::string::npos && calls == 2);
@@ -116,6 +117,88 @@ void retryDelay() {
     CHECK(calls == 4);
     clock.ms += 86400000;
     sink->stop();
+}
+
+void configuredObservationAge() {
+    for (unsigned age : {0u, 86401u}) {
+        Clock clock;
+        std::atomic<unsigned> calls{0};
+        auto sink = makeMarketRewardRuntime([&](const auto &q, const auto &, PublicHttpsLimits) {
+            ++calls;
+            return reply(q, clock.current());
+        }, 300, age, "", [&] { return clock.read(); });
+        CHECK(!sink->start(1) && calls == 0 && clock.reads == 0);
+    }
+
+    for (unsigned age : {1u, 5u, 86400u}) {
+        Clock clock;
+        std::atomic<unsigned> calls{0};
+        auto sink = makeMarketRewardRuntime([&](const auto &q, const auto &, PublicHttpsLimits) {
+            auto response = reply(q, clock.current());
+            if (++calls == 3) clock.ms += 2000;  // The closing observation spends two seconds reaching the parent.
+            return response;
+        }, 300, age, "", [&] { return clock.read(); });
+        CHECK(sink->start(1));
+        const auto has = [&](uint64_t utc, uint64_t mono, const char *text) {
+            const auto view = sink->view(utc, mono);
+            return !view.lines.empty() && view.lines.front().find(text) != std::string::npos;
+        };
+        const char *stale = "N/A (stale Blockbook observation)";
+        CHECK(until([&] { return has(epoch + 3, 3000, age == 1 ? stale : expected); }));
+        if (age == 5) {
+            CHECK(has(epoch + 6, 6000, expected));  // Inclusive on both clocks.
+            CHECK(has(epoch + 7, 6000, stale));     // UTC alone expires the original.
+            CHECK(has(epoch + 5, 6001, stale));     // Only three monotonic seconds remained at receipt.
+        } else if (age == 86400) {
+            CHECK(has(epoch + 301, 301000, expected));  // Longer than the default age and still the original sample.
+            CHECK(has(epoch + 1800, 1800000, expected));
+            CHECK(has(epoch + 1801, 1800000, "N/A (stale Blockbook index)"));
+            CHECK(has(epoch + 1800, 1800001, "N/A (stale Blockbook index)"));
+        }
+        sink->stop();
+        CHECK(calls == 3);
+    }
+}
+
+void subsecondClosingDelivery() {
+    Clock clock;
+    clock.ms = 1010;
+    std::atomic<unsigned> calls{0};
+    auto sink = makeMarketRewardRuntime([&](const auto &q, const auto &, PublicHttpsLimits) {
+        auto response = reply(q, clock.current());
+        if (++calls == 3) clock.ms = 1900;  // Both ends of delivery report the same UTC second.
+        return response;
+    }, 300, 1, "", [&] { return clock.read(); });
+    CHECK(sink->start(1));
+    CHECK(until([&] { return display(*sink, clock).find(expected) != std::string::npos; }));
+    CHECK(sink->view(epoch + 2, 2010).lines.front().find(expected) != std::string::npos);
+    CHECK(sink->view(epoch + 2, 2011).lines.front().find("N/A (stale Blockbook observation)") != std::string::npos);
+    sink->stop();
+    CHECK(calls == 3);
+}
+
+void closingObservationClock() {
+    for (unsigned scenario = 0; scenario < 4; ++scenario) {
+        Clock clock;
+        std::atomic<unsigned> calls{0};
+        auto sink = makeMarketRewardRuntime([&](const auto &q, const auto &, PublicHttpsLimits limits) {
+            ++calls;
+            if (limits.requestObservationClock) clock.ms += 3000;  // Provider wait precedes observation.
+            auto response = reply(q, clock.current());
+            if (limits.requestObservationClock) {
+                if (scenario == 1) response.observedMonoMs.reset();
+                if (scenario == 2) response.observedMonoMs = 999;  // Before dispatch.
+                if (scenario == 3) response.observedMonoMs = 4001; // After receipt.
+            }
+            return response;
+        }, 300, 1, "", [&] { return clock.read(); });
+        CHECK(sink->start(1));
+        const auto reason = scenario == 0 ? expected : scenario == 1 ?
+            "missing closing observation clock" : "invalid closing observation clock";
+        CHECK(until([&] { return display(*sink, clock).find(reason) != std::string::npos; }));
+        sink->stop();
+        CHECK(calls == 3);
+    }
 }
 
 void accessDenialAndBackoff() {
@@ -131,7 +214,7 @@ void accessDenialAndBackoff() {
             if (code == 401) denied.retryAfterSeconds = 10;
             markedStop = limits.isProviderStop && limits.isProviderStop(PublicFeed::PearlMainnetTip, denied);
             return denied;
-        }, 60, "", [&] { return clock.read(); });
+        }, 60, defaultMarketObservationAgeSeconds, "", [&] { return clock.read(); });
         CHECK(sink->start(1));
         CHECK(until([&] { return display(*sink, clock).find("automatic refresh stopped") != std::string::npos; }));
         CHECK(display(*sink, clock).find("HTTP " + std::to_string(code)) != std::string::npos);
@@ -150,8 +233,8 @@ void accessDenialAndBackoff() {
             limited.httpStatus = 429;
             return limited;
         }
-        return reply(q, clock.current().second);
-    }, 60, "", [&] { return clock.read(); });
+        return reply(q, clock.current());
+    }, 60, defaultMarketObservationAgeSeconds, "", [&] { return clock.read(); });
     CHECK(sink->start(1));
     CHECK(until([&] { return display(*sink, clock).find("next refresh in 120 s") != std::string::npos; }));
     clock.ms = 120999;
@@ -174,10 +257,10 @@ void pauseOnSuccessfulReceipt() {
         Clock clock;
         std::atomic<unsigned> calls{0};
         auto sink = makeMarketRewardRuntime([&](const auto &q, const auto &, PublicHttpsLimits) {
-            auto result = reply(q, clock.current().second);
+            auto result = reply(q, clock.current());
             if (++calls == pauseAt) result.retryAfterSeconds = 125;
             return result;
-        }, 60, "", [&] { return clock.read(); });
+        }, 60, defaultMarketObservationAgeSeconds, "", [&] { return clock.read(); });
         CHECK(sink->start(1));
         CHECK(until([&] { return display(*sink, clock).find("Retry-After: 125 s") != std::string::npos; }));
         CHECK(calls == pauseAt);
@@ -195,10 +278,10 @@ void cappedDelayOnClosingReceipt() {
     Clock clock;
     std::atomic<unsigned> calls{0};
     auto sink = makeMarketRewardRuntime([&](const auto &q, const auto &, PublicHttpsLimits) {
-        auto result = reply(q, clock.current().second);
+        auto result = reply(q, clock.current());
         if (++calls == 3) result.retryAfterSeconds = maxPublicRetryAfterSeconds;
         return result;
-    }, 60, "", [&] { return clock.read(); });
+    }, 60, defaultMarketObservationAgeSeconds, "", [&] { return clock.read(); });
     CHECK(sink->start(1));
     CHECK(until([&] { return display(*sink, clock).find("automatic refresh stopped") != std::string::npos; }));
     CHECK(display(*sink, clock).find(expected) != std::string::npos && calls == 3);
@@ -218,8 +301,8 @@ void networkRecovery() {
             failed.status = PublicHttpsStatus::Network;
             return failed;
         }
-        return reply(q, clock.current().second);
-    }, 60, "", [&] { return clock.read(); });
+        return reply(q, clock.current());
+    }, 60, defaultMarketObservationAgeSeconds, "", [&] { return clock.read(); });
     CHECK(sink->start(1));
     CHECK(until([&] { return display(*sink, clock).find(expected) != std::string::npos; }));
     clock.ms = 61000;
@@ -238,14 +321,14 @@ void clockAndDeadline() {
             ++calls;
             if (kind == 0) clock.skew = 30;
             if (kind == 1) clock.ms += marketRewardSampleMs;
-            if (kind == 2) return reply(q, clock.current().second + 1);
+            if (kind == 2) return reply(q, {clock.current().first, clock.current().second + 1});
             if (kind == 3) {
                 PublicJsonResponse r;
                 r.status = PublicHttpsStatus::Unreaped;
                 return r;
             }
-            return reply(q, clock.current().second);
-        }, 300, "", [&] { return clock.read(); });
+            return reply(q, clock.current());
+        }, 300, defaultMarketObservationAgeSeconds, "", [&] { return clock.read(); });
         const char *problems[] = {"local clock changed", "deadline exceeded", "invalid response observation time",
                                   "helper ownership uncertain"};
         CHECK(sink->start(1));
@@ -256,8 +339,8 @@ void clockAndDeadline() {
     Clock clock;
     clock.ms = 1799000;
     auto sink = makeMarketRewardRuntime([&](const auto &q, const auto &, PublicHttpsLimits) {
-        return reply(q, clock.current().second);
-    }, 300, "", [&] { return clock.read(); });
+        return reply(q, clock.current());
+    }, 300, defaultMarketObservationAgeSeconds, "", [&] { return clock.read(); });
     CHECK(sink->start(1));
     CHECK(until([&] { return display(*sink, clock).find(expected) != std::string::npos; }));
     clock.ms = 1801000;
@@ -272,8 +355,8 @@ void allocationFailureAfterSuccess() {
     unsigned calls = 0;
     auto sink = makeMarketRewardRuntime([&](const auto &q, const auto &, PublicHttpsLimits) {
         if (++calls == 4) throw std::bad_alloc();
-        return reply(q, clock.current().second);
-    }, 60, "", [&] { return clock.read(); });
+        return reply(q, clock.current());
+    }, 60, defaultMarketObservationAgeSeconds, "", [&] { return clock.read(); });
     CHECK(sink->start(1));
     CHECK(until([&] { return display(*sink, clock).find(expected) != std::string::npos; }));
     clock.ms += 60000;
@@ -298,8 +381,8 @@ void cancelInFlight() {
             wake.wait_for(lock, 4s, [&] { return release; });
             observedStop = cancel.load();
         }
-        return reply(q, clock.current().second);
-    }, 300, "", [&] { return clock.read(); });
+        return reply(q, clock.current());
+    }, 300, defaultMarketObservationAgeSeconds, "", [&] { return clock.read(); });
     CHECK(sink->start(1));
     {
         std::unique_lock<std::mutex> lock(mutex);
@@ -318,6 +401,9 @@ void cancelInFlight() {
 
 int main() {
     refreshAndMismatch();
+    configuredObservationAge();
+    subsecondClosingDelivery();
+    closingObservationClock();
     retryDelay();
     accessDenialAndBackoff();
     pauseOnSuccessfulReceipt();

@@ -28,7 +28,7 @@ def main():
 
     def session(root, work, disabled=False, hour=False, resolver=None, trades=False, fallback_mode=None,
                 hour_only=False, hour_unavailable=False, saved_doh=False, saved_attempts=None,
-                reward_mode=None, reward_update_utc=None, redirect_stdin=False):
+                reward_mode=None, reward_update_utc=None, reward_max_age=None, redirect_stdin=False):
         nonlocal checks
         executable = fixture
         if hour or hour_only or reward_mode:
@@ -52,6 +52,8 @@ def main():
             values = {'schema_version': 1}
             if reward_mode:
                 values.update(public_reward_requested=True, history_enabled=False)
+                if reward_max_age is not None:
+                    values['public_reward_max_observation_age_seconds'] = reward_max_age
                 if reward_mode == '--reward-and-ticker-fixture':
                     values['public_tickers_requested'] = True
             if saved_doh:
@@ -81,13 +83,17 @@ def main():
         os.close(slave)
         transcript = b''
 
-        def until(needle, fresh=False):
+        def until(needle, fresh=False, frame_markers=()):
             nonlocal transcript
             markers = (needle,) if isinstance(needle, bytes) else needle
             if fresh:
                 transcript = b''
             deadline = time.monotonic() + 10
-            while not any(marker in transcript for marker in markers):
+            def ready():
+                return any(marker in transcript for marker in markers) and (
+                    not frame_markers or any(all(marker in frame for marker in frame_markers)
+                                             for frame in transcript.split(b'\x1b[H')))
+            while not ready():
                 if time.monotonic() >= deadline:
                     raise AssertionError(f'native public-reference terminal did not show {needle!r}: {transcript[-3000:]!r}')
                 readable, _, _ = select.select([master], [], [], 0.1)
@@ -306,13 +312,16 @@ def main():
                 if redirected:
                     until((value, b'Pearl block subsidy request saved. Polling unavailable in this build.'))
                     return
-                if active_reward:
-                    until(value)
-                    if both:
-                        until(ticker)
+                if both:
+                    stale = b'Next block subsidy: N/A (stale Blockbook observation)'
+                    text = until(stale, frame_markers=(stale, ticker, reward_title))
+                    frame = next(frame for frame in text.split(b'\x1b[H') if stale in frame and ticker in frame)
+                    assert reward_title in frame and ticker in frame and value not in frame, frame
+                    assert b'PRODUCTION AND REFERENCE VALUATION' not in text and b'Estimated net' not in text
+                elif active_reward:
                     text = until(f'index update UTC: {updated}'.encode())
                     frames = [frame for frame in text.split(b'\x1b[H') if reward_title in frame and value in frame
-                              and (ticker in frame) == both and b'Blockbook Pearl mainnet | tip/hash/tip verified' in frame]
+                              and ticker not in frame and b'Blockbook Pearl mainnet | tip/hash/tip verified' in frame]
                     assert frames, (name, text[-3000:])
                     time_fields = re.search(rb'Closing observation UTC: (\d+) \| index update UTC: (\d+)', frames[-1])
                     assert time_fields and started <= int(time_fields[1]) <= time.time() and int(time_fields[2]) == updated
@@ -332,11 +341,13 @@ def main():
                 send(b'q')
 
             counts = session(state, reward_dashboard, saved_doh=True, reward_mode=mode, reward_update_utc=updated,
-                             redirect_stdin=redirected)
+                             reward_max_age=3 if both or name == 'reward-no-market' else None, redirect_stdin=redirected)
             installed = state / 'installed'
             requests = installed / 'reward-requests'
             seen = requests.read_text().splitlines() if requests.exists() else []
             assert seen == (REQUEST_SEQUENCE if active_reward else []), (name, seen)
+            stamps = installed / 'reward-observation-clock-requests'
+            assert (stamps.read_text().splitlines() if stamps.exists() else []) == (['2'] if active_reward else [])
             assert counts['reward_factories'] == counts['reward_starts'] == counts['reward_joins'] == int(active_reward), (name, counts)
             assert counts['reward_revoked'] == active_reward and (counts['reward_views'] > 0) == active_reward, (name, counts)
             assert counts['starts'] == counts['joins'] == int(both), (name, counts)

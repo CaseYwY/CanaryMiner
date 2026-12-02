@@ -51,7 +51,8 @@ def main():
             if name == 'public-reward':
                 runtime = state / 'runtime-preferences.json'
                 original_runtime = dict(schema_version=1, work_wait_ms=7, history_enabled=False,
-                                        public_market_max_attempts=4, public_quote_refresh_seconds=71)
+                                        public_market_max_attempts=4, public_quote_refresh_seconds=71,
+                                        public_market_max_observation_age_seconds=42)
                 runtime.write_text(json.dumps(original_runtime))
             master, slave = pty.openpty()
             fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 30, 100, 0, 0))
@@ -179,6 +180,7 @@ def main():
                     os.write(master, b'\x1b[C' * 3 + b'\t' + b'\x1b[B' * 6 + b'\r')
                     wait(lambda: b'CanaryMiner / Pearl block subsidy' in transcript and b'Request [off]' in transcript)
                     assert b'Refresh 300 s' in transcript and b'--allow-public-reward' in transcript and b'--no-market' in transcript
+                    assert b'Maximum observation age 120 s' in transcript
                     transcript = b''
                     os.write(master, b' \t\r59\r')
                     wait(lambda: b'Enter 60 to 86400 s.' in transcript)
@@ -186,19 +188,22 @@ def main():
                     os.write(master, b'\x1b')
                     wait(lambda: b'> Refresh 300 s' in transcript)
                     transcript = b''
-                    os.write(master, b'\r61\rv')
-                    wait(lambda: b'Request off -> on' in transcript and b'Refresh 300 -> 61 s' in transcript)
+                    os.write(master, b'\r61\r\t\r410\rv')
+                    wait(lambda: b'Request off -> on' in transcript and b'Refresh 300 -> 61 s' in transcript
+                         and b'Maximum observation age 120 -> 410 s' in transcript)
                     assert runtime.read_text() == json.dumps(original_runtime)
                     os.write(master, b'\r')
                     wait(lambda: b'Subsidy saved.' in transcript)
                     assert json.loads(runtime.read_text()) == dict(original_runtime, public_reward_requested=True,
-                                                                   public_reward_refresh_seconds=61)
+                                                                   public_reward_refresh_seconds=61,
+                                                                   public_reward_max_observation_age_seconds=410)
                     transcript = b''
                     os.write(master, b'\x1b')
                     wait(lambda: b'CanaryMiner / Settings' in transcript)
                     transcript = b''
                     os.write(master, b'\r')
-                    wait(lambda: b'> Request [on]' in transcript and b'Refresh 61 s' in transcript)
+                    wait(lambda: b'> Request [on]' in transcript and b'Refresh 61 s' in transcript
+                         and b'Maximum observation age 410 s' in transcript)
                     os.write(master, b'q')
                     child.wait(timeout=4)
                     assert child.returncode == 0 and not target.exists()
