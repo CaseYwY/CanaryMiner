@@ -92,6 +92,7 @@ if(CANARY_ENABLE_NATIVE_SETTINGS_LANGUAGE)
   add_library(canary_native_settings_language STATIC
     "${CMAKE_SOURCE_DIR}/src/product/native_settings_text.cpp"
     "${CMAKE_SOURCE_DIR}/src/product/native_settings_panel.cpp"
+    "${CMAKE_SOURCE_DIR}/src/product/native_game_settings.cpp"
     "${CMAKE_SOURCE_DIR}/src/product/native_dashboard.cpp"
     "${CMAKE_SOURCE_DIR}/src/product/native_language_editor.cpp")
   target_compile_features(canary_native_settings_language PUBLIC cxx_std_17)

@@ -1280,6 +1280,9 @@ int nativeLanguageDashboard(const std::filesystem::path &directory, const Langua
     options.stop = &fixtureSignalStop;
     options.uiPreferencesPath = (state / "ui-preferences.json").u8string();
     options.languagePreferencesPath = languagePath.u8string();
+    options.gamePreferencesPath = (state / "game-preferences.json").u8string();
+    options.gameContext.running = true;
+    options.gameContext.effective = GamePreferences{};
     LanguagePreferencesStore store(languagePath);
     LanguagePreferences saved;
     if (!store.load(&saved, nullptr) || !applyLanguageOverrides(saved, overrides, &options.languageContext.requested)) return 85;

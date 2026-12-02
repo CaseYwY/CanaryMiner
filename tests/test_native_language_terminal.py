@@ -36,11 +36,17 @@ ZH_DASHBOARD_LOG = "矿工输出（已脱敏）"
 ZH_DASHBOARD_SETTINGS = "[S] 设置"
 ZH_DASHBOARD_QUIT = "[Q] 停止"
 ZH_PRESENTATION_SAVED = "显示更改已生效"
+ZH_GAME = "游戏 / 已保存默认值"
+ZH_GAME_REVIEW = "仅审阅 game-preferences.json"
+ZH_GAME_SAVED = "已保存游戏默认值"
+ZH_GAME_LEAVE = "未保存的游戏默认值"
+EN_GAME = "Games / saved defaults"
 DONATION_LINK = "https://github.com/CaseYwY/CanaryMiner#developer-donation"
 DASHBOARD_LOG_LINE = "GPU 0: Accepted +1 / Error"
 UNICODE_DEVICE = "显卡测试一二三四五六"
 RIGHT = b"\x1b[C"
 LEFT = b"\x1b[D"
+UP = b"\x1b[A"
 DOWN = b"\x1b[B"
 PAGE_UP = b"\x1b[5~"
 PAGE_DOWN = b"\x1b[6~"
@@ -429,6 +435,187 @@ def check_presentation_refusal(cli, driver, helper, root, saved_language):
         assert language.read_bytes() == saved_language
 
 
+def open_game(session, *, chinese=True):
+    session.until(ZH_SETTINGS if chinese else EN_SETTINGS)
+    session.send(RIGHT * 5 + b"\t\r")
+    session.until(ZH_GAME if chinese else EN_GAME)
+
+
+def check_game_settings(cli, driver, root, saved_language):
+    config, language = make_config(root / "game settings")
+    language.write_bytes(saved_language)
+    game = language.parent / "game-preferences.json"
+    original_config = config.read_bytes()
+    scope, other_scope = ("Windows 会话", "Linux 原生 UID") if driver else ("Linux 原生 UID", "Windows 会话")
+
+    with Session(cli, driver, config) as session:
+        open_game(session)
+        session.until("没有活动会话", "模式：off", "目标：", "范围：" + scope, "轮询 ms：500",
+                      "退出去抖 ms：2000", "最大时效 ms：2000", missing=("Games / saved defaults",))
+        session.send(b" " + DOWN + b"\rnot/a/basename.exe\r")
+        session.until("ASCII", "不是路径或模式", "[Ctrl+C]", missing=(ZH_GAME_REVIEW,))
+        assert not game.exists()
+        session.send(ESCAPE)
+        session.until("模式：pause", "目标：", missing=("[Ctrl+C]",))
+        session.send(b"\rQDLS.exe")
+        session.until("目标：", "> QDLS.exe_", "[Ctrl+C]", missing=("[Q] 停止",))
+        session.send(b"\r" + DOWN + b" ")
+        session.until("目标：QDLS.exe", "范围：" + other_scope)
+        for number, label in ((b"750", "轮询 ms"), (b"0", "退出去抖 ms"), (b"1500", "最大时效 ms")):
+            session.send(DOWN + b"\r" + number + b"\r")
+            session.until(f"{label}：{number.decode('ascii')}")
+
+        session.send(b"v")
+        session.until(ZH_GAME_REVIEW, "仅下次明确启动父进程生效。", "非 off 请求会拒绝启动。",
+                      "模式：off -> pause", "QDLS.exe", f"{scope} -> {other_scope}", "轮询 ms：500 -> 750",
+                      "退出去抖 ms：2000 -> 0", "最大时效 ms：2000 -> 1500", "没有活动会话。",
+                      missing=("Review game-preferences.json only",))
+        assert not game.exists(), "opening Games Review wrote the draft"
+        session.send(b"\r")
+        session.until(ZH_GAME, ZH_GAME_SAVED, "目标：QDLS.exe")
+        session.quit()
+
+    saved = game.read_bytes()
+    assert json.loads(saved) == {
+        "schema_version": 1, "mode": "pause", "target_executable": "QDLS.exe",
+        "target_scope": "linux_native_uid_image" if driver else "windows_session_image",
+        "poll_ms": 750, "exit_debounce_ms": 0, "maximum_detection_age_ms": 1500,
+    }
+
+    with Session(cli, driver, config) as session:
+        open_game(session)
+        session.send(DOWN + b"\rdiscard-fixture.exe\r")
+        session.until("目标：discard-fixture.exe")
+        session.send(ESCAPE)
+        session.until(ZH_GAME_LEAVE, "[D]", "[Esc]")
+        session.send(b"d")
+        session.until(ZH_SETTINGS)
+        session.quit()
+    assert game.read_bytes() == saved
+
+    with Session(cli, driver, config, ("--ascii-ui",)) as session:
+        open_game(session, chinese=False)
+        session.until("Target: QDLS.exe", missing=(ZH_GAME,))
+        session.send(b"v")
+        session.until("Review game-preferences.json only", "QDLS.exe")
+        session.quit(ascii_only=True)
+    assert game.read_bytes() == saved
+
+    assert config.read_bytes() == original_config
+    assert language.read_bytes() == saved_language
+    for name in ("ui-preferences.json", "runtime-preferences.json", "accepted-history.sqlite3"):
+        assert not (language.parent / name).exists(), f"game settings touched {name}"
+
+    narrow_config, narrow_language = make_config(root / "long game target")
+    narrow_language.write_bytes(saved_language)
+    narrow_game = narrow_language.parent / "game-preferences.json"
+    target = "".join(f"X{number:03}" for number in range(31)) + ".exe"
+    assert len(target) == 128
+    columns, rows = 40, 12
+    with Session(cli, driver, narrow_config, columns=columns, rows=rows) as session:
+        open_game(session)
+        session.send(DOWN + b"\r" + target.encode("ascii"))
+        assert_fits(session.until(target[-12:], "[Ctrl+C]", missing=("[Q] 停止",), join_rows=True), columns, rows)
+        session.send(b"\rv")
+        screen = session.until(ZH_GAME_REVIEW)
+        seen = set()
+        sections = {target[start:start + 8] for start in range(0, len(target), 8)}
+        for _ in range(40):
+            assert_fits(screen, columns, rows)
+            visible = "".join(line.strip() for line in screen.splitlines())
+            seen.update(section for section in sections if section in visible)
+            if "End of game defaults" in screen or "游戏默认值结束" in screen:
+                break
+            session.send(DOWN)
+            screen = session.until(changed_from=screen)
+        else:
+            raise AssertionError("narrow Game Review never reached its end marker")
+        assert seen == sections, f"long Game target was lost in review: {sections - seen}"
+        end = "End of game defaults" if "End of game defaults" in screen else "游戏默认值结束"
+        session.send(PAGE_DOWN * 4 + PAGE_UP)
+        assert_fits(session.until(ZH_GAME_REVIEW, missing=(end,), changed_from=screen), columns, rows)
+        session.send(PAGE_DOWN)
+        assert_fits(session.until(ZH_GAME_REVIEW, end), columns, rows)
+        assert not narrow_game.exists()
+        session.send(b"\r")
+        session.until(ZH_GAME_SAVED, "目标：", missing=(ZH_GAME_REVIEW,))
+        saved_long_target = narrow_game.read_bytes()
+        assert json.loads(saved_long_target)["target_executable"] == target
+        session.send(UP + b" " + DOWN + b"\rQDLS")
+        session.until("> QDLS_", "[Ctrl+C]", missing=("[Q] 停止",))
+        # The POSIX PTY has no controlling foreground process, so inject the actual signal.
+        if driver:
+            session.send(b"\x03")
+        else:
+            session.terminal.process.send_signal(signal.SIGINT)
+        assert b"Settings closed. No mining was started." in session.terminal.finish()
+    assert narrow_game.read_bytes() == saved_long_target, "Ctrl+C saved the game draft"
+    assert narrow_language.read_bytes() == saved_language
+    return saved
+
+
+def check_game_conflict(cli, driver, root, saved_language, saved_game):
+    for columns, rows in ((40, 12), (40, 15), (80, 24)):
+        config, language = make_config(root / f"game conflict {columns}x{rows}")
+        language.write_bytes(saved_language)
+        game = language.parent / "game-preferences.json"
+        game.write_bytes(saved_game)
+        newer = json.dumps(dict(json.loads(saved_game), poll_ms=777)).encode("utf-8")
+        with Session(cli, driver, config, columns=columns, rows=rows) as session:
+            open_game(session)
+            session.send(b" v")
+            session.until(ZH_GAME_REVIEW, "模式：pause -> coexist")
+            assert game.read_bytes() == saved_game
+            game.write_bytes(newer)
+            session.send(b"\r")
+            if columns == 40:
+                status = ("保存未确认。", "请放大窗口以检查。", "[Q]", "[Esc]")
+                hidden = ("R Reveal", "I Inspect", "Enter Use", "schema_version", "QDLS.exe", ZH_GAME_SAVED)
+                assert_fits(session.until(*status, missing=hidden), columns, rows)
+                session.send(b"r")
+                assert_fits(session.until(*status, missing=hidden), columns, rows)
+            else:
+                session.until("Preferences UNKNOWN - NOT Saved", "Private documents hidden", "I Inspect", "R Reveal",
+                              missing=("schema_version", ZH_GAME_SAVED))
+                session.send(b"r")
+                status = ("Preferences UNKNOWN - NOT Saved", "PRIVATE local review", "Bytes 0 /", "schema_version")
+                hidden = (ZH_GAME_SAVED,)
+                session.until(*status, missing=hidden)
+            session.send(b"\r")
+            session.until(*status, missing=hidden)
+            assert game.read_bytes() == newer
+            session.send(ESCAPE)
+            session.terminal.finish()
+        assert game.read_bytes() == newer
+        assert language.read_bytes() == saved_language
+
+
+def check_dashboard_game_settings(cli, driver, supervisor, root, saved_language, saved_game):
+    config, language = make_config(root / "dashboard game settings")
+    language.write_bytes(saved_language)
+    game = language.parent / "game-preferences.json"
+    game.write_bytes(saved_game)
+    with Session(cli, driver, config, columns=120, rows=42, supervisor=supervisor) as session:
+        session.until(ZH_DASHBOARD_HARDWARE, ZH_DASHBOARD_SETTINGS)
+        session.send(b"s")
+        open_game(session)
+        frozen = "实际：off（冻结）"
+        session.until(frozen, "模式：pause", "目标：QDLS.exe")
+        session.send(b" v")
+        session.until(ZH_GAME_REVIEW, "当前会话（冻结）：", "模式：pause -> coexist", "模式：off", "QDLS.exe")
+        assert game.read_bytes() == saved_game
+        session.send(b"\r")
+        session.until(ZH_GAME, ZH_GAME_SAVED, frozen, "模式：coexist")
+        session.send(ESCAPE)
+        session.until(ZH_SETTINGS)
+        session.send(ESCAPE)
+        session.until(ZH_DASHBOARD_HARDWARE, ZH_DASHBOARD_SETTINGS)
+        session.quit()
+    assert json.loads(game.read_bytes()) == dict(json.loads(saved_game), mode="coexist")
+    assert language.read_bytes() == saved_language
+    assert not (language.parent / "ui-preferences.json").exists()
+
+
 def check_dashboard(cli, driver, supervisor, root, saved):
     config, preferences = make_config(root / "dashboard")
     preferences.write_bytes(saved)
@@ -640,15 +827,19 @@ def main(cli, driver=None, supervisor=None, rejecting_helper=None):
         for name in ("ui-preferences.json", "runtime-preferences.json", "pool-security-preferences.json"):
             assert not (preferences.parent / name).exists(), f"language editor touched {name}"
         check_presentation(cli, driver, root, saved)
+        game = check_game_settings(cli, driver, root, saved)
+        check_game_conflict(cli, driver, root, saved, game)
         if rejecting_helper:
             check_presentation_refusal(cli, driver, rejecting_helper, root, saved)
         if supervisor:
             check_dashboard(cli, driver, supervisor, root, saved)
+            check_dashboard_game_settings(cli, driver, supervisor, root, saved, game)
 
     terminal = "Windows ConPTY" if driver else "Linux PTY"
     dashboard = " and localized Dashboard navigation, narrow frames, log preservation, and S entry" if supervisor else ""
     print(f"{terminal}: language save/relaunch, ASCII recovery, unsupported presentation, narrow review/leave, "
-          f"formatting isolation, display preference review and persistence{dashboard} passed")
+          f"formatting isolation, display preference review and persistence, game preference review and persistence"
+          f"{dashboard} passed")
 
 
 if __name__ == "__main__":

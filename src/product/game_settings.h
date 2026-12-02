@@ -6,6 +6,10 @@
 #include "game_field_messages.h"
 #include "game_panel_messages.h"
 #include "game_value_messages.h"
+#include "preference_save_notice.h"
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+#include "language_preferences.h"
+#endif
 namespace om {
 struct GameSettingsContext {bool running=false;std::optional<GamePreferences> effective;};
 enum class GameSettingsResult { None, Close, Quit };
@@ -13,17 +17,23 @@ enum class GameSettingsPage { Browse, Edit, Review, Leave };
 class GameSettingsPanel {
    public:
     using Save=std::function<bool(const GamePreferences &,std::string *)>;
-    bool visible=false,replaceInput=true;unsigned field=0,reviewOffset=0;
+    bool visible=false,replaceInput=true;unsigned field=0;
+    mutable unsigned reviewOffset=0;
     GameSettingsPage page=GameSettingsPage::Browse;GamePreferences active,draft;GameSettingsContext context;
     std::string input,message;
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+    PreferenceSaveNotice saveNotice = PreferenceSaveNotice::None;
+    std::optional<std::string> renderNative(int columns, int rows, ColorLevel color,
+                                            const LanguagePreferences &preferences) const;
+#endif
     void open(GamePreferences value,GameSettingsContext current){active=draft=std::move(value);context=std::move(current);visible=true;
-        field=reviewOffset=0;page=GameSettingsPage::Browse;message.clear();input.clear();}
+        field=reviewOffset=0;page=GameSettingsPage::Browse;clearMessage();input.clear();}
     bool dirty()const{return active!=draft;}
-    GameSettingsResult key(int key,const Save &save={}){
+    GameSettingsResult key(int key,const Save &save={},bool nativeReview=false){
         using PanelKey=i18n::GamePanelMessageKey;
         if(key==3)return GameSettingsResult::Quit;
         if(page==GameSettingsPage::Edit){
-            if(key==27){page=GameSettingsPage::Browse;message.clear();}
+            if(key==27){page=GameSettingsPage::Browse;clearMessage();}
             else if(key=='\r'||key=='\n'){
                 auto value=draft;bool ok=true;
                 if(field==1){ok=input.empty()||validGameProcessName(input);if(ok)value.executable=input;}
@@ -31,7 +41,7 @@ class GameSettingsPanel {
                     for(char c:input){if(c<'0'||c>'9'){ok=false;break;}number=number*10+static_cast<unsigned>(c-'0');}
                     ok=ok&&number<=(field==3?10000u:30000u)&&(field==4||number>=100);
                     if(ok){if(field==3)value.pollMs=number;else if(field==4)value.exitDebounceMs=number;else value.maximumDetectionAgeMs=number;}}
-                if(ok){draft=std::move(value);page=GameSettingsPage::Browse;message.clear();}
+                if(ok){draft=std::move(value);page=GameSettingsPage::Browse;clearMessage();}
                 else message=i18n::gamePanelEnglish(field==1?PanelKey::InvalidTarget:field==4?PanelKey::InvalidDebounce:field==3?PanelKey::InvalidPoll:PanelKey::InvalidAge);
             }else if(key==8||key==127){if(replaceInput)input.clear();else if(!input.empty())input.pop_back();replaceInput=false;}
             else if(key>=32&&key<=126){if(replaceInput)input.clear();replaceInput=false;if(input.size()<(field==1?128u:8u))input+=static_cast<char>(key);}
@@ -43,10 +53,17 @@ class GameSettingsPanel {
             if(key==27)page=GameSettingsPage::Browse;
             else if(key=='\r'||key=='\n'||key==kKeyF2)review();
         }else if(page==GameSettingsPage::Review){
-            if(key==27){page=GameSettingsPage::Browse;message.clear();}
-            else if(key==kKeyUp||key==kKeyPageUp)reviewOffset=reviewOffset>(key==kKeyUp?1u:5u)?reviewOffset-(key==kKeyUp?1u:5u):0;
-            else if(key==kKeyDown||key==kKeyPageDown)reviewOffset=(std::min)(1000u,reviewOffset+(key==kKeyDown?1u:5u));
-            else if(key=='\r'||key=='\n'||key==kKeyF2){if(!validGamePreferences(draft,&message,&field)){page=GameSettingsPage::Browse;return GameSettingsResult::None;}
+            const unsigned pageStep = nativeReview ? 1u : 5u;
+            if(key==27){page=GameSettingsPage::Browse;clearMessage();}
+            else if(key==kKeyUp||key==kKeyPageUp){const auto step=key==kKeyUp?1u:pageStep;reviewOffset=reviewOffset>step?reviewOffset-step:0;}
+            else if(key==kKeyDown||key==kKeyPageDown) {
+                unsigned limit = 1000;
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+                if (nativeReview) limit = reviewMaximum_;
+#endif
+                reviewOffset=(std::min)(limit,reviewOffset+(key==kKeyDown?1u:pageStep));
+            }
+            else if(key=='\r'||key=='\n'||key==kKeyF2){clearMessage();if(!validGamePreferences(draft,&message,&field)){page=GameSettingsPage::Browse;return GameSettingsResult::None;}
                 std::string error;if(save&&save(draft,&error)){active=draft;page=GameSettingsPage::Browse;message=i18n::gamePanelEnglish(PanelKey::Saved);}
                 else message=error.empty()?i18n::gamePanelEnglish(PanelKey::SaveFailed):error;}
         }else if(key==27){if(dirty())page=GameSettingsPage::Leave;else{visible=false;return GameSettingsResult::Close;}}
@@ -54,7 +71,7 @@ class GameSettingsPanel {
         else if(key==kKeyUp||key==kKeyBackTab)field=(field+5)%6;
         else if(key==kKeyDown||key=='\t')field=(field+1)%6;
         else if(key==' '||key=='\r'||key=='\n'){
-            message.clear();
+            clearMessage();
             if(field==0)draft.mode=draft.mode==GameIntent::Off?GameIntent::Pause:draft.mode==GameIntent::Pause?GameIntent::Coexist:GameIntent::Off;
             else if(field==2)draft.adapter=draft.adapter==GameProcessAdapter::WindowsSessionImage?GameProcessAdapter::LinuxUidNativeImage:GameProcessAdapter::WindowsSessionImage;
             else{input=value(draft,field);replaceInput=true;page=GameSettingsPage::Edit;}
@@ -104,7 +121,25 @@ class GameSettingsPanel {
         return text;
     }
    private:
-    void review(){if(validGamePreferences(draft,&message,&field)){page=GameSettingsPage::Review;reviewOffset=0;message.clear();}else page=GameSettingsPage::Browse;}
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+    mutable unsigned reviewMaximum_ = 1000;
+#endif
+    void clearMessage() {
+        message.clear();
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+        saveNotice = PreferenceSaveNotice::None;
+#endif
+    }
+    void review(){
+        clearMessage();
+        if(validGamePreferences(draft,&message,&field)){
+            page=GameSettingsPage::Review;
+            reviewOffset=0;
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+            reviewMaximum_=1000;
+#endif
+        }else page=GameSettingsPage::Browse;
+    }
     static std::string label(unsigned field){const auto &keys=i18n::gameFieldKeys();return i18n::gameFieldEnglish(field<keys.size()?keys[field]:i18n::GameFieldMessageKey::Invalid);}
     static std::string value(const GamePreferences &v,unsigned field){switch(field){
         case 0:return gameModeName(v.mode);case 1:return v.executable;case 2:return i18n::gameFieldEnglish(v.adapter==GameProcessAdapter::WindowsSessionImage?i18n::GameFieldMessageKey::WindowsSession:i18n::GameFieldMessageKey::LinuxNativeUid);

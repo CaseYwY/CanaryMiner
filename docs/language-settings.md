@@ -22,7 +22,11 @@ Privacy, Details and Log groups include translated fields and before/after value
 pending message while waiting for a writer receipt. If that save conflicts with a newer file, the narrow view marks it
 unconfirmed and asks for a larger window before inspecting the conflict. A rejected or unadmitted request leaves the draft
 open and reports that result separately. The numeric formatting requests remain separate.
-Specialist settings, reference details and the miner's redacted log text keep their existing language.
+Games also uses the Chinese preview for the six defaults, validation, review and save status. Review shows the next
+explicit start's defaults and the running session's frozen values. Page and arrow keys scroll by one display row. A long
+process name wraps for review. In the editor, Q/D/L/S are input and Ctrl+C stops. Other specialist settings, reference
+details and the miner's redacted log text keep their existing language.
+After a Game file conflict, the preview asks for a larger window if the shared inspector cannot fit a private data row.
 The Chinese copy is machine-assisted and still needs human review.
 
 Use **M**, **D** and **L** for Main, Details and Log. The localized Dashboard wraps by display cells. At narrow

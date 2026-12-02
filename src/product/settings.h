@@ -9,6 +9,7 @@
 
 #include "../core/telemetry.h"
 #include "dashboard.h"
+#include "preference_save_notice.h"
 #include "ui_preferences.h"
 #include "runtime_settings.h"
 #include "game_settings.h"
@@ -37,7 +38,7 @@ namespace om {
 
 enum class SettingsPage { Browse, Review, Leave };
 enum class SettingsResult { None, Close, Quit, OpenRuntime, OpenManualMarket, OpenElectricity, OpenTariff, OpenGame, OpenPoolSecurity, OpenLanguage };
-enum class DisplaySaveNotice { None, NotAdmitted, Rejected, Unconfirmed };
+using DisplaySaveNotice = PreferenceSaveNotice;
 
 class SettingsPanel {
    public:
@@ -51,6 +52,7 @@ class SettingsPanel {
     std::string message;
 #if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
     DisplaySaveNotice displaySaveNotice = DisplaySaveNotice::None;
+    bool gameLoadUnavailable = false;
 #endif
     RuntimeSettingsPanel runtime;
     GameSettingsPanel game;
@@ -79,6 +81,7 @@ class SettingsPanel {
         message.clear();
 #if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
         displaySaveNotice = DisplaySaveNotice::None;
+        gameLoadUnavailable = false;
 #endif
         runtime.visible = false;
         game.visible = false;
@@ -128,9 +131,23 @@ class SettingsPanel {
     }
     SettingsResult routeKey(int key,const Save &save,const RuntimeSettingsPanel::Save &runtimeSave,const ManualMarketSettingsPanel::Save &manualSave,uint64_t nowUtc,const ElectricitySettingsPanel::Save &electricitySave,const TariffSettingsPanel::Save &tariffSave,const GameSettingsPanel::Save &gameSave,const PoolSecuritySettingsPanel::Save &poolSave,const LanguageSettingsPanel::Save &languageSave,
                             [[maybe_unused]] const LanguageSettingsContext *presentation = nullptr) {
+        const auto nativeReview = [&] {
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+            return presentation && presentation->nativeTerminal && canRenderChineseSettings(presentation->requested);
+#else
+            return false;
+#endif
+        };
         if(language.visible)return language.key(key,languageSave)==LanguageSettingsResult::Quit?SettingsResult::Quit:SettingsResult::None;
         if(poolSecurity.visible)return poolSecurity.key(key,poolSave)==PoolSecuritySettingsResult::Quit?SettingsResult::Quit:SettingsResult::None;
-        if(game.visible)return game.key(key,gameSave)==GameSettingsResult::Quit?SettingsResult::Quit:SettingsResult::None;
+        if (game.visible) {
+            const bool localized = nativeReview();
+            const auto result = game.key(key, gameSave, localized);
+            // The bridge mirrors Game notices to the parent for the legacy renderer. A closed
+            // localized editor must not leave a stale pending notice in the root panel.
+            if (localized && result == GameSettingsResult::Close) message.clear();
+            return result == GameSettingsResult::Quit ? SettingsResult::Quit : SettingsResult::None;
+        }
         if(meterArchive.visible)return meterArchive.key(key)?SettingsResult::Quit:SettingsResult::None;
         if(billingReview.visible)return billingReview.key(key,billingAccess)==BillingReviewResult::Quit?SettingsResult::Quit:SettingsResult::None;
         if(energyAuthorization.visible){updateEnergyAuthorization();return energyAuthorization.key(key,energyAuthorizationAccess)==EnergyAuthorizationPanelResult::Quit?SettingsResult::Quit:SettingsResult::None;}
@@ -153,12 +170,7 @@ class SettingsPanel {
             return SettingsResult::None;
         }
         if (page == SettingsPage::Review) {
-#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
-            const int pageStep = presentation && presentation->nativeTerminal &&
-                canRenderChineseSettings(presentation->requested) ? 1 : 5;
-#else
-            const int pageStep = 5;
-#endif
+            const int pageStep = nativeReview() ? 1 : 5;
             if (key == 27) { page = SettingsPage::Browse; message.clear(); }
             else if (key == kKeyUp || key == kKeyPageUp) reviewOffset = std::max(0, reviewOffset - (key == kKeyUp ? 1 : pageStep));
             else if (key == kKeyDown || key == kKeyPageDown)
@@ -269,7 +281,15 @@ class SettingsPanel {
         if (language.visible) return language.render(columns, rows, color);
 #endif
         if(poolSecurity.visible)return poolSecurity.render(columns,rows,color);
-        if(game.visible)return game.render(columns,rows,color);
+        if (game.visible) {
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+            if (chinese) {
+                if (auto localized = game.renderNative(columns, rows, color, presentation->requested))
+                    return std::move(*localized);
+            }
+#endif
+            return game.render(columns, rows, color);
+        }
         if(meterArchive.visible)return meterArchive.render(columns,rows,color);
         if(billingReview.visible)return billingReview.render(columns,rows,color);
         if(energyAuthorization.visible)return energyAuthorization.render(columns,rows,color,energyAuthorizationAccess);

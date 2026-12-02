@@ -6,11 +6,14 @@
 
 namespace om {
 
+struct TerminalMessageRows;
+
 // Only called from an admitted interactive terminal.
 bool nativeSettingsTerminalUsable();
 bool canRenderChineseSettings(const LanguagePreferences &preferences);
+enum class NativeSettingsPending { LanguageSave, DisplaySave, GameLoad, GameSave };
 std::optional<std::string> renderNativeSettingsPending(const LanguagePreferences &preferences,
-                                                       int columns, int rows, ColorLevel color, bool language);
+                                                       int columns, int rows, ColorLevel color, NativeSettingsPending pending);
 std::optional<std::string> renderNativeSettingsConflict(const LanguagePreferences &preferences,
                                                         int columns, int rows, ColorLevel color);
 
@@ -21,6 +24,8 @@ public:
 
     bool append(std::vector<std::string> &rows, std::vector<TerminalSegment> text) const;
     bool append(std::vector<std::string> &rows, std::string text, Tone tone = Tone::Plain) const;
+    void appendMessage(std::vector<std::string> &rows, const TerminalMessageRows &message,
+                       std::string_view marker = {}, Tone markerTone = Tone::Plain) const;
     bool appendControls(std::vector<std::string> &rows,
                         std::initializer_list<std::pair<std::string_view, std::string_view>> controls) const;
 
