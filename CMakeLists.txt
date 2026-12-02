@@ -77,9 +77,12 @@ target_link_libraries(canaryminer PRIVATE canary_economics canary_preferences_ow
 if(CANARY_ENABLE_NATIVE_SETTINGS_LANGUAGE)
   target_link_libraries(canaryminer PRIVATE canary_native_settings_language)
   if(WIN32)
-    set(native_icu_reader "${CMAKE_DUMPBIN}")
+    set(native_icu_reader "${CMAKE_LINKER}")
   else()
     set(native_icu_reader "${CMAKE_READELF}")
+  endif()
+  if(NOT EXISTS "${native_icu_reader}")
+    message(FATAL_ERROR "Cannot locate the toolchain binary reader for native Settings language")
   endif()
   add_custom_command(TARGET canaryminer POST_BUILD
     COMMAND "${CMAKE_COMMAND}"

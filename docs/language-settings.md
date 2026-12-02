@@ -72,7 +72,7 @@ SIGINT, frozen CLI requests and unchanged worker-start records. The initial CLI 
 forms; a minimal real-process probe distinguished them. The PTY now waits for a browse-only marker rather than a title shared
 with the review page, preventing a stale frame from authorizing a second Esc.
 
-Exact final platform counts, regressions and privacy evidence belong to the [execution ledger](architecture/execution-plan.md).
-Linux uses strict direct GCC, not Linux CMake. These are host/synthetic checks, not production CUDA/GPU/game/pool/financial or
-physical-terminal qualification. Native all-domain/typed-layout activation, complete plural/date/time messages, data-owner
-policy, real terminal/font/accessibility tests and human translation review remain separate work.
+The [execution ledger](architecture/execution-plan.md) records the original P-13e checks. The Chinese preview builds through
+CMake on Windows and Linux. Its ConPTY and PTY tests cover the idle command and the Settings entry of an inert supervisor.
+Further work covers the remaining native pages, plural and date/time messages, physical terminal fonts, accessibility,
+translation review and release qualification.

@@ -1,6 +1,6 @@
 # Installable native language builds use the linked ICU data, without an ICU runtime search.
 if(WIN32)
-  execute_process(COMMAND "${CANARY_BINARY_READER}" /dependents "${CANARY_NATIVE_BINARY}"
+  execute_process(COMMAND "${CANARY_BINARY_READER}" /dump /dependents "${CANARY_NATIVE_BINARY}"
     RESULT_VARIABLE read_status OUTPUT_VARIABLE imports ERROR_VARIABLE read_error)
   string(TOLOWER "${imports}" imports)
   set(dynamic_icu "[ \t]icu(uc|in|dt)[a-z0-9._-]*\\.dll")
