@@ -1062,7 +1062,69 @@ static void testTransportAggregation() {
     views.pop_back();CHECK(observe().observation.security==PoolTransportSecurity::Unknown);
 }
 
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+namespace {
+class LanguageDashboardReader final : public DisplaySampleReader {
+public:
+    DisplaySampleReading read(size_t, const std::atomic<bool> &) override { return {}; }
+};
+
+class LanguageDashboardFleet final : public WorkerFleet {
+    unsigned &launches_;
+    bool stopped_ = false;
+public:
+    explicit LanguageDashboardFleet(unsigned &launches) : launches_(launches) {}
+    bool start(unsigned slots, GameGuardTime) override { return slots == 1; }
+    bool launch(unsigned slot, std::filesystem::path, std::vector<std::string>, unsigned, GameGuardTime) override {
+        return slot == 0 && ++launches_ == 1;
+    }
+    void tick(GameGuardTime, const WorkerFleetEvidence &) override {}
+    WorkerFleetState state() const override { return stopped_ ? WorkerFleetState::Stopped : WorkerFleetState::Active; }
+    WorkerFleetSnapshot snapshot(unsigned) const override {
+        WorkerFleetSnapshot view;
+        view.requested = launches_ == 1;
+        view.done = view.reaped = stopped_;
+        view.exitCode = stopped_ ? 0 : -1;
+        return view;
+    }
+    std::vector<std::string> takeLines(unsigned) override { return {}; }
+    void requestStop() override { stopped_ = true; }
+    void stop() override {}
+};
+
+int nativeLanguageDashboard(const std::filesystem::path &directory) {
+    // Exercise the real dashboard and preference owner with a memory-only fleet and reader.
+    const auto state = std::filesystem::absolute(directory);
+    const auto languagePath = state / "language-preferences.json";
+    unsigned launches = 0;
+    auto options = baseOptions();
+    options.dashboard = options.noEnergy = options.noMarket = true;
+    options.donationOn = false;
+    options.seeds = {seed(0)};
+    options.exe = "unused synthetic worker";
+    options.stop = &fixtureSignalStop;
+    options.uiPreferencesPath = (state / "ui-preferences.json").u8string();
+    options.languagePreferencesPath = languagePath.u8string();
+    LanguagePreferencesStore store(languagePath);
+    if (!store.load(&options.languageContext.requested, nullptr)) return 85;
+    options.displaySampleFactory = [](const std::vector<DisplaySampleTarget> &) {
+        return std::make_unique<LanguageDashboardReader>();
+    };
+    options.workerFleetFactory = [&launches](const SessionIntent &, SessionToken) {
+        return std::make_unique<LanguageDashboardFleet>(launches);
+    };
+    Supervisor supervisor(std::move(options));
+    const int result = supervisor.run();
+    return result == kExitOk && launches != 1 ? 86 : result;
+}
+} // namespace
+#endif
+
 int main(int argc, char **argv) {
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+    if (argc == 3 && std::string(argv[1]) == "--native-language-dashboard-test")
+        return nativeLanguageDashboard(std::filesystem::u8path(argv[2]));
+#endif
     if(argc==2&&std::string(argv[1])=="--market-reference-bridge-test"){
         if(!platformInit())return 83;
         testStopAlreadyRequested();testMarketReferenceBridge();const auto result=finishTests("native market-reference factory, projection, revocation and actual-fleet-join ordering");platformShutdown();return result;

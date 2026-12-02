@@ -409,7 +409,11 @@ int main(int argc, char **argv) {
         return kExitConfig;
     }
     const bool explicitPresentation=cli.ov.presentation.language.has_value()||cli.ov.presentation.formattingLocale.has_value()||cli.ov.presentation.ascii;
-    if(explicitPresentation)fprintf(stderr,"Language request: effective UI en / legacy per-field formatting; full native translation/layout integration unavailable. No mining setting changed.\n");
+    if (explicitPresentation
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+        && (cli.help || (cli.command != Command::Settings && cli.command != Command::Run))
+#endif
+    ) fprintf(stderr,"Language request: effective UI en / legacy per-field formatting; full native translation/layout integration unavailable. No mining setting changed.\n");
     if (cli.command == Command::Version) {
         constexpr const char *energyCapability =
 #if defined(CANARY_ENABLE_ENERGY_RUNTIME) && CANARY_ENABLE_ENERGY_RUNTIME
@@ -450,12 +454,24 @@ int main(int argc, char **argv) {
         std::string error;
         if(!available)fprintf(stderr,"Language preferences unavailable; legacy English presentation retained; original file preserved.\n");
         if(!applyLanguageOverrides(saved,cli.ov.presentation,&languageContext.requested,&error))languageContext.requested=LanguagePreferences{};
+#if !defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
         if(!explicitPresentation&&languageContext.requested!=LanguagePreferences{})fprintf(stderr,"Language request: effective UI en / legacy per-field formatting; full native translation/layout integration unavailable. No mining setting changed.\n");
+#endif
     };
     GpuTuningPlatform tuningPlatform = currentGpuTuningPlatform();
     if (cli.command == Command::Status) return commandStatus(cfg, cli.ov.json);
     if (cli.command == Command::Settings) {
-        if (cli.help) { printf("canary-miner settings [--config FILE] [--meter-review FILE [--previous-cycle FILE]] [--language ID] [--format-locale ID] [--ascii-ui]\nEdit display/runtime/game/presentation requests without starting mining.\nSelect a saved .cmr bill with --meter-review. Add --previous-cycle to check its link to the previous bill. Press Enter in Settings to read the selected files.\nEffective legacy English remains until all-domain native integration is available.\n"); return kExitOk; }
+        if (cli.help) {
+            std::puts("canary-miner settings [--config FILE] [--meter-review FILE [--previous-cycle FILE]] [--language ID] [--format-locale ID] [--ascii-ui]\n"
+                "Edit display/runtime/game/presentation requests without starting mining.\n"
+                "Select a saved .cmr bill with --meter-review. Add --previous-cycle to check its link to the previous bill. Press Enter in Settings to read the selected files.\n"
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+                "On UTF-8 terminals, save zh-Hans and logical text order and reopen for Chinese Settings navigation. --ascii-ui uses English.");
+#else
+                "Effective legacy English remains until all-domain native integration is available.");
+#endif
+            return kExitOk;
+        }
         meter_archive::Selection meterArchiveSelection;
         const auto selectPath = [&](int index, const char *option, std::string &path) {
             if (!index) return true;

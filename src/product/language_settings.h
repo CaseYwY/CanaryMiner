@@ -1,4 +1,4 @@
-// Native ASCII editor for independent presentation requests. No ICU/data loading or runtime/mining activation.
+// Independent presentation requests and the legacy ASCII editor.
 #pragma once
 #include "dashboard.h"
 #include "language_preferences.h"
@@ -8,39 +8,60 @@
 namespace om {
 enum class LanguageSettingsResult { None, Close, Quit };
 enum class LanguageSettingsPage { Browse, Review, Leave };
-struct LanguageSettingsContext {bool running=false,cliOverrides=false;LanguagePreferences requested;};
+enum class LanguageSettingsNotice { None, Draft, Invalid, Saved, SaveFailed, Queued, Refused, Unknown, Unavailable, Reopened };
+struct LanguageSettingsContext {bool running=false,cliOverrides=false;LanguagePreferences requested;bool nativeTerminal=false;};
 class LanguageSettingsPanel {
    public:
     using Save=std::function<bool(const LanguagePreferences &,std::string *)>;
     bool visible=false;unsigned field=0,reviewOffset=0;LanguagePreferences active,draft;LanguageSettingsContext context;
     LanguageSettingsPage page=LanguageSettingsPage::Browse;std::string message;
-    void open(LanguagePreferences value,LanguageSettingsContext current={}){active=draft=std::move(value);context=std::move(current);visible=true;field=reviewOffset=0;page=LanguageSettingsPage::Browse;message.clear();}
+    LanguageSettingsNotice notice=LanguageSettingsNotice::None;
+    void open(LanguagePreferences value,LanguageSettingsContext current={}){active=draft=std::move(value);context=std::move(current);visible=true;field=reviewOffset=0;page=LanguageSettingsPage::Browse;message.clear();notice=LanguageSettingsNotice::None;}
     bool dirty()const{return active!=draft;}
+    void confirmSaved(const LanguagePreferences &saved){
+        active=draft=saved;
+        page=LanguageSettingsPage::Browse;
+        message=i18n::languagePanelEnglish(i18n::LanguagePanelMessageKey::SavedRequests);
+        notice=LanguageSettingsNotice::Saved;
+    }
     LanguageSettingsResult key(int key,const Save &save={}){
         if(key==3||key=='q'||key=='Q')return LanguageSettingsResult::Quit;
         if(page==LanguageSettingsPage::Leave){if(key=='d'||key=='D'){draft=active;visible=false;return LanguageSettingsResult::Close;}
             if(key==27)page=LanguageSettingsPage::Browse;else if(key=='\r'||key=='\n'||key==kKeyF2)review();return LanguageSettingsResult::None;}
         if(page==LanguageSettingsPage::Review){
-            if(key==27){page=LanguageSettingsPage::Browse;message.clear();}
+            if(key==27){page=LanguageSettingsPage::Browse;message.clear();notice=LanguageSettingsNotice::None;}
             else if(key==kKeyUp||key==kKeyPageUp)reviewOffset=reviewOffset>(key==kKeyUp?1u:5u)?reviewOffset-(key==kKeyUp?1u:5u):0;
             else if(key==kKeyDown||key==kKeyPageDown)reviewOffset=std::min(4096u,reviewOffset+(key==kKeyDown?1u:5u));
-            else if(key=='\r'||key=='\n'||key==kKeyF2){std::string error;if(!validLanguagePreferences(draft,&error)){message=error;page=LanguageSettingsPage::Browse;}
-                else if(save&&save(draft,&error)){active=draft;page=LanguageSettingsPage::Browse;message=i18n::languagePanelEnglish(i18n::LanguagePanelMessageKey::SavedRequests);}
-                else message=error.empty()?i18n::languagePanelEnglish(i18n::LanguagePanelMessageKey::SaveFailed):error;}
+            else if(key=='\r'||key=='\n'||key==kKeyF2){
+                std::string error;
+                if(!validLanguagePreferences(draft,&error)){
+                    message=error;
+                    page=LanguageSettingsPage::Browse;
+                    notice=LanguageSettingsNotice::Invalid;
+                }else{
+                    notice=LanguageSettingsNotice::SaveFailed;
+                    if(save&&save(draft,&error))confirmSaved(draft);
+                    else message=error.empty()?i18n::languagePanelEnglish(i18n::LanguagePanelMessageKey::SaveFailed):error;
+                }
+            }
             return LanguageSettingsResult::None;
         }
         if(key==27){if(dirty())page=LanguageSettingsPage::Leave;else{visible=false;return LanguageSettingsResult::Close;}}
         else if(key=='v'||key=='V'||key==kKeyF2)review();
         else if(key==kKeyUp||key==kKeyBackTab)field=(field+7)%8;
         else if(key==kKeyDown||key=='\t')field=(field+1)%8;
-        else if(key==' '||key=='\r'||key=='\n'||key==kKeyRight||key==kKeyLeft){change(key==kKeyLeft?-1:1);message=i18n::languagePanelEnglish(i18n::LanguagePanelMessageKey::DraftOnly);}
+        else if(key==' '||key=='\r'||key=='\n'||key==kKeyRight||key==kKeyLeft){change(key==kKeyLeft?-1:1);message=i18n::languagePanelEnglish(i18n::LanguagePanelMessageKey::DraftOnly);notice=LanguageSettingsNotice::Draft;}
         return LanguageSettingsResult::None;
     }
-    std::string render(int columns,int rows,ColorLevel color)const{
+    std::string render(int columns,int rows,ColorLevel color,bool nativeLanguageAvailable=false)const{
         using namespace dash_detail;const auto width=static_cast<std::size_t>(std::max(20,columns)-1);
         using PanelKey=i18n::LanguagePanelMessageKey;
         if(rows>0&&rows<12)return i18n::languagePanelEnglish(PanelKey::ShortTitle)+"\n"+i18n::languagePanelEnglish(PanelKey::ShortResize)+"\n"+i18n::languagePanelEnglish(PanelKey::ShortKeys)+"\n";
-        const auto footer=wrapText(i18n::languagePanelEnglish(page==LanguageSettingsPage::Review?PanelKey::FooterReview:PanelKey::FooterBrowse),width);
+        auto footer=wrapText(i18n::languagePanelEnglish(page==LanguageSettingsPage::Review?PanelKey::FooterReview:PanelKey::FooterBrowse),width);
+        if(nativeLanguageAvailable&&page==LanguageSettingsPage::Browse&&columns>=40){
+            const auto hint=wrapText("For Chinese settings, choose zh-Hans + logical, with direction auto or ltr. Save and restart.",width);
+            footer.insert(footer.end(),hint.begin(),hint.end());
+        }
         const auto budget=rows>0?static_cast<std::size_t>(std::max(1,rows-static_cast<int>(footer.size())-2)):4096;
         std::vector<std::string> body;std::size_t focus=0;const auto add=[&](const std::string &text){const auto lines=wrapText(text,width);body.insert(body.end(),lines.begin(),lines.end());};
         add(i18n::languagePanelEnglish(PanelKey::Title)+(dirty()?i18n::languagePanelEnglish(PanelKey::UnsavedSuffix):std::string{}));
@@ -61,11 +82,30 @@ class LanguageSettingsPanel {
         std::size_t start=0;if(body.size()>budget){if(page==LanguageSettingsPage::Review)start=std::min(static_cast<std::size_t>(reviewOffset),body.size()-budget);
             else if(page==LanguageSettingsPage::Browse&&focus>=budget)start=std::min(focus,body.size()-budget);}
         std::string result;for(auto i=start;i<body.size()&&i<start+budget;++i)result+=paint(body[i],i==0?Tone::Canary:Tone::Plain,color)+"\n";
-        result+=paint(clip(message.empty()?i18n::languagePanelEnglish(PanelKey::InactiveRequests):message,width),Tone::Plain,color)+"\n";
+        const auto status=nativeLanguageAvailable?nativeEnglishStatus():message;
+        result+=paint(clip(status.empty()?i18n::languagePanelEnglish(PanelKey::InactiveRequests):status,width),Tone::Plain,color)+"\n";
         for(const auto &line:footer)result+=paint(line,Tone::Plain,color)+"\n";
         return result;
     }
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+    std::optional<std::string> renderNative(int columns,int rows,ColorLevel color)const;
+#endif
    private:
+    std::string nativeEnglishStatus()const{
+        switch(notice){
+            case LanguageSettingsNotice::Saved:return "Language settings saved. Read on next startup.";
+            case LanguageSettingsNotice::Invalid:return "Invalid language settings. Edit the draft before saving.";
+            case LanguageSettingsNotice::Draft:return "Draft language settings. Review to save.";
+            case LanguageSettingsNotice::Queued:return "Language settings save pending confirmation.";
+            case LanguageSettingsNotice::Unknown:return "Language settings save outcome unknown.";
+            case LanguageSettingsNotice::Refused:return "Language settings operation refused. Draft retained.";
+            case LanguageSettingsNotice::Unavailable:return "Language settings operation unavailable.";
+            case LanguageSettingsNotice::Reopened:return "Current file loaded. Earlier save outcome unknown.";
+            case LanguageSettingsNotice::SaveFailed:return "Language settings save failed. Draft retained.";
+            case LanguageSettingsNotice::None:return message.empty()?std::string{}:"Language settings operation unconfirmed.";
+        }
+        return {};
+    }
     static std::string label(unsigned i){const auto &keys=i18n::languageFieldKeys();return i18n::languageFieldEnglish(i<keys.size()?keys[i]:i18n::LanguageFieldMessageKey::Invalid);}
     static std::string reviewStatus(const std::string &id){return i18n::languageFieldEnglish(id=="en"?i18n::LanguageFieldMessageKey::SourceReview:i18n::LanguageFieldMessageKey::DraftReview);}
     static std::string value(const LanguagePreferences &p,unsigned i){switch(i){case 0:return p.language;case 1:return p.formattingLocale;case 2:return presentationDigitsName(p.digits);case 3:return presentationOrderName(p.textOrder);
@@ -82,6 +122,6 @@ class LanguageSettingsPanel {
         else if(field==6)draft.emojiCells=draft.emojiCells==1?2:1;
         else if(field==7)draft.grouping=!draft.grouping;
     }
-    void review(){if(validLanguagePreferences(draft,&message)){page=LanguageSettingsPage::Review;reviewOffset=0;message.clear();}}
+    void review(){if(validLanguagePreferences(draft,&message)){page=LanguageSettingsPage::Review;reviewOffset=0;message.clear();notice=LanguageSettingsNotice::None;}else notice=LanguageSettingsNotice::Invalid;}
 };
 } // namespace om

@@ -257,6 +257,11 @@ Executed P-03a [intent/launcher evidence](../session-intent.md) covers explicit-
 
 ## T-I18N
 
+The [native Simplified Chinese Settings preview](../language-settings.md#simplified-chinese-preview) has a separate
+UTF-8 terminal test. It uses the ordinary idle command and the Settings entry of an inert supervisor. Both exercise
+review, persistence, frozen session language, reopening, ASCII recovery, unsupported layout choices and narrow windows.
+Test with and without the native capability. The optional installed artifact also checks its ICU imports and license.
+
 Test all declared locales/key coverage, placeholders/plurals, review/fallback status, UTF-8/grapheme/combining/wide/RTL snapshots, numeric/date/currency formatting and invariant flags/JSON/protocol/event codes. Changing language must not change tariff, timezone, currency, device or prices.
 
 [P-13a](../localization-catalog.md) checks the 16 exact IDs, current 13-key/autonym/review/RTL metadata, named-placeholder parity, explicit English fallback, invariant argument bytes, no printf/reparse, transactional failures and exact 4096-byte output. The generated full-scalar corpus and malformed/control negatives validate UTF-8 only. They do not qualify Unicode graphemes, cell widths, bidi/shaping, plurals, native selection, all UI domains, terminal/font/accessibility or human translation review.

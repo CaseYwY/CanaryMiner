@@ -47,6 +47,9 @@ inline int runSettingsCommand(const std::string &stateDir, volatile sig_atomic_t
     }catch(...){owner.reset();}
     if(!owner||!output){intent.stop();if(owner)owner->requestStop();if(output)output->requestStop(ConsoleCleanup::IdleRefused);if(billingAccess.requestStop)billingAccess.requestStop();return stop&&*stop?0:3;}
     enableAnsiOnWindows();
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+    languageContext.nativeTerminal = !g_asciiOnly && nativeSettingsTerminalUsable();
+#endif
     KeyReader keys;
     SettingsPanel panel;
     panel.open(UiPreferences{});
@@ -131,7 +134,7 @@ inline int runSettingsCommand(const std::string &stateDir, volatile sig_atomic_t
 #else
         const int columns=terminalColumns(80),rows=terminalRows(24);
 #endif
-        if(!output->submit(settingsFrameBytes(initial?"Preferences PENDING - NOT Saved\nInitial idle inspection\nNo mining is started\nQ/^C Stop; Esc Close\n":preferences.overlay()?preferences.render(columns,rows,color):panel.render(columns,rows,color)),true)){result=3;break;}
+        if(!output->submit(settingsFrameBytes(initial?"Preferences PENDING - NOT Saved\nInitial idle inspection\nNo mining is started\nQ/^C Stop; Esc Close\n":preferences.overlay()?preferences.render(columns,rows,color):panel.render(columns,rows,color,&preferences.context.language)),true)){result=3;break;}
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
     }
     }catch(...){result=3;}

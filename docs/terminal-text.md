@@ -2,7 +2,7 @@
 
 M-I18N; R-I18N-002; T-I18N/T-UI/T-PRIVACY/T-RELEASE; D-100.
 
-**Independent default-off development core, not native UI activation.** `canary_terminal_text` provides bounded line preparation separately from the current byte-based dashboard. The ordinary miner/settings/supervisor do not link or call it. Enabling `CANARY_ENABLE_TERMINAL_ICU` requires separately supplied ICU 79.1+ `i18n`, `uc` and `data`; configure performs no download or installation. With the option OFF, no ICU headers, native symbols or libraries are required and a requested Unicode line uses explicit ASCII fallback with `BackendDisabled` metadata. The version floor alone is not security or deployment qualification.
+`canary_terminal_text` provides bounded line preparation. Enabling `CANARY_ENABLE_TERMINAL_ICU` requires separately supplied ICU 79.1+ `i18n`, `uc` and `data`. The default build uses ASCII fallback with `BackendDisabled` metadata and has no ICU dependency. The separately enabled [Simplified Chinese Settings preview](language-settings.md#simplified-chinese-preview) uses this core with ICU 79.1 static libraries and linked data. The dashboard's existing metrics renderer continues to use its byte layout.
 
 ## Text, bounds and layout
 

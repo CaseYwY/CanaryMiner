@@ -74,6 +74,20 @@ set_source_files_properties(src/core/run.cpp PROPERTIES LANGUAGE CUDA)
 
 add_executable(canaryminer ${CANARY_SOURCES})
 target_link_libraries(canaryminer PRIVATE canary_economics canary_preferences_owner)
+if(CANARY_ENABLE_NATIVE_SETTINGS_LANGUAGE)
+  target_link_libraries(canaryminer PRIVATE canary_native_settings_language)
+  if(WIN32)
+    set(native_icu_reader "${CMAKE_DUMPBIN}")
+  else()
+    set(native_icu_reader "${CMAKE_READELF}")
+  endif()
+  add_custom_command(TARGET canaryminer POST_BUILD
+    COMMAND "${CMAKE_COMMAND}"
+      "-DCANARY_BINARY_READER=${native_icu_reader}"
+      "-DCANARY_NATIVE_BINARY=$<TARGET_FILE:canaryminer>"
+      -P "${CMAKE_SOURCE_DIR}/cmake/VerifyNativeIcuLink.cmake"
+    VERBATIM)
+endif()
 add_dependencies(canaryminer canary_preferences_worker)
 if(CANARY_ENABLE_PUBLIC_HTTPS)
   target_compile_definitions(canaryminer PRIVATE CANARY_PUBLIC_TICKER_RUNTIME=1)
