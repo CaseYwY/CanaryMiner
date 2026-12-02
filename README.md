@@ -285,8 +285,8 @@ been submitted to or accepted by upstream; there is no new qualified production 
 
 **S → Language** now reviews independent [language/format/layout requests](docs/language-settings.md), stored only in
 `language-preferences.json`. `--language ID`, `--format-locale ID` and `--ascii-ui` override the current parent request
-without silently saving it. An explicitly enabled native-language build can display the Settings navigation and Language
-editor in Simplified Chinese. Save `zh-Hans` with logical text order and reopen a UTF-8 terminal session. English remains
+without silently saving it. An explicitly enabled native-language build can display the Settings navigation, Language
+editor and Dashboard pages in Simplified Chinese. Save `zh-Hans` with logical text order and reopen a UTF-8 terminal session. English remains
 the default, and `--ascii-ui` selects the English recovery path. Number formatting remains per-field. Bad preference files
 are preserved and fall back without blocking mining. See the [build and activation steps](docs/language-settings.md#simplified-chinese-preview).
 

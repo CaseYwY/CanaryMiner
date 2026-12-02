@@ -4,7 +4,8 @@ M-I18N/M-CONFIG; R-I18N-001/002; T-I18N/T-CONFIG/T-UI/T-PRIVACY; D-103.
 
 Press **S** in the dashboard or run `canary-miner settings` to edit language, format and layout requests. Both entries use
 keyboard navigation and explicit review, save and discard. Default builds show the English editor. The optional native
-preview adds Simplified Chinese to both Settings entries and preserves the saved schema.
+preview adds Simplified Chinese to both Settings entries and the Dashboard's Main, Details and Log pages. It uses the
+existing saved schema.
 
 ## Simplified Chinese preview
 
@@ -16,8 +17,14 @@ a native install. The preview sets an empty ICU data directory before initializa
 In Language, select `zh-Hans`, text order `logical` and direction `auto` or `ltr`. Press **V** to review and
 **Enter** to save, then restart the settings command or miner session. The Chinese navigation and editor require a UTF-8
 terminal with enough rows and columns. Other language or layout requests and `--ascii-ui` use the English interface.
-The numeric formatting requests remain separate. Dashboard metrics and specialist settings pages use their existing English
-labels. The Chinese copy is machine-assisted and still needs human review.
+The Dashboard translates navigation, section titles, known states and hardware and share labels. The numeric formatting
+requests remain separate. Specialist settings, reference details and the miner's redacted log text keep their existing language.
+The Chinese copy is machine-assisted and still needs human review.
+
+Use **M**, **D** and **L** for Main, Details and Log. The localized Dashboard wraps by display cells. At narrow
+widths, hardware and share counters appear in labeled groups. Use the arrows or Page Up and Page Down to scroll. **F**
+resumes Log follow when follow is enabled in Settings. The renderer substitutes a visible `?` for unsafe control
+characters and invalid UTF-8 in display values, and bounds oversized lines. The underlying worker output remains unchanged.
 
 ## Independent requests and storage
 
@@ -73,6 +80,7 @@ forms; a minimal real-process probe distinguished them. The PTY now waits for a 
 with the review page, preventing a stale frame from authorizing a second Esc.
 
 The [execution ledger](architecture/execution-plan.md) records the original P-13e checks. The Chinese preview builds through
-CMake on Windows and Linux. Its ConPTY and PTY tests cover the idle command and the Settings entry of an inert supervisor.
+CMake on Windows and Linux. Its ConPTY and PTY tests cover the idle command, the Settings entry of an inert supervisor and
+localized Dashboard navigation. These tests check follow, scrolling, opaque worker output and English recovery.
 Further work covers the remaining native pages, plural and date/time messages, physical terminal fonts, accessibility,
 translation review and release qualification.

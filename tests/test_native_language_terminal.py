@@ -1,4 +1,4 @@
-"""Exercise the normal settings entry in a Linux PTY or a Windows ConPTY.
+"""Exercise native Settings and Dashboard in a Linux PTY or a Windows ConPTY.
 
 Pass the built or installed CLI path, followed by native_language_conpty on Windows.
 Pass --supervisor with the optional synthetic Dashboard fixture binary.
@@ -28,6 +28,13 @@ ZH_CURRENT = "本次会话界面语言：zh-Hans"
 ZH_REVIEW = "审阅语言设置"
 EN_SAVED = "Language settings saved. Read on next startup."
 ZH_SAVED = "语言设置已保存。下次启动时读取。"
+ZH_DASHBOARD_HARDWARE = "硬件"
+ZH_DASHBOARD_DETAILS = "最近错误："
+ZH_DASHBOARD_LOG = "矿工输出（已脱敏）"
+ZH_DASHBOARD_SETTINGS = "[S] 设置"
+ZH_DASHBOARD_QUIT = "[Q] 停止"
+DASHBOARD_LOG_LINE = "GPU 0: Accepted +1 / Error"
+UNICODE_DEVICE = "显卡测试一二三四五六"
 RIGHT = b"\x1b[C"
 LEFT = b"\x1b[D"
 PAGE_UP = b"\x1b[5~"
@@ -173,7 +180,7 @@ class Session:
     def __init__(self, cli, driver, config, flags=(), columns=100, rows=36, locale="C.UTF-8", supervisor=None):
         self.supervised = supervisor is not None
         if self.supervised:
-            command = [supervisor, "--native-language-dashboard-test", "state"]
+            command = [supervisor, "--native-language-dashboard-test", "state", *flags]
         else:
             command = [cli, "settings", "--config", config, "--no-market", "--no-energy", *flags]
         environment = dict(os.environ, NO_COLOR="1", TERM="xterm-256color", LC_ALL=locale)
@@ -189,16 +196,16 @@ class Session:
     def send(self, keys):
         self.terminal.send(keys)
 
-    def until(self, *labels):
+    def until(self, *labels, missing=()):
         deadline = time.monotonic() + TIMEOUT
         while True:
             screen = self.terminal.screen().decode("utf-8")
-            if all(label in screen for label in labels):
+            if all(label in screen for label in labels) and all(label not in screen for label in missing):
                 assert "\ufffd" not in screen, repr(screen)
                 return screen
             if self.terminal.process.poll() is not None or time.monotonic() >= deadline:
                 lines = [line.rstrip() for line in screen.splitlines() if line.strip()]
-                raise AssertionError(f"Expected terminal labels {labels!r}, found {lines!r}")
+                raise AssertionError(f"Expected terminal labels {labels!r} without {missing!r}, found {lines!r}")
             time.sleep(0.02)
 
     def open_language(self, *labels, chinese=False):
@@ -217,7 +224,9 @@ class Session:
         if ascii_only:
             assert raw.isascii(), f"non-ASCII output in fallback session: {text!r}"
         elif chinese_ui:
-            assert ZH_CURRENT in text or ZH_SETTINGS in text, "expected real UTF-8 output from the native UI"
+            assert any(label in text for label in (ZH_CURRENT, ZH_SETTINGS, ZH_DASHBOARD_SETTINGS)), (
+                "expected real UTF-8 output from the native UI"
+            )
 
 
 def assert_fits(screen, columns, rows):
@@ -242,7 +251,20 @@ def check_dashboard(cli, driver, supervisor, root, saved):
     config, preferences = make_config(root / "dashboard")
     preferences.write_bytes(saved)
     with Session(cli, driver, config, columns=120, rows=42, supervisor=supervisor) as session:
-        session.until("[S]")
+        session.until(ZH_DASHBOARD_HARDWARE, "会话份额", "近期事件 - UTC", "数据延迟", "pearl.example:5500",
+                      "[D] 详情", "[L] 日志", "[M] 主页", ZH_DASHBOARD_QUIT, ZH_DASHBOARD_SETTINGS)
+        session.send(b"d")
+        session.until(ZH_DASHBOARD_DETAILS, "重启次数", "RTX 5080 #0", "0000:01:00.0")
+        session.send(b"l")
+        log = session.until(ZH_DASHBOARD_LOG, DASHBOARD_LOG_LINE, "跟随中")
+        assert DASHBOARD_LOG_LINE in (line.strip() for line in log.splitlines())
+        session.send(PAGE_UP)
+        session.until(ZH_DASHBOARD_LOG, "已暂停滚动", "[F] 跟随")
+        session.send(b"f")
+        session.until(ZH_DASHBOARD_LOG, DASHBOARD_LOG_LINE, "跟随中")
+        session.send(b"m")
+        session.until(ZH_DASHBOARD_HARDWARE, ZH_DASHBOARD_SETTINGS)
+
         session.send(b"s")
         session.open_language("> 语言 ID：zh-Hans", chinese=True)
         session.send(LEFT + b"v")
@@ -253,9 +275,11 @@ def check_dashboard(cli, driver, supervisor, root, saved):
         session.send(ESCAPE)
         session.until(ZH_SETTINGS)
         session.send(ESCAPE)
-        session.until("[S]")
+        session.until(ZH_DASHBOARD_HARDWARE, ZH_DASHBOARD_SETTINGS)
         session.send(b"s")
-        session.until(ZH_SETTINGS)
+        session.until(ZH_SETTINGS, ZH_LANGUAGE + " [Enter]")
+        session.send(b"\t\r")
+        session.until(ZH_LANGUAGE, ZH_CURRENT, "> 语言 ID：en")
         session.quit()
     expected = json.loads(saved)
     expected["language"] = "en"
@@ -263,11 +287,53 @@ def check_dashboard(cli, driver, supervisor, root, saved):
     assert json.loads(new_bytes) == expected
 
     with Session(cli, driver, config, columns=120, rows=42, supervisor=supervisor) as session:
-        session.until("[S]")
+        session.until("HARDWARE", "[S] Settings", "[Q] Quit")
         session.send(b"s")
-        session.open_language("> Language ID: en", "Text order: logical")
+        session.open_language("> Language ID: en", "Text order: logical", "Effective UI: en")
         session.quit(chinese_ui=False)
     assert preferences.read_bytes() == new_bytes
+
+    preferences.write_bytes(saved)
+    for columns, rows in ((32, 14), (40, 15), (60, 16)):
+        with Session(cli, driver, config, ("--fixture-unicode-device",), columns=columns, rows=rows,
+                     supervisor=supervisor) as session:
+            main = ("会话时长", ZH_DASHBOARD_SETTINGS, ZH_DASHBOARD_QUIT)
+            assert_fits(session.until(*main), columns, rows)
+            session.send(PAGE_DOWN * 8)
+            assert_fits(session.until(*main[1:], missing=(main[0],)), columns, rows)
+            session.send(PAGE_UP * 8)
+            assert_fits(session.until(*main), columns, rows)
+            session.send(b"d")
+            assert_fits(session.until("详情", UNICODE_DEVICE, ZH_DASHBOARD_QUIT), columns, rows)
+            session.send(b"l")
+            assert_fits(session.until(ZH_DASHBOARD_LOG, DASHBOARD_LOG_LINE, ZH_DASHBOARD_QUIT), columns, rows)
+            session.send(b"m")
+            assert_fits(session.until(*main), columns, rows)
+            session.quit()
+        assert preferences.read_bytes() == saved
+
+    ascii_saved = json.dumps(dict(json.loads(saved), text_order="ascii")).encode("utf-8")
+    fallback = [
+        (("--ascii-ui",), saved, "logical", "ascii", "C.UTF-8"),
+        ((), ascii_saved, "ascii", "ascii", "C.UTF-8"),
+    ]
+    if not driver:
+        fallback.append(((), saved, "logical", "logical", "C"))
+    for flags, stored, saved_order, requested_order, locale in fallback:
+        preferences.write_bytes(stored)
+        with Session(cli, driver, config, flags, columns=120, rows=42, locale=locale,
+                     supervisor=supervisor) as session:
+            session.until("HARDWARE", "[S] Settings", "[Q] Quit", missing=(ZH_DASHBOARD_HARDWARE,))
+            session.send(b"d")
+            session.until("DETAILS", "Last error:")
+            session.send(b"l")
+            session.until("WORKER OUTPUT (redacted)", DASHBOARD_LOG_LINE, "Following")
+            session.send(b"s")
+            session.open_language("> Language ID: zh-Hans", "Text order: " + saved_order, "Effective UI: en")
+            session.send(b"v")
+            session.until("Review language-preferences.json only", "Current request: " + requested_order)
+            session.quit(chinese_ui=False)
+        assert preferences.read_bytes() == stored
 
 
 def main(cli, driver=None, supervisor=None):
@@ -384,7 +450,7 @@ def main(cli, driver=None, supervisor=None):
             check_dashboard(cli, driver, supervisor, root, saved)
 
     terminal = "Windows ConPTY" if driver else "Linux PTY"
-    dashboard = " and Dashboard S entry" if supervisor else ""
+    dashboard = " and localized Dashboard navigation, narrow frames, log preservation, and S entry" if supervisor else ""
     print(f"{terminal}: language save/relaunch, ASCII recovery, unsupported presentation, narrow review/leave, formatting isolation{dashboard} passed")
 
 

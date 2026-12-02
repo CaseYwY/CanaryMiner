@@ -1,6 +1,7 @@
 // Bounded presentation text only. Never use these strings for protocol, identity, JSON or arithmetic.
 #pragma once
 #include <cstddef>
+#include <cstdint>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -43,6 +44,15 @@ bool layoutTerminalText(const std::vector<TerminalTextSpan> &,const TerminalText
 // Long human words may break only at grapheme edges. Logical rows are independent bidi paragraphs;
 // they are NOT a rich-text paragraph's preserved cross-line bidi context. 1..4096 rows; 32768 output bytes.
 bool wrapTerminalText(const std::vector<TerminalTextSpan> &,const TerminalTextPolicy &,std::size_t maximumLines,std::vector<TerminalTextLine> *);
+// Single-tone logical terminal records, including redaction expansion and display prefixes.
+// Preserves all printable content across rows, replacing isolated zero-width graphemes.
+inline constexpr std::size_t terminalRecordByteLimit = 32768;
+constexpr bool terminalDisplayScalarSafe(std::uint32_t scalar) {
+    return scalar >= 0x20 && scalar <= 0x10ffff && !(scalar >= 0xd800 && scalar <= 0xdfff) &&
+        !(scalar >= 0x7f && scalar <= 0x9f) && scalar != 0x061c && scalar != 0x200e && scalar != 0x200f &&
+        !(scalar >= 0x2028 && scalar <= 0x202e) && !(scalar >= 0x2066 && scalar <= 0x2069);
+}
+bool wrapLogicalTerminalRecord(std::string_view, const TerminalTextPolicy &, std::vector<std::string> *);
 // Pad the clipped line to exactly policy.columns cells. Logical mode isolates a physical LTR field
 // around an FSI-isolated content block; it is render-only, never a machine/identity string.
 bool padTerminalText(const std::vector<TerminalTextSpan> &,const TerminalTextPolicy &,TerminalTextAlignment,TerminalTextLine *);

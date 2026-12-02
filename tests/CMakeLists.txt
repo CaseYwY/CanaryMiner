@@ -2362,6 +2362,8 @@ if(CANARY_ENABLE_NATIVE_SETTINGS_LANGUAGE)
   else()
     target_compile_options(test_native_language_supervisor PRIVATE -Wall -Wextra -Werror=format)
   endif()
+  add_test(NAME native_dashboard_log_layout
+    COMMAND test_native_language_supervisor --native-language-dashboard-layout-test)
   if(WIN32)
     add_executable(native_language_conpty ${R}/tests/native_language_conpty.cpp)
     target_compile_features(native_language_conpty PRIVATE cxx_std_17)
