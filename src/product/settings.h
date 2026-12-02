@@ -53,6 +53,7 @@ class SettingsPanel {
 #if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
     DisplaySaveNotice displaySaveNotice = DisplaySaveNotice::None;
     bool runtimeLoadUnavailable = false;
+    bool manualLoadUnavailable = false;
     bool gameLoadUnavailable = false;
     bool poolLoadUnavailable = false;
 #endif
@@ -84,6 +85,7 @@ class SettingsPanel {
 #if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
         displaySaveNotice = DisplaySaveNotice::None;
         runtimeLoadUnavailable = false;
+        manualLoadUnavailable = false;
         gameLoadUnavailable = false;
         poolLoadUnavailable = false;
 #endif
@@ -106,11 +108,13 @@ class SettingsPanel {
 #if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
     uint64_t nativeReviewFrameMarker() const {
         if (poolSecurity.visible) return poolSecurity.nativeMigrationFrameMarker();
+        if (manual.visible) return manual.nativeReviewFrameMarker();
         if (runtime.visible && nativeRuntimeSettingsSection(runtime.section())) return runtime.nativeReviewFrameMarker();
         return 0;
     }
     void observeNativeReviewFrame(uint64_t marker, int columns, int rows) {
         if (poolSecurity.visible) poolSecurity.observeNativeMigrationFrame(marker, columns, rows);
+        else if (manual.visible) manual.observeNativeReviewFrame(marker, columns, rows);
         else if (runtime.visible && nativeRuntimeSettingsSection(runtime.section()))
             runtime.observeNativeReviewFrame(marker, columns, rows);
     }
@@ -177,7 +181,12 @@ class SettingsPanel {
         if(tariff.visible)return tariff.key(key,tariffSave,nowUtc)==TariffSettingsResult::Quit?SettingsResult::Quit:SettingsResult::None;
         if(credit.visible){updateCreditReview();return credit.key(key,creditAccess)==CreditReviewResult::Quit?SettingsResult::Quit:SettingsResult::None;}
         if (electricity.visible) return electricity.key(key,electricitySave,nowUtc) == ElectricitySettingsResult::Quit ? SettingsResult::Quit : SettingsResult::None;
-        if (manual.visible) return manual.key(key, manualSave, nowUtc) == ManualMarketSettingsResult::Quit ? SettingsResult::Quit : SettingsResult::None;
+        if (manual.visible) {
+            const bool localized = nativeReview();
+            const auto result = manual.key(key, manualSave, nowUtc, localized);
+            if (localized && result == ManualMarketSettingsResult::Close) message.clear();
+            return result == ManualMarketSettingsResult::Quit ? SettingsResult::Quit : SettingsResult::None;
+        }
         if (marketReadiness.visible) {
             if (key == 3 || key == 'q' || key == 'Q') return SettingsResult::Quit;
             marketReadiness.key(key);
@@ -337,7 +346,16 @@ class SettingsPanel {
         if(tariff.visible)return tariff.render(columns,rows,color);
         if(credit.visible)return credit.render(columns,rows,color);
         if (electricity.visible) return electricity.render(columns,rows,color);
-        if (manual.visible) return manual.render(columns, rows, color);
+        if (manual.visible) {
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+            if (chinese) {
+                if (auto localized = manual.renderNative(columns, rows, color, presentation->requested))
+                    return std::move(*localized);
+            }
+            manual.clearNativeViewport();
+#endif
+            return manual.render(columns, rows, color);
+        }
         if (marketReadiness.visible) return marketReadiness.render(columns, rows, color);
         if (runtime.visible) {
 #if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)

@@ -1265,8 +1265,11 @@ public:
     void stop() override {}
 };
 
+enum class ManualReferenceFixture { None, Shown, Suppressed };
+
 int nativeLanguageDashboard(const std::filesystem::path &directory, const LanguageOverrides &overrides,
-                            bool unicodeDevice, bool kryptexHongKong, bool runtimeControls) {
+                            bool unicodeDevice, bool kryptexHongKong, bool runtimeControls,
+                            ManualReferenceFixture manualReference) {
     // Exercise the real dashboard and preference owner with a memory-only fleet and reader.
     const auto state = std::filesystem::absolute(directory);
     const auto languagePath = state / "language-preferences.json";
@@ -1284,6 +1287,11 @@ int nativeLanguageDashboard(const std::filesystem::path &directory, const Langua
     options.poolSecurityPreferencesPath = (state / "pool-security-preferences.json").u8string();
     options.gameContext.running = true;
     options.gameContext.effective = GamePreferences{};
+    if (manualReference != ManualReferenceFixture::None) {
+        options.manualMarketPreferencesPath = (state / "manual-market-preferences.json").u8string();
+        options.manualMarketFactory = makeManualMarketProjector;
+        options.noMarket = manualReference == ManualReferenceFixture::Suppressed;
+    }
     if (runtimeControls) {
         const auto path = state / "runtime-preferences.json";
         RuntimePreferences defaults;
@@ -1350,9 +1358,14 @@ int main(int argc, char **argv) {
         const bool unicodeDevice = cli.rest == std::vector<std::string>{"--fixture-unicode-device"};
         const bool kryptexHongKong = cli.rest == std::vector<std::string>{"--fixture-kryptex-hk"};
         const bool runtimeControls = cli.rest == std::vector<std::string>{"--fixture-runtime-controls"};
-        if (!cli.rest.empty() && !unicodeDevice && !kryptexHongKong && !runtimeControls) return 85;
+        const auto manualReference = cli.rest == std::vector<std::string>{"--fixture-manual-reference"}
+            ? ManualReferenceFixture::Shown
+            : cli.rest == std::vector<std::string>{"--fixture-manual-reference-no-market"}
+                ? ManualReferenceFixture::Suppressed : ManualReferenceFixture::None;
+        if (!cli.rest.empty() && !unicodeDevice && !kryptexHongKong && !runtimeControls &&
+            manualReference == ManualReferenceFixture::None) return 85;
         return nativeLanguageDashboard(std::filesystem::u8path(argv[2]), cli.ov.presentation,
-                                       unicodeDevice, kryptexHongKong, runtimeControls);
+                                       unicodeDevice, kryptexHongKong, runtimeControls, manualReference);
     }
 #endif
     if(argc==2&&std::string(argv[1])=="--market-reference-bridge-test"){

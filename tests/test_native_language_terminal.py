@@ -3,7 +3,8 @@
 Pass the built or installed CLI path, followed by native_language_conpty on Windows.
 Pass --supervisor with the optional synthetic Dashboard fixture binary.
 Pass --rejecting-preferences-helper with the optional typed save-refusal fixture.
-The test uses a private config and state directory with market and energy disabled.
+Use --manual-reference-settings for the offline price reference workflow.
+The test uses private configuration and state without any external market or energy providers.
 """
 
 import argparse
@@ -51,6 +52,16 @@ ZH_RUNTIME_LEAVE = "未保存的运行默认值"
 ZH_RUNTIME_WAIT = "配置的主机等待："
 ZH_RUNTIME_HISTORY = "配置的历史采集："
 ZH_RUNTIME_ECONOMY = "经济模式请求"
+EN_MANUAL = "Manual/offline market"
+ZH_MANUAL = "手工／离线行情"
+ZH_MANUAL_REVIEW = "仅审阅 manual-market-preferences.json"
+ZH_MANUAL_END = "[手工参考审阅结束]"
+ZH_MANUAL_LEAVE = "未保存的离线行情设置"
+ZH_MANUAL_PRL = "PRL 价格（USDT/PRL）"
+ZH_MANUAL_PRL_UTC = "PRL 参考 UTC 秒"
+ZH_MANUAL_DISPLAY = "手动或离线价格参考"
+MANUAL_FIXED_UTC = 1700000001
+MANUAL_FIXED_ISO = "2023-11-14T22:13:21Z"
 EN_POOL = "Pools / TLS declarations"
 ZH_POOL = "矿池 / TLS 声明"
 ZH_POOL_REVIEW = "仅审阅 pool-security-preferences.json"
@@ -853,6 +864,304 @@ def runtime_settings(cli, driver=None, supervisor=None):
           f"economy default off, ASCII and Market isolation{running} passed")
 
 
+def open_manual_reference(session, *, chinese=True, market_selected=False):
+    if chinese:
+        session.until("CanaryMiner /", "设置")
+    else:
+        session.until(EN_SETTINGS)
+    if not market_selected:
+        session.send(RIGHT * 3)
+    entry = "手动/离线价格参考" if chinese else "Manual/offline price references"
+    session.until(entry, join_rows=True)
+    session.send(b"\t\r")
+    session.until(ZH_MANUAL if chinese else EN_MANUAL, join_rows=True)
+
+
+def manual_preferences(**overrides):
+    return dict({
+        "schema_version": 1, "asset": "pearl-mainnet-native-prl", "token_quote": "USDT",
+        "fx_base": "USDT", "fx_quote": "USD", "enabled": False, "fx_enabled": False,
+        "prl_usdt": "", "prl_as_of_utc": 0, "usdt_usd": "", "fx_as_of_utc": 0, "confirmed_utc": 0,
+        "validity_seconds": 3600, "max_fx_skew_seconds": 30,
+    }, **overrides)
+
+
+def make_manual_fixture(directory, saved_language, configured=None):
+    config, runtime = make_runtime_fixture(directory, saved_language, {"work_wait_ms": 19, "history_enabled": True})
+    language = runtime.parent / "language-preferences.json"
+    preferences = runtime.parent / "manual-market-preferences.json"
+    if configured is not None:
+        preferences.write_bytes((" " + json.dumps(configured) + "\n").encode("ascii"))
+    return config, preferences, {path: path.read_bytes() for path in (config, language, runtime)}
+
+
+def assert_manual_isolated(preferences, protected):
+    for path, contents in protected.items():
+        assert path.read_bytes() == contents, f"manual references changed {path.name}"
+    for name in ("ui-preferences.json", "game-preferences.json", "pool-security-preferences.json",
+                 "electricity-preferences.json"):
+        assert not (preferences.parent / name).exists(), f"manual references touched {name}"
+
+
+def check_manual_controls(cli, driver, root, saved_language):
+    config, preferences, protected = make_manual_fixture(root / "manual references and explicit UTC", saved_language)
+    with Session(cli, driver, config, columns=120, rows=42) as session:
+        open_manual_reference(session)
+        session.until("> 启用显示：关闭", f"{ZH_MANUAL_PRL}：未提供", "--no-market", missing=(EN_MANUAL,))
+
+        session.send(DOWN + b"n" + DOWN)
+        session.until(f"> {ZH_MANUAL_PRL_UTC}：0", "UTC：未提供")
+        session.send(UP + b"\rNqdls\r")
+        session.until("> Nqdls_", "输入正十进制数", "[Ctrl+C]", missing=(ZH_MANUAL_REVIEW,))
+        assert not preferences.exists()
+        session.send(ESCAPE)
+        session.until(f"> {ZH_MANUAL_PRL}：未提供", missing=("[Ctrl+C]",))
+        session.send(b"\r1\t2\r")
+        session.until("按 Esc 重新编辑", "[Ctrl+C]", missing=(ZH_MANUAL_REVIEW,))
+        session.send(ESCAPE)
+        session.until(f"> {ZH_MANUAL_PRL}：未提供", missing=("[Ctrl+C]",))
+        session.send("\r2５\r".encode("utf-8"))
+        session.until("按 Esc 重新编辑", "[Ctrl+C]", missing=(ZH_MANUAL_REVIEW,))
+        session.send(ESCAPE)
+        session.until(f"> {ZH_MANUAL_PRL}：未提供", missing=("[Ctrl+C]",))
+
+        session.send(b"\r002.5000\rv")
+        session.until(ZH_MANUAL_REVIEW, "未提供 -> 2.5", ZH_MANUAL_END, "[Enter] 保存")
+        assert not preferences.exists()
+        session.send(b"\r")
+        session.until(f"> {ZH_MANUAL_PRL_UTC}：0", missing=(ZH_MANUAL_REVIEW, ZH_MANUAL_END))
+        assert not preferences.exists(), "a PRL price without its reference UTC was committed"
+
+        session.send(f"\r{MANUAL_FIXED_UTC}\r".encode("ascii"))
+        session.until(str(MANUAL_FIXED_UTC), MANUAL_FIXED_ISO, "明确标记 NOW")
+        session.send(DOWN + b" " + DOWN + b"\r0.8000\r" + DOWN)
+        session.until("> FX 参考 UTC 秒：0")
+        stamp_begin = int(time.time())
+        session.send(b"n")
+        session.until("已通过明确操作", "NOW", "> FX 参考 UTC 秒", missing=("FX 参考 UTC 秒：0",))
+        stamp_end = int(time.time())
+        session.send(DOWN + b"\r120\r" + DOWN + b"\r0\r" + DOWN + b" v")
+        session.until(ZH_MANUAL_REVIEW, str(MANUAL_FIXED_UTC), MANUAL_FIXED_ISO, "未提供 -> 2.5",
+                      "未提供 -> 0.8", "--no-market", "[Enter] 保存", ZH_MANUAL_END)
+        assert not preferences.exists()
+        session.send(b"\r")
+        session.until("已保存；--no-market", "> 启用显示：开启", missing=(ZH_MANUAL_REVIEW,))
+        confirmed = json.loads(preferences.read_bytes())
+        assert stamp_begin <= confirmed["fx_as_of_utc"] <= stamp_end, confirmed
+        assert confirmed["fx_as_of_utc"] <= confirmed["confirmed_utc"] <= int(time.time())
+        assert confirmed == manual_preferences(
+            enabled=True, fx_enabled=True, prl_usdt="2.5", prl_as_of_utc=MANUAL_FIXED_UTC, usdt_usd="0.8",
+            fx_as_of_utc=confirmed["fx_as_of_utc"], confirmed_utc=confirmed["confirmed_utc"],
+            validity_seconds=120, max_fx_skew_seconds=0,
+        )
+
+        session.send(UP * 2 + b"\r180\rv")
+        session.until(ZH_MANUAL_REVIEW, "120 -> 180", "[Enter] 保存", ZH_MANUAL_END)
+        assert json.loads(preferences.read_bytes()) == confirmed
+        session.send(b"\r")
+        session.until("已保存；--no-market", "> 有效期秒数：180", missing=(ZH_MANUAL_REVIEW,))
+        saved = preferences.read_bytes()
+        updated = json.loads(saved)
+        assert updated == dict(confirmed, validity_seconds=180, confirmed_utc=updated["confirmed_utc"])
+        assert updated["confirmed_utc"] >= confirmed["confirmed_utc"]
+        assert_manual_isolated(preferences, protected)
+
+        session.send(UP * 5 + b"\r\x08\rv")
+        session.until(ZH_MANUAL_REVIEW, "2.5 -> 未提供", "[Enter] 保存", ZH_MANUAL_END)
+        assert preferences.read_bytes() == saved
+        session.send(ESCAPE)
+        session.until(f"> {ZH_MANUAL_PRL}：未提供", missing=(ZH_MANUAL_REVIEW,))
+        session.send(ESCAPE)
+        session.until(ZH_MANUAL_LEAVE, "[D]", "[Esc]")
+        session.send(b"d")
+        session.until(ZH_SETTINGS)
+        session.quit()
+    assert preferences.read_bytes() == saved
+
+    with Session(cli, driver, config, ("--ascii-ui",), columns=120, rows=42) as session:
+        open_manual_reference(session, chinese=False)
+        session.until("PRL price (USDT/PRL): 2.5", "Validity seconds: 180", "--no-market")
+        session.send(b"v")
+        session.until("Review manual-market-preferences.json only", "No value changes")
+        session.quit(ascii_only=True)
+    assert preferences.read_bytes() == saved
+    assert_manual_isolated(preferences, protected)
+
+
+def check_narrow_manual_review(cli, driver, root, saved_language):
+    config, preferences, protected = make_manual_fixture(root / "narrow exact decimal and UTC", saved_language)
+    price = "98765432109876543210.123456789012345678"
+    columns, rows = 20, 12
+    wait, save = "滚至末尾后保存。", "[Enter] 保存"
+    with Session(cli, driver, config, columns=columns, rows=rows) as session:
+        open_manual_reference(session)
+        session.send(DOWN + b"\r" + price.encode("ascii"))
+        editor = session.until(price + "_", join_rows=True)
+        assert_fits(editor, columns, rows)
+        session.send(f"\r\t\r{MANUAL_FIXED_UTC}\r".encode("ascii"))
+        assert_fits(session.until(MANUAL_FIXED_ISO, str(MANUAL_FIXED_UTC), join_rows=True), columns, rows)
+        session.send(b"v")
+        screen = session.until(wait, missing=(save, ZH_MANUAL_END))
+        assert_fits(screen, columns, rows)
+        session.send(b"\r" + DOWN)
+        advanced = session.until(wait, changed_from=screen, missing=(save, ZH_MANUAL_END))
+        assert not preferences.exists(), "opening a partial review authorized an unreviewed save"
+
+        required = {price, str(MANUAL_FIXED_UTC), MANUAL_FIXED_ISO}
+        seen = set()
+        for _ in range(120):
+            assert_fits(screen, columns, rows)
+            exact = "".join(screen.split())
+            seen.update(value for value in required if value in exact)
+            if ZH_MANUAL_END in screen:
+                break
+            if advanced is not None:
+                screen, advanced = advanced, None
+            else:
+                session.send(PAGE_DOWN)
+                screen = session.until(changed_from=screen)
+        else:
+            raise AssertionError("manual reference review never reached its end marker")
+        assert seen == required, f"manual review did not reproduce exact input: {required - seen}"
+        assert save in screen and not preferences.exists()
+        session.send(PAGE_UP + b"\r")
+        session.until(wait, missing=(save, ZH_MANUAL_END))
+        assert not preferences.exists(), "moving away from the completed review did not disarm Save"
+        session.send(PAGE_DOWN)
+        session.until(save, ZH_MANUAL_END)
+        session.send(b"\r")
+        assert_fits(session.until("已保存", "--no-market", ZH_MANUAL, missing=(ZH_MANUAL_END,), join_rows=True),
+                    columns, rows)
+        session.quit(chinese_ui=False)  # the assertions above already checked UTF-8 anchors at this width
+    persisted = json.loads(preferences.read_bytes())
+    assert persisted == manual_preferences(prl_usdt=price, prl_as_of_utc=MANUAL_FIXED_UTC,
+                                           confirmed_utc=persisted["confirmed_utc"])
+    assert persisted["confirmed_utc"] > MANUAL_FIXED_UTC
+    assert_manual_isolated(preferences, protected)
+
+
+def check_manual_conflict(cli, driver, root, saved_language):
+    initial = manual_preferences(prl_usdt="2.5", prl_as_of_utc=MANUAL_FIXED_UTC)
+    config, preferences, protected = make_manual_fixture(root / "manual outer write conflict", saved_language, initial)
+    replacement = (json.dumps(dict(initial, prl_usdt="3.25")) + "\n").encode("ascii")
+    columns, rows = 40, 12
+    with Session(cli, driver, config, columns=columns, rows=rows) as session:
+        open_manual_reference(session)
+        session.send(DOWN + b"\r4.75\rv")
+        screen = session.until("滚至末尾后保存。", missing=("[Enter] 保存",))
+        for _ in range(60):
+            assert_fits(screen, columns, rows)
+            if ZH_MANUAL_END in screen:
+                break
+            session.send(PAGE_DOWN)
+            screen = session.until(changed_from=screen)
+        else:
+            raise AssertionError("manual conflict review never reached its end marker")
+        assert "[Enter] 保存" in screen
+        preferences.write_bytes(replacement)
+        session.send(b"\r")
+        status = ("保存未确认。", "请放大窗口以检查。")
+        hidden = ("I Inspect", "R Reveal", "schema_version", "3.25", "已保存")
+        assert_fits(session.until(*status, missing=hidden), columns, rows)
+        session.send(b"r\r")
+        assert_fits(session.until(*status, missing=hidden), columns, rows)
+        assert preferences.read_bytes() == replacement
+        session.send(ESCAPE)
+        session.terminal.finish()
+    assert preferences.read_bytes() == replacement
+    assert_manual_isolated(preferences, protected)
+
+    config, preferences, protected = make_manual_fixture(root / "manual damaged file", saved_language)
+    damaged = b'{"schema_version":1,"prl_usdt":"private malformed fixture"}\n'
+    preferences.write_bytes(damaged)
+    with Session(cli, driver, config, columns=120, rows=42) as session:
+        session.until(ZH_SETTINGS)
+        session.send(RIGHT * 3 + b"\t\r")
+        session.until(ZH_SETTINGS, "无法读取手工价格参考。原有文件保留。",
+                      missing=(ZH_MANUAL_REVIEW, "private malformed fixture"))
+        session.quit()
+    assert preferences.read_bytes() == damaged
+    assert_manual_isolated(preferences, protected)
+
+
+def check_dashboard_manual_reference(cli, driver, supervisor, root, saved_language):
+    now = int(time.time())
+    initial = manual_preferences(enabled=True, prl_usdt="2.5", prl_as_of_utc=now, confirmed_utc=now)
+    config, preferences, protected = make_manual_fixture(root / "manual running publication", saved_language, initial)
+    original = preferences.read_bytes()
+    showing = (ZH_DASHBOARD_HARDWARE, ZH_DASHBOARD_SETTINGS, ZH_MANUAL_DISPLAY)
+    before, after = "2.50000000 USDT/PRL", "3.12500000 USDT/PRL"
+
+    with Session(cli, driver, config, ("--fixture-manual-reference",), columns=120, rows=42,
+                 supervisor=supervisor) as session:
+        session.until(*showing, before, missing=(after,))
+        session.send(b"s")
+        open_manual_reference(session)
+        session.send(DOWN + b"\r3.125\rv")
+        session.until(ZH_MANUAL_REVIEW, "2.5 -> 3.125", "仅当前终端参考", ZH_MANUAL_END)
+        assert preferences.read_bytes() == original
+        session.send(ESCAPE)
+        session.until(f"> {ZH_MANUAL_PRL}：3.125", missing=(ZH_MANUAL_REVIEW,))
+        session.send(ESCAPE)
+        session.until(ZH_MANUAL_LEAVE)
+        session.send(b"d")
+        session.until(ZH_SETTINGS)
+        session.send(ESCAPE)
+        session.until(*showing, before, missing=(after,))
+        assert preferences.read_bytes() == original
+
+        session.send(b"s")
+        open_manual_reference(session, market_selected=True)
+        session.send(DOWN + b"\r3.125\rv")
+        session.until(ZH_MANUAL_REVIEW, "2.5 -> 3.125", ZH_MANUAL_END, "[Enter] 保存")
+        session.send(b"\r")
+        session.until("已保存。", f"> {ZH_MANUAL_PRL}：3.125", missing=(ZH_MANUAL_REVIEW,))
+        session.send(ESCAPE)
+        session.until(ZH_SETTINGS)
+        session.send(ESCAPE)
+        session.until(*showing, after, missing=(before,))
+        session.quit()
+    saved = json.loads(preferences.read_bytes())
+    assert saved == dict(initial, prl_usdt="3.125", confirmed_utc=saved["confirmed_utc"])
+    assert_manual_isolated(preferences, protected)
+
+    with Session(cli, driver, config, ("--fixture-manual-reference-no-market",), columns=120, rows=42,
+                 supervisor=supervisor) as session:
+        session.until(ZH_DASHBOARD_HARDWARE, ZH_DASHBOARD_SETTINGS, missing=(ZH_MANUAL_DISPLAY, after))
+        session.send(b"s")
+        open_manual_reference(session)
+        session.until(ZH_MANUAL, "--no-market")
+        session.send(DOWN * 6 + b"\r900\rv")
+        session.until(ZH_MANUAL_REVIEW, "--no-market", "3600 -> 900", "[Enter] 保存", ZH_MANUAL_END)
+        session.send(b"\r")
+        session.until("已保存；--no-market", "> 有效期秒数：900", missing=(ZH_MANUAL_REVIEW,))
+        session.send(ESCAPE)
+        session.until(ZH_SETTINGS)
+        session.send(ESCAPE)
+        session.until(ZH_DASHBOARD_HARDWARE, ZH_DASHBOARD_SETTINGS, missing=(ZH_MANUAL_DISPLAY, after))
+        session.quit()
+    updated = json.loads(preferences.read_bytes())
+    assert updated == dict(saved, validity_seconds=900, confirmed_utc=updated["confirmed_utc"])
+    assert_manual_isolated(preferences, protected)
+
+
+def manual_reference_settings(cli, driver=None, supervisor=None):
+    saved_language = (json.dumps({
+        "schema_version": 1, "language": "zh-Hans", "formatting_locale": "en", "digits": "latin",
+        "text_order": "logical", "direction": "auto", "ambiguous_cells": 1, "emoji_cells": 2, "grouping": True,
+    }) + "\n").encode("ascii")
+    with tempfile.TemporaryDirectory(prefix="canary-native-manual-") as directory:
+        root = Path(directory)
+        check_manual_controls(cli, driver, root, saved_language)
+        check_narrow_manual_review(cli, driver, root, saved_language)
+        check_manual_conflict(cli, driver, root, saved_language)
+        if supervisor:
+            check_dashboard_manual_reference(cli, driver, supervisor, root, saved_language)
+    terminal = "Windows ConPTY" if driver else "Linux PTY"
+    running = ", inert Dashboard publication" if supervisor else ""
+    print(f"{terminal}: localized manual references, exact decimal and UTC, review, receipts, ASCII fallback{running} passed")
+
+
 def pool_rule(mode="unchanged", tls="", tcp="", consent=False):
     return {"mode": mode, "tls_url": tls, "plaintext_url": tcp, "plaintext_consent": consent}
 
@@ -1446,12 +1755,16 @@ if __name__ == "__main__":
         parser.add_argument("driver", type=Path)
     parser.add_argument("--supervisor", type=Path)
     parser.add_argument("--rejecting-preferences-helper", type=Path)
-    parser.add_argument("--runtime-settings", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--runtime-settings", action="store_true")
+    mode.add_argument("--manual-reference-settings", action="store_true")
     args = parser.parse_args()
     driver = getattr(args, "driver", None)
     entries = (args.cli.resolve(strict=True), driver.resolve(strict=True) if driver else None,
                args.supervisor.resolve(strict=True) if args.supervisor else None)
     if args.runtime_settings:
         runtime_settings(*entries)
+    elif args.manual_reference_settings:
+        manual_reference_settings(*entries)
     else:
         main(*entries, args.rejecting_preferences_helper.resolve(strict=True) if args.rejecting_preferences_helper else None)

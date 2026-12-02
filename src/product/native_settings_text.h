@@ -11,7 +11,9 @@ struct TerminalMessageRows;
 // Only called from an admitted interactive terminal.
 bool nativeSettingsTerminalUsable();
 bool canRenderChineseSettings(const LanguagePreferences &preferences);
-enum class NativeSettingsPending { LanguageSave, DisplaySave, RuntimeLoad, RuntimeSave, GameLoad, GameSave, PoolLoad, PoolSave };
+enum class NativeSettingsPending {
+    LanguageSave, DisplaySave, RuntimeLoad, RuntimeSave, ManualLoad, ManualSave, GameLoad, GameSave, PoolLoad, PoolSave
+};
 std::optional<std::string> renderNativeSettingsPending(const LanguagePreferences &preferences,
                                                        int columns, int rows, ColorLevel color, NativeSettingsPending pending);
 std::optional<std::string> renderNativeSettingsConflict(const LanguagePreferences &preferences,

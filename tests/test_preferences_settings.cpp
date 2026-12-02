@@ -17,10 +17,76 @@ std::shared_ptr<const PreferencesSettingsCompletion> completed(PreferencesSettin
 void hide(SettingsPanel &p){p.runtime.visible=p.manual.visible=p.electricity.visible=p.tariff.visible=p.game.visible=p.poolSecurity.visible=p.language.visible=false;}
 void load(PreferencesSettings &bridge,SettingsPanel &panel,PreferencesKind kind){hide(panel);CHECK(bridge.load(kind));auto receipt=completed(bridge);CHECK(receipt&&receipt->reply->status==PreferencesReplyStatus::Loaded&&receipt->reply->kind==kind);}
 void previewEnd(PreferencesSettings &bridge){for(unsigned n=0;n<1000;++n){bridge.render(80,24,ColorLevel::None);bridge.key(kKeyPageDown,999999999,999999999);}bridge.render(80,24,ColorLevel::None);}
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+void nativeManualRefusals(PreferencesOwner &owner, PreferencesSettings &bridge, SettingsPanel &panel,
+                          const fs::path &path) {
+    constexpr int columns = 120, rows = 42;
+    constexpr uint64_t now = 1700000002, monotonic = 12347;
+    auto &context = bridge.context;
+    context.language.nativeTerminal = true;
+    context.language.requested.language = "zh-Hans";
+    context.language.requested.textOrder = TerminalTextOrder::Logical;
+
+    ManualMarketPreferences original;
+    original.prlUsdt = "2.5";
+    original.prlAsOfUtc = 1699999999;
+    const auto originalBytes = " " + manualMarketJson(original);
+    put(path, originalBytes);
+    auto current = original;
+    current.prlUsdt = "1.25";
+    context.manual.effective = current;
+
+    struct Refusal {
+        bool publicRequested;
+        bool projectionAvailable;
+        const char *notice;
+    };
+    const Refusal cases[] = {
+        {true, true, u8"当前会话已请求公开参考。"},
+        {false, false, u8"当前构建无法启用手工参考。草稿保留。"},
+    };
+    for (const auto &test : cases) {
+        context.publicReferencesRequested = test.publicRequested;
+        context.manualProjectionAvailable = test.projectionAvailable;
+        load(bridge, panel, PreferencesKind::Manual);
+        CHECK(panel.manual.context.publicReferencesRequested == test.publicRequested);
+        CHECK(panel.manual.context.projectionAvailable == test.projectionAvailable);
+        CHECK(panel.manual.context.effective == current && panel.manual.active == original);
+
+        bridge.key(' ', now, monotonic);
+        bridge.key('v', now, monotonic);
+        const auto review = panel.render(columns, rows, ColorLevel::None, &context.language);
+        CHECK(review.find(u8"[手工参考审阅结束]") != std::string::npos);
+        CHECK(review.find(u8"[Enter] 保存") != std::string::npos);
+        CHECK(review.find(u8"保存未提交。") == std::string::npos);
+        const auto marker = panel.nativeReviewFrameMarker();
+        CHECK(marker != 0);
+        panel.observeNativeReviewFrame(marker, columns, rows);
+        const auto submitted = owner.snapshot().submitted;
+
+        bridge.key('\r', now, monotonic);
+        CHECK(!bridge.pending() && !bridge.overlay() && !bridge.poll());
+        CHECK(owner.snapshot().submitted == submitted && read(path) == originalBytes);
+        CHECK(panel.manual.active == original && panel.manual.context.effective == current);
+        auto draft = original;
+        draft.enabled = true;
+        CHECK(panel.manual.draft == draft && panel.manual.page == ManualMarketSettingsPage::Review);
+        const auto rejected = panel.render(columns, rows, ColorLevel::None, &context.language);
+        CHECK(rejected.find(u8"保存未提交。") != std::string::npos &&
+              rejected.find(test.notice) != std::string::npos);
+        CHECK(rejected.find(u8"已保存。") == std::string::npos);
+    }
+}
+#endif
 }
 bool canaryNativeAllocationFault(){if(!rejectAllocations)return false;++allocationAttempts;return true;}
 int main(int argc,char **argv){using namespace om;if(argc!=3)return 4;const std::string scenario=argv[2];
-    if(scenario!="basic"&&scenario!="conflict"&&scenario!="lost"&&scenario!="cancel"&&scenario!="allocation"&&scenario!="large")return 4;
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+    const bool nativeRefusals = scenario == "native-manual-refusals";
+#else
+    constexpr bool nativeRefusals = false;
+#endif
+    if(scenario!="basic"&&scenario!="conflict"&&scenario!="lost"&&scenario!="cancel"&&scenario!="allocation"&&scenario!="large"&&!nativeRefusals)return 4;
     const auto root=fs::temp_directory_path()/("canary-preferences-settings-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     std::error_code error;const bool owned=fs::create_directory(root,error);CHECK(owned);if(!owned)return finishTests("preference settings scratch refusal");
     struct Cleanup{fs::path root;~Cleanup(){std::error_code ignored;fs::remove_all(root,ignored);}} cleanup{root};
@@ -30,6 +96,14 @@ int main(int argc,char **argv){using namespace om;if(argc!=3)return 4;const std:
     bridge.context.runtime.running=bridge.context.game.running=bridge.context.pool.running=bridge.context.language.running=bridge.context.manual.running=bridge.context.electricity.running=true;
     bridge.context.runtime.effective.workWaitMs=17;bridge.context.game.effective=GamePreferences{};bridge.context.manualProjectionAvailable=true;
     CHECK(owner.start());CHECK(await([&]{return owner.snapshot().state==PreferencesOwnerState::Ready;}));CHECK(fs::is_empty(root));
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+    if (nativeRefusals) {
+        nativeManualRefusals(owner, bridge, panel, targets[static_cast<unsigned>(PreferencesKind::Manual)]);
+        owner.stop();
+        CHECK(owner.snapshot().settled);
+        return finishTests("native Manual activation refusal preserves the original document, draft and effective view");
+    }
+#endif
     if(scenario=="large"){
         load(bridge,panel,PreferencesKind::Pool);const auto current=poolSecurityPreferencesJson(panel.poolSecurity.active);
         auto &draft=panel.poolSecurity.draft;draft.users.resize(8);
