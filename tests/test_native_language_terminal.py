@@ -41,6 +41,17 @@ ZH_GAME_REVIEW = "仅审阅 game-preferences.json"
 ZH_GAME_SAVED = "已保存游戏默认值"
 ZH_GAME_LEAVE = "未保存的游戏默认值"
 EN_GAME = "Games / saved defaults"
+EN_POOL = "Pools / TLS declarations"
+ZH_POOL = "矿池 / TLS 声明"
+ZH_POOL_REVIEW = "仅审阅 pool-security-preferences.json"
+ZH_POOL_SAVED = "已保存矿池默认值"
+ZH_POOL_LEAVE = "未保存的矿池声明"
+ZH_POOL_CONSENT_OFF = "off（需要明确短语）"
+ZH_POOL_CONSENT_ON = "YES（Enter 撤销）"
+ZH_TLS_MIGRATION = "严格 TLS 迁移审阅"
+HK_HOST = "prl-hk.kryptex.network"
+HK_TCP = f"stratum+tcp://{HK_HOST}:7048"
+HK_TLS = f"stratum+ssl://{HK_HOST}:8048"
 DONATION_LINK = "https://github.com/CaseYwY/CanaryMiner#developer-donation"
 DASHBOARD_LOG_LINE = "GPU 0: Accepted +1 / Error"
 UNICODE_DEVICE = "显卡测试一二三四五六"
@@ -59,14 +70,11 @@ TIMEOUT = 8
 
 class LinuxPty:
     def __init__(self, command, columns, rows, env, cwd):
-        import fcntl
         import pty
-        import struct
-        import termios
 
         self.master, slave = pty.openpty()
         try:
-            fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", rows, columns, 0, 0))
+            self.resize(columns, rows, slave)
             self.process = subprocess.Popen(command, env=env, cwd=cwd, stdin=slave, stdout=slave,
                                             stderr=slave, start_new_session=True)
         except BaseException:
@@ -78,6 +86,14 @@ class LinuxPty:
         self.frame = b""
         self.offset = 0
         self.eof = False
+
+    def resize(self, columns, rows, fd=None):
+        import fcntl
+        import struct
+        import termios
+
+        fcntl.ioctl(self.master if fd is None else fd, termios.TIOCSWINSZ,
+                    struct.pack("HHHH", rows, columns, 0, 0))
 
     def close(self):
         if self.process.poll() is None:
@@ -616,6 +632,279 @@ def check_dashboard_game_settings(cli, driver, supervisor, root, saved_language,
     assert not (language.parent / "ui-preferences.json").exists()
 
 
+def pool_rule(mode="unchanged", tls="", tcp="", consent=False):
+    return {"mode": mode, "tls_url": tls, "plaintext_url": tcp, "plaintext_consent": consent}
+
+
+def make_pool_fixture(directory, saved_language, saved_game, *, configured_pool=None, donation=False):
+    config, language = make_config(directory)
+    if configured_pool:
+        config_data = dict(json.loads(config.read_bytes()), pools=[configured_pool], donation=donation)
+        config.write_text(json.dumps(config_data) + "\n", encoding="utf-8")
+    state = language.parent
+    game = state / "game-preferences.json"
+    runtime = state / "runtime-preferences.json"
+    runtime_bytes = b'{"schema_version":1,"work_wait_ms":125,"history_enabled":false}\n'
+    language.write_bytes(saved_language)
+    game.write_bytes(saved_game)
+    runtime.write_bytes(runtime_bytes)
+    return config, state / "pool-security-preferences.json", {
+        config: config.read_bytes(), language: saved_language, game: saved_game, runtime: runtime_bytes,
+    }
+
+
+def pool_fixture_declarations():
+    return {
+        "schema_version": 1,
+        "user_pools": [pool_rule(), pool_rule("strict_tls", "stratum+ssl://second-fixture.test:8548")],
+        "donation": pool_rule(tls="stratum+ssl://donation-fixture.test:9548"),
+    }
+
+
+def assert_pool_isolated(preferences, preserved):
+    for path, original in preserved.items():
+        assert path.read_bytes() == original, f"Pool Settings changed {path.name}"
+    for name in ("ui-preferences.json", "accepted-history.sqlite3"):
+        assert not (preferences.parent / name).exists(), f"Pool Settings created {name}"
+
+
+def open_pool(session, *, chinese=True):
+    session.until(ZH_SETTINGS if chinese else EN_SETTINGS)
+    session.send(RIGHT * 6 + b"\t\r")
+    session.until(ZH_POOL if chinese else EN_POOL)
+
+
+def check_pool_declarations(cli, driver, root, saved_language, saved_game):
+    tls = "stratum+ssl://qdls-fixture.test:8048"
+    tcp = "stratum+tcp://qdls-fixture.test:7048"
+    changed_tcp = "stratum+tcp://qdls-fixture.test:7049"
+    config, preferences, preserved = make_pool_fixture(
+        root / "pool declarations", saved_language, saved_game, configured_pool=tcp, donation=True,
+    )
+    original = pool_fixture_declarations()
+    original["donation"]["mode"] = "strict_tls"
+    original_bytes = (json.dumps(original, indent=2) + "\n").encode("ascii")
+    preferences.write_bytes(original_bytes)
+
+    with Session(cli, driver, config, columns=120, rows=42) as session:
+        open_pool(session)
+        session.until("> 范围：用户矿池 1", "模式：unchanged", "首个用户矿池传输: 未知", missing=(EN_POOL,))
+        session.send(DOWN + b" v")
+        session.until("模式：strict_tls", "> TLS URL：未设置", missing=(ZH_POOL_REVIEW,))
+        session.send(b"\rstratum+tcp://qdls-fixture.test:8048\r")
+        session.until("正确的 stratum", "[Ctrl+C]", missing=("[Q] 停止",))
+        session.send(ESCAPE)
+        session.until("> TLS URL：未设置", missing=("[Ctrl+C]",))
+
+        # Q/D/L/S keep their literal meaning within editable ASCII endpoints.
+        session.send(b"\rstratum+ssl://QDLS-FIXTURE.test:8048")
+        session.until("> stratum+ssl://QDLS-FIXTURE.test:8048_", "[Ctrl+C]", missing=("[Q] 停止",))
+        session.send(b"\r" + DOWN + b"\r" + tcp.encode("ascii") + b"\r")
+        session.until(f"TLS URL：{tls}", f"> TCP URL：{tcp}")
+        session.send(DOWN + b"\rALLOW PLAINTEXT\r")
+        session.until("仅在配置优先 TLS", "> ALLOW PLAINTEXT_", missing=(ZH_POOL_REVIEW,))
+        session.send(ESCAPE)
+        session.until(ZH_POOL_CONSENT_OFF)
+        session.send(UP * 3 + b" " + DOWN * 3 + b"\rallow plaintext\r")
+        session.until("仅在配置优先 TLS", "> allow plaintext_", missing=(ZH_POOL_REVIEW,))
+        session.send(ESCAPE)
+        session.until(ZH_POOL_CONSENT_OFF)
+        session.send(b"\rALLOW PLAINTEXT \r")
+        session.until("仅在配置优先 TLS", "> ALLOW PLAINTEXT _", missing=(ZH_POOL_REVIEW,))
+        session.send(ESCAPE)
+        session.until(ZH_POOL_CONSENT_OFF)
+        session.send(b"\rALLOW PLAINTEXT\rv")
+        session.until(ZH_POOL_REVIEW, "之前：unchanged", "之后：prefer_tls", tls, tcp, "明文许可：YES",
+                      "捐赠 — 独立范围", "没有活动会话", "首个用户矿池的 DNS 主机",
+                      "其余用户矿池的 TLS 声明会导致启动被拒绝", "当前构建没有合格的捐赠 TLS 端点",
+                      "并清除捐赠 TLS 声明",
+                      missing=("Review pool-security-preferences.json only",),
+                      join_rows=True)
+        assert preferences.read_bytes() == original_bytes
+        assert_pool_isolated(preferences, preserved)
+        session.send(b"\r")
+        session.until(ZH_POOL, ZH_POOL_SAVED, ZH_POOL_CONSENT_ON)
+        saved = preferences.read_bytes()
+        expected = dict(original, user_pools=[pool_rule("prefer_tls", tls, tcp, True), original["user_pools"][1]])
+        assert json.loads(saved) == expected
+
+        # Changing an endpoint revokes consent in the draft. Only exact removal affects the selected slot.
+        session.send(UP + b"\r" + changed_tcp.encode("ascii") + b"\r")
+        session.until(f"> TCP URL：{changed_tcp}", ZH_POOL_CONSENT_OFF)
+        session.send(UP * 3 + b" " + UP + b"\rremove pool\r")
+        session.until("> remove pool_", "必须至少保留一个", missing=(ZH_POOL_REVIEW,))
+        session.send(ESCAPE)
+        session.until("范围：用户矿池 2", "> 移除用户矿池：")
+        session.send(b"\rREMOVE POOL\rv")
+        session.until(ZH_POOL_REVIEW, "之后：已移除", changed_tcp, "明文许可：off", "捐赠 — 独立范围")
+        assert preferences.read_bytes() == saved
+        session.send(ESCAPE)
+        session.until(ZH_POOL, missing=(ZH_POOL_REVIEW,))
+        session.send(ESCAPE)
+        session.until(ZH_POOL_LEAVE, "[D]", "[Esc]")
+        session.send(b"d")
+        session.until(ZH_SETTINGS)
+        session.quit()
+    assert preferences.read_bytes() == saved
+
+    # Reopen the saved declaration under the explicit ASCII recovery path.
+    with Session(cli, driver, config, ("--ascii-ui",), columns=120, rows=42) as session:
+        open_pool(session, chinese=False)
+        session.until("Mode: prefer_tls", "YES (Enter revokes)", missing=(ZH_POOL,))
+        session.send(b"v")
+        review = session.until("Review pool-security-preferences.json only", tls, tcp, "consent: YES")
+        assert "plaintext consent: YES" in " ".join(review.split())
+        session.quit(ascii_only=True)
+    assert preferences.read_bytes() == saved
+    assert_pool_isolated(preferences, preserved)
+
+
+def check_narrow_pool_review(cli, driver, root, saved_language, saved_game):
+    config, preferences, preserved = make_pool_fixture(root / "long pool endpoint", saved_language, saved_game)
+    labels = ["".join(f"x{value:03}" for value in range(start, start + 13)) for start in (0, 13, 26, 39)]
+    endpoint = f"stratum+ssl://{'.'.join(labels)}.test:8048"
+    columns, rows = 40, 13
+    end = "[End of TLS review]"
+    with Session(cli, driver, config, columns=columns, rows=rows) as session:
+        open_pool(session)
+        session.send(DOWN + b" " + DOWN + b"\r" + endpoint[:110].encode("ascii"))
+        assert_fits(session.until(endpoint[96:110] + "_", "[Ctrl+C]", join_rows=True), columns, rows)
+        session.send(endpoint[110:].encode("ascii"))
+        assert_fits(session.until(endpoint[-14:] + "_", "[Ctrl+C]", join_rows=True), columns, rows)
+        session.send(b"\rv")
+        screen = session.until("[Enter] 保存")
+        pieces = {endpoint[begin:begin + 8] for begin in range(0, len(endpoint), 8)}
+        seen = set()
+        for _ in range(75):
+            assert_fits(screen, columns, rows)
+            visible = "".join(line.strip() for line in screen.splitlines())
+            seen.update(piece for piece in pieces if piece in visible)
+            if end in screen:
+                break
+            session.send(DOWN)
+            screen = session.until("[Enter] 保存", changed_from=screen)
+        else:
+            raise AssertionError("narrow Pool Review never reached its end marker")
+        assert seen == pieces, f"lost endpoint bytes in narrow Pool Review: {pieces - seen}"
+        session.send(PAGE_UP)
+        assert_fits(session.until("[Enter] 保存", missing=(end,), changed_from=screen), columns, rows)
+        session.send(PAGE_DOWN * 2)
+        assert_fits(session.until("[Enter] 保存", end), columns, rows)
+        assert not preferences.exists(), "opening and scrolling Pool Review persisted the draft"
+        if not driver:
+            # A Review whose save control disappeared after a resize cannot authorize a save.
+            for small_columns, small_rows, warning in (
+                (columns, 8, "终端行数不足。"),
+                (19, 24, "终端宽度不足。"),
+            ):
+                terminal = session.terminal
+                terminal.resize(small_columns, small_rows)
+                assert_fits(session.until(warning, missing=("[Enter] 保存", "[Enter] Save")), small_columns, small_rows)
+                session.send(b"\r")
+                # Observe another render while the terminal still has the small dimensions.
+                previous = terminal.offset
+                deadline = time.monotonic() + TIMEOUT
+                while terminal.offset == previous and time.monotonic() < deadline:
+                    terminal.screen()
+                assert terminal.offset > previous
+                assert not preferences.exists(), "the resize-only screen authorized a save"
+                terminal.resize(columns, rows)
+                assert_fits(session.until("[Enter] 保存", end), columns, rows)
+        session.send(b"\r")
+        session.until(ZH_POOL_SAVED, missing=(end,))
+        session.quit()
+    assert json.loads(preferences.read_bytes())["user_pools"] == [pool_rule("strict_tls", endpoint)]
+    assert_pool_isolated(preferences, preserved)
+
+
+def check_pool_migration(cli, driver, root, saved_language, saved_game, supervisor=None):
+    running = supervisor is not None
+    config, preferences, preserved = make_pool_fixture(
+        root / ("running pool migration" if running else "idle pool migration"), saved_language, saved_game,
+        configured_pool=HK_TCP if running else HK_TCP.replace(HK_HOST, "PRL-HK.Kryptex.NETWORK"),
+        donation=not running,
+    )
+    original = pool_fixture_declarations()
+    original_bytes = (" " + json.dumps(original) + "\n").encode("ascii")
+    preferences.write_bytes(original_bytes)
+    frozen = (
+        "首个用户矿池传输: 明文 (端口 7048)",
+        "首个用户矿池的有效策略: 明文",
+        f"首个用户矿池主机（已冻结）: {HK_HOST}",
+    ) if running else ("首个用户矿池传输: 未知",)
+    flags = ("--fixture-kryptex-hk",) if running else ()
+    with Session(cli, driver, config, flags, columns=120, rows=42, supervisor=supervisor) as session:
+        if running:
+            session.until(ZH_DASHBOARD_HARDWARE, ZH_DASHBOARD_SETTINGS)
+            session.send(b"s")
+        open_pool(session)
+        session.until(*frozen, "[M]", missing=("已验证 TLS (端口 8048)",))
+        if not running:
+            session.send(DOWN + b" m")
+            session.until("保留未保存草稿", "模式：strict_tls", missing=(ZH_TLS_MIGRATION, "[M]"))
+            assert preferences.read_bytes() == original_bytes
+            session.send(ESCAPE)
+            session.until(ZH_POOL_LEAVE)
+            session.send(b"d")
+            session.until(ZH_SETTINGS, "TLS / 明文连接声明")
+            session.send(b"\r")
+            session.until(ZH_POOL)
+
+        session.send(b"m")
+        session.until(ZH_TLS_MIGRATION, ZH_POOL_REVIEW, f"已配置来源: {HK_TCP}", f"拟用 TLS: {HK_TLS}",
+                      "禁用明文回退", *frozen, "当前会话及其连接保持不变" if running else "捐赠已启用",
+                      missing=("已验证 TLS (端口 8048)",))
+        assert preferences.read_bytes() == original_bytes
+        assert_pool_isolated(preferences, preserved)
+        session.send(b"\r")
+        session.until(ZH_POOL_SAVED, *frozen, "模式：strict_tls", f"TLS URL：{HK_TLS}",
+                      missing=("已验证 TLS (端口 8048)",))
+        saved = preferences.read_bytes()
+        expected = dict(original, user_pools=[pool_rule("strict_tls", HK_TLS), original["user_pools"][1]])
+        assert json.loads(saved) == expected
+        session.send(b"m")
+        session.until("保留已有首用户声明", *frozen, missing=(ZH_TLS_MIGRATION, "[M]"))
+        assert preferences.read_bytes() == saved
+        if running:
+            session.send(ESCAPE)
+            session.until(ZH_SETTINGS)
+            session.send(ESCAPE)
+            session.until(ZH_DASHBOARD_HARDWARE, ZH_DASHBOARD_SETTINGS, "明文（端口 7048）",
+                          missing=("已验证 TLS（端口 8048）",))
+        session.quit()
+    assert preferences.read_bytes() == saved
+    assert_pool_isolated(preferences, preserved)
+
+
+def check_pool_conflict(cli, driver, root, saved_language, saved_game):
+    config, preferences, preserved = make_pool_fixture(
+        root / "pool migration conflict", saved_language, saved_game, configured_pool=HK_TCP,
+    )
+    original = json.dumps(pool_fixture_declarations()).encode("ascii")
+    preferences.write_bytes(original)
+    with Session(cli, driver, config, columns=120, rows=42) as session:
+        open_pool(session)
+        session.send(b"m")
+        session.until(ZH_TLS_MIGRATION, HK_TLS)
+        external = original + b"\n"
+        preferences.write_bytes(external)
+        session.send(b"\r")
+        status = ("Preferences UNKNOWN - NOT Saved", "Private documents hidden")
+        hidden = (HK_HOST, "schema_version", ZH_POOL_SAVED)
+        session.until(*status, missing=hidden)
+        assert preferences.read_bytes() == external
+
+        # Restoring the original bytes and pressing Enter do not resubmit the consumed Save.
+        preferences.write_bytes(original)
+        session.send(b"m\r")
+        session.until(*status, missing=hidden)
+        assert preferences.read_bytes() == original
+        session.send(ESCAPE)
+        session.terminal.finish()
+    assert preferences.read_bytes() == original
+    assert_pool_isolated(preferences, preserved)
+
+
 def check_dashboard(cli, driver, supervisor, root, saved):
     config, preferences = make_config(root / "dashboard")
     preferences.write_bytes(saved)
@@ -829,16 +1118,22 @@ def main(cli, driver=None, supervisor=None, rejecting_helper=None):
         check_presentation(cli, driver, root, saved)
         game = check_game_settings(cli, driver, root, saved)
         check_game_conflict(cli, driver, root, saved, game)
+        check_pool_declarations(cli, driver, root, saved, game)
+        check_narrow_pool_review(cli, driver, root, saved, game)
+        check_pool_migration(cli, driver, root, saved, game)
+        check_pool_conflict(cli, driver, root, saved, game)
         if rejecting_helper:
             check_presentation_refusal(cli, driver, rejecting_helper, root, saved)
         if supervisor:
             check_dashboard(cli, driver, supervisor, root, saved)
             check_dashboard_game_settings(cli, driver, supervisor, root, saved, game)
+            check_pool_migration(cli, driver, root, saved, game, supervisor)
 
     terminal = "Windows ConPTY" if driver else "Linux PTY"
     dashboard = " and localized Dashboard navigation, narrow frames, log preservation, and S entry" if supervisor else ""
     print(f"{terminal}: language save/relaunch, ASCII recovery, unsupported presentation, narrow review/leave, "
-          f"formatting isolation, display preference review and persistence, game preference review and persistence"
+          f"formatting isolation, display preference review and persistence, game preference review and persistence, "
+          f"pool declaration review and persistence"
           f"{dashboard} passed")
 
 

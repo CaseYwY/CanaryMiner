@@ -53,6 +53,7 @@ class SettingsPanel {
 #if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
     DisplaySaveNotice displaySaveNotice = DisplaySaveNotice::None;
     bool gameLoadUnavailable = false;
+    bool poolLoadUnavailable = false;
 #endif
     RuntimeSettingsPanel runtime;
     GameSettingsPanel game;
@@ -82,6 +83,7 @@ class SettingsPanel {
 #if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
         displaySaveNotice = DisplaySaveNotice::None;
         gameLoadUnavailable = false;
+        poolLoadUnavailable = false;
 #endif
         runtime.visible = false;
         game.visible = false;
@@ -139,7 +141,12 @@ class SettingsPanel {
 #endif
         };
         if(language.visible)return language.key(key,languageSave)==LanguageSettingsResult::Quit?SettingsResult::Quit:SettingsResult::None;
-        if(poolSecurity.visible)return poolSecurity.key(key,poolSave)==PoolSecuritySettingsResult::Quit?SettingsResult::Quit:SettingsResult::None;
+        if (poolSecurity.visible) {
+            const bool localized = nativeReview();
+            const auto result = poolSecurity.key(key, poolSave, localized);
+            if (localized && result == PoolSecuritySettingsResult::Close) message.clear();
+            return result == PoolSecuritySettingsResult::Quit ? SettingsResult::Quit : SettingsResult::None;
+        }
         if (game.visible) {
             const bool localized = nativeReview();
             const auto result = game.key(key, gameSave, localized);
@@ -280,7 +287,15 @@ class SettingsPanel {
 #else
         if (language.visible) return language.render(columns, rows, color);
 #endif
-        if(poolSecurity.visible)return poolSecurity.render(columns,rows,color);
+        if (poolSecurity.visible) {
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+            if (chinese) {
+                if (auto localized = poolSecurity.renderNative(columns, rows, color, presentation->requested))
+                    return std::move(*localized);
+            }
+#endif
+            return poolSecurity.render(columns, rows, color);
+        }
         if (game.visible) {
 #if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
             if (chinese) {

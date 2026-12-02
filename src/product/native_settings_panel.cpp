@@ -38,9 +38,11 @@ std::optional<std::string> SettingsPanel::renderNative(int columns, int rows, Co
     std::vector<std::size_t> reviewEnds;
     std::size_t essentialRows = 1;
     std::string output;
+    const bool poolReadFailed = group == 6 && poolLoadUnavailable;
     if (rows > 0 && rows < 12) {
         if (!layout.append(header, chinese(Key::ShortTitle), Tone::Canary) ||
             !layout.append(header, chinese(Key::ShortResize)) ||
+            (poolReadFailed && !layout.append(header, u8"读取矿池设置失败。", Tone::Amber)) ||
             !layout.append(header, chinese(Key::ShortKeys))) return std::nullopt;
         const auto room = static_cast<std::size_t>(rows - 1);
         const auto start = header.size() > room ? header.size() - room : 0;
@@ -108,6 +110,18 @@ std::optional<std::string> SettingsPanel::renderNative(int columns, int rows, Co
                 !layout.append(body, std::string(i18n::gamePanelMessage("zh-Hans", PanelKey::ConfiguredOnly).text)) ||
                 !layout.append(body, std::string(i18n::gamePanelMessage("zh-Hans", PanelKey::NextParentStart).text)))
                 return std::nullopt;
+        } else if (group == 6) {
+            const auto tone = groupsFocused ? Tone::Plain : Tone::Canary;
+            std::vector<TerminalSegment> entry{
+                {{std::string(groupsFocused ? "  " : "> ") + u8"TLS / 明文连接声明 ", {}, false,
+                  TerminalTextAtom::None, TerminalTextRecovery::UnicodeOnly}, tone},
+                {{"[Enter]", {}, false, TerminalTextAtom::LeftToRight, TerminalTextRecovery::UnicodeOnly}, tone}
+            };
+            if (!layout.append(body, std::move(entry))) return std::nullopt;
+            essentialRows = body.size();
+            if (!layout.append(body, u8"明文回退按矿池端点单独确认。捐助连接独立配置。") ||
+                !layout.append(body, u8"下次明确启动时读取已保存的规则。当前连接按实际观测显示。"))
+                return std::nullopt;
         } else if (const auto fields = displayFields(); !fields.empty()) {
             using FieldKey = i18n::UiFieldMessageKey;
             using ActionKey = i18n::SettingsActionMessageKey;
@@ -153,6 +167,7 @@ std::optional<std::string> SettingsPanel::renderNative(int columns, int rows, Co
     }
 
     const auto notice = [&]() -> std::string {
+        if (poolReadFailed) return u8"无法读取矿池 TLS 设置。原有文件保留。";
         if (message.empty()) return "简体中文为机器辅助译稿。";
         if (group == 5 && gameLoadUnavailable) return "无法读取游戏设置。原有文件保留。";
         if (const auto *text = displaySaveText(displaySaveNotice)) return text;
@@ -176,9 +191,9 @@ std::optional<std::string> SettingsPanel::renderNative(int columns, int rows, Co
         }
     }
     if (header.size() + footer.size() + essentialRows > maximumRows) return std::nullopt;
-    if (!message.empty() && header.size() + footer.size() + essentialRows + noticeRows.size() > maximumRows) {
+    if ((!message.empty() || poolReadFailed) && header.size() + footer.size() + essentialRows + noticeRows.size() > maximumRows) {
         noticeRows.clear();
-        const auto *summary = displaySaveText(displaySaveNotice, true);
+        const auto *summary = poolReadFailed ? u8"读取矿池设置失败。" : displaySaveText(displaySaveNotice, true);
         if (!summary) summary = message == i18n::settingsEnglish(Key::Saved) ? "已保存。" :
             message == i18n::settingsEnglish(Key::SaveFailed) ? "保存失败。" :
             page == SettingsPage::Review ? "保存未确认。" : "请放大查看状态。";

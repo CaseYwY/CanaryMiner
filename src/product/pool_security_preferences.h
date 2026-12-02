@@ -39,14 +39,23 @@ struct PoolSecurityPreferences {
     bool operator!=(const PoolSecurityPreferences &v)const{return !(*this==v);}
 };
 inline const char *poolSecurityModeName(PoolSecurityMode v){return v==PoolSecurityMode::Unchanged?"unchanged":v==PoolSecurityMode::StrictTls?"strict_tls":v==PoolSecurityMode::PreferTls?"prefer_tls":"invalid";}
-inline bool validPoolSecurityRule(const PoolSecurityRule &v,std::string *error=nullptr,unsigned *field=nullptr){
-    const auto fail=[&](unsigned n,const char *message){if(field)*field=n;if(error)*error=message;return false;};
-    if(v.mode!=PoolSecurityMode::Unchanged&&v.mode!=PoolSecurityMode::StrictTls&&v.mode!=PoolSecurityMode::PreferTls)return fail(0,"Choose unchanged, strict TLS or prefer TLS.");
+enum class PoolSecurityRuleError { None, InvalidMode, InvalidTls, TlsRequired, InvalidPlaintext, InvalidConsent };
+inline bool validPoolSecurityRule(const PoolSecurityRule &v,std::string *error=nullptr,unsigned *field=nullptr,
+                                  PoolSecurityRuleError *reason=nullptr){
+    using Error=PoolSecurityRuleError;
+    const auto fail=[&](unsigned n,Error code,const char *message){
+        if(field)*field=n;
+        if(error)*error=message;
+        if(reason)*reason=code;
+        return false;
+    };
+    if(v.mode!=PoolSecurityMode::Unchanged&&v.mode!=PoolSecurityMode::StrictTls&&v.mode!=PoolSecurityMode::PreferTls)return fail(0,Error::InvalidMode,"Choose unchanged, strict TLS or prefer TLS.");
     PoolSecurityEndpoint endpoint;
-    if(!v.tlsUrl.empty()&&(!parsePoolSecurityUrl(v.tlsUrl,&endpoint)||!endpoint.tls||poolSecurityUrl(endpoint)!=v.tlsUrl))return fail(1,"TLS URL must be canonical stratum+ssl://DNS:PORT; no credentials, paths, IPs or inferred ports.");
-    if(v.mode!=PoolSecurityMode::Unchanged&&v.tlsUrl.empty())return fail(1,"An explicit TLS endpoint is required; no port or pool is guessed.");
-    if(!v.plaintextUrl.empty()&&(!parsePoolSecurityUrl(v.plaintextUrl,&endpoint)||endpoint.tls||poolSecurityUrl(endpoint)!=v.plaintextUrl))return fail(2,"Plaintext URL must be canonical stratum+tcp://DNS:PORT; no inferred endpoint.");
-    if(v.plaintextConsent&&(v.mode!=PoolSecurityMode::PreferTls||v.plaintextUrl.empty()))return fail(3,"Plaintext consent requires prefer TLS and an independently configured TCP endpoint.");
+    if(!v.tlsUrl.empty()&&(!parsePoolSecurityUrl(v.tlsUrl,&endpoint)||!endpoint.tls||poolSecurityUrl(endpoint)!=v.tlsUrl))return fail(1,Error::InvalidTls,"TLS URL must be canonical stratum+ssl://DNS:PORT; no credentials, paths, IPs or inferred ports.");
+    if(v.mode!=PoolSecurityMode::Unchanged&&v.tlsUrl.empty())return fail(1,Error::TlsRequired,"An explicit TLS endpoint is required; no port or pool is guessed.");
+    if(!v.plaintextUrl.empty()&&(!parsePoolSecurityUrl(v.plaintextUrl,&endpoint)||endpoint.tls||poolSecurityUrl(endpoint)!=v.plaintextUrl))return fail(2,Error::InvalidPlaintext,"Plaintext URL must be canonical stratum+tcp://DNS:PORT; no inferred endpoint.");
+    if(v.plaintextConsent&&(v.mode!=PoolSecurityMode::PreferTls||v.plaintextUrl.empty()))return fail(3,Error::InvalidConsent,"Plaintext consent requires prefer TLS and an independently configured TCP endpoint.");
+    if(reason)*reason=Error::None;
     return true;
 }
 inline bool validPoolSecurityPreferences(const PoolSecurityPreferences &v,std::string *error=nullptr){

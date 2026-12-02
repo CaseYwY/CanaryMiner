@@ -31,6 +31,7 @@ class PreferencesSettings {
         const bool queued = admit(kind, PreferencesOperation::Load, false);
 #if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
         if (kind == PreferencesKind::Game) panel_.gameLoadUnavailable = !queued;
+        if (kind == PreferencesKind::Pool) panel_.poolLoadUnavailable = !queued;
 #endif
         return queued;
     }
@@ -139,12 +140,19 @@ class PreferencesSettings {
         }
 #endif
         using namespace dash_detail;const size_t width=static_cast<size_t>(std::max(20,columns)-1);
-        if(rows>0&&(rows<12||(columns<40&&rows<20))){
+        const bool resizeRequired = rows > 0 && (rows < 12 || (columns < 40 && rows < 20));
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+        const bool localizeConflict = !ticket_ && view_.uncertain &&
+            (view_.uncertain->kind == PreferencesKind::Game || view_.uncertain->kind == PreferencesKind::Pool) &&
+            context.language.nativeTerminal && canRenderChineseSettings(context.language.requested);
+#endif
+        if (resizeRequired) {
             originalEnd_=currentEnd_=false;
 #if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
-            if (!ticket_ && view_.uncertain &&
-                (view_.uncertain->kind == PreferencesKind::Ui || view_.uncertain->kind == PreferencesKind::Game) &&
-                context.language.nativeTerminal && canRenderChineseSettings(context.language.requested)) {
+            panel_.poolSecurity.clearNativeViewport();
+            if (localizeConflict ||
+                (!ticket_ && view_.uncertain && view_.uncertain->kind == PreferencesKind::Ui &&
+                 context.language.nativeTerminal && canRenderChineseSettings(context.language.requested))) {
                 if (auto frame = renderNativeSettingsConflict(context.language.requested, columns, rows, color))
                     return std::move(*frame);
             }
@@ -166,8 +174,7 @@ class PreferencesSettings {
             header.push_back(std::string(currentData_?"CURRENT PARSED VALUES":"ORIGINAL REQUEST")+(inspection_?" | inspected":" | inspection required"));
             footer={"Q/^C Stop; Esc Back","I Inspect; R Reveal","Tab Data; Arrows Move",std::string(acknowledged_?"[x] ":"[ ] ")+"Space Ack; Enter Use"};
 #if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
-            if (rows > 0 && view_.uncertain && view_.uncertain->kind == PreferencesKind::Game &&
-                context.language.nativeTerminal && canRenderChineseSettings(context.language.requested)) {
+            if (rows > 0 && localizeConflict) {
                 auto revealedHeader = header;
                 revealedHeader[1] = privateWarning;
                 revealedHeader.push_back(byteHeading(preferencesDocumentLimit, preferencesDocumentLimit));
@@ -212,16 +219,19 @@ class PreferencesSettings {
         for(size_t i=from;i<through;++i){const auto c=static_cast<unsigned char>(text[i]);if(c>=32&&c<=126&&c!='\\')out+=static_cast<char>(c);else{out+="\\x";out+=hex[c>>4];out+=hex[c&15];}}return out;
     }
 #if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
-    bool openingGame() const {
-        return pendingKind_ == PreferencesKind::Game && pendingOperation_ == PreferencesOperation::Load && !inspecting_;
+    bool opening(PreferencesKind kind) const {
+        return pendingKind_ == kind && pendingOperation_ == PreferencesOperation::Load && !inspecting_;
+    }
+    bool saving(PreferencesKind kind) const {
+        return pendingKind_ == kind && pendingOperation_ == PreferencesOperation::Save;
     }
     std::optional<NativeSettingsPending> nativePending() const {
         if (panel_.language.visible) return NativeSettingsPending::LanguageSave;
-        if (pendingKind_ == PreferencesKind::Ui && pendingOperation_ == PreferencesOperation::Save)
-            return NativeSettingsPending::DisplaySave;
-        if (openingGame()) return NativeSettingsPending::GameLoad;
-        if (pendingKind_ == PreferencesKind::Game && pendingOperation_ == PreferencesOperation::Save)
-            return NativeSettingsPending::GameSave;
+        if (saving(PreferencesKind::Ui)) return NativeSettingsPending::DisplaySave;
+        if (opening(PreferencesKind::Game)) return NativeSettingsPending::GameLoad;
+        if (saving(PreferencesKind::Game)) return NativeSettingsPending::GameSave;
+        if (opening(PreferencesKind::Pool)) return NativeSettingsPending::PoolLoad;
+        if (saving(PreferencesKind::Pool)) return NativeSettingsPending::PoolSave;
         return std::nullopt;
     }
 #endif
@@ -231,9 +241,9 @@ class PreferencesSettings {
             const auto set = [&](std::string &target){target.assign(text.data(),text.size());};
             set(panel_.message);
 #if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
-            panel_.displaySaveNotice = pendingKind_ == PreferencesKind::Ui && pendingOperation_ == PreferencesOperation::Save
-                ? save : PreferenceSaveNotice::None;
-            panel_.gameLoadUnavailable = openingGame() && save != PreferenceSaveNotice::None;
+            panel_.displaySaveNotice = saving(PreferencesKind::Ui) ? save : PreferenceSaveNotice::None;
+            panel_.gameLoadUnavailable = opening(PreferencesKind::Game) && save != PreferenceSaveNotice::None;
+            panel_.poolLoadUnavailable = opening(PreferencesKind::Pool) && save != PreferenceSaveNotice::None;
 #endif
             if(panel_.runtime.visible)set(panel_.runtime.message);
             if(panel_.manual.visible)set(panel_.manual.message);
@@ -242,11 +252,15 @@ class PreferencesSettings {
             if (panel_.game.visible) {
                 set(panel_.game.message);
 #if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
-                panel_.game.saveNotice = pendingKind_ == PreferencesKind::Game && pendingOperation_ == PreferencesOperation::Save
-                    ? save : PreferenceSaveNotice::None;
+                panel_.game.saveNotice = saving(PreferencesKind::Game) ? save : PreferenceSaveNotice::None;
 #endif
             }
-            if(panel_.poolSecurity.visible)set(panel_.poolSecurity.message);
+            if (panel_.poolSecurity.visible) {
+                set(panel_.poolSecurity.message);
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+                panel_.poolSecurity.saveNotice = saving(PreferencesKind::Pool) ? save : PreferenceSaveNotice::None;
+#endif
+            }
             if(panel_.language.visible){panel_.language.notice=status;set(panel_.language.message);}
         } catch(...) {}
     }
@@ -271,6 +285,7 @@ class PreferencesSettings {
         if (!queued) {
             if (kind == PreferencesKind::Ui) panel_.displaySaveNotice = PreferenceSaveNotice::NotAdmitted;
             if (kind == PreferencesKind::Game) panel_.game.saveNotice = PreferenceSaveNotice::NotAdmitted;
+            if (kind == PreferencesKind::Pool) panel_.poolSecurity.saveNotice = PreferenceSaveNotice::NotAdmitted;
         }
 #endif
         if(error)*error=queued?"Preference Save QUEUED; NOT Saved. Original time/value frozen; wait for matching acknowledgement.":"Preference Save not admitted; draft retained. Explicitly reopen if review is unavailable.";
@@ -283,6 +298,9 @@ class PreferencesSettings {
         if(!acknowledged_||!reveal_||!inspection_||!originalEnd_||!currentEnd_)return;
         try{
             SettingsPanel next=panel_;if(!apply(next,*inspection_,context,runtimeSection_))return;
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+            if (inspection_->kind == PreferencesKind::Pool) next.poolSecurity.confirmConflictBaseline();
+#endif
             auto result=std::make_shared<PreferencesSettingsCompletion>();result->reply=inspection_;
             if(!owner_.acknowledgeInspection(inspection_->kind,inspection_->review))return;
             panel_=std::move(next);completion_=std::move(result);inspection_.reset();view_=owner_.snapshot();reveal_=acknowledged_=originalEnd_=currentEnd_=false;offset_=0;
@@ -314,7 +332,16 @@ class PreferencesSettings {
 #endif
                 break;
             }
-            case PreferencesKind::Pool:{PoolSecurityPreferences p;if(!parsePoolSecurityPreferences(reply.document,&p,nullptr))return false;if(saved){panel.poolSecurity.active=panel.poolSecurity.draft=p;panel.poolSecurity.page=PoolSecuritySettingsPage::Browse;panel.poolSecurity.message=i18n::poolNoticeEnglish(i18n::PoolNoticeMessageKey::Saved);}else panel.poolSecurity.open(std::move(p),context.pool);break;}
+            case PreferencesKind::Pool: {
+                PoolSecurityPreferences p;
+                if (!parsePoolSecurityPreferences(reply.document, &p, nullptr)) return false;
+                if (saved) panel.poolSecurity.confirmSaved(p);
+                else panel.poolSecurity.open(std::move(p), context.pool);
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+                panel.poolLoadUnavailable = false;
+#endif
+                break;
+            }
             case PreferencesKind::Language:{LanguagePreferences p;if(!parseLanguagePreferences(reply.document,&p,nullptr))return false;if(saved)panel.language.confirmSaved(p);else panel.language.open(std::move(p),context.language);break;}
             case PreferencesKind::Tariff:{JsonValue p;if(!parseTariffDeclaration(reply.document,&p,nullptr)){if(saved||reply.document!=tariffJson(tariffDeclarationTemplate())+"\n")return false;p=tariffDeclarationTemplate();}if(saved){panel.tariff.active=panel.tariff.draft=std::move(p);panel.tariff.page=TariffSettingsPage::Browse;panel.tariff.message=i18n::tariffNoticeEnglish(i18n::TariffNoticeMessageKey::SavedOffline);}else panel.tariff.open(std::move(p));break;}
             default:return false;
