@@ -174,23 +174,26 @@ std::optional<std::string> SettingsPanel::renderNative(int columns, int rows, Co
                 layout.appendMessage(body, prepared, marker, tone);
             }
         } else if (group == 2 || group == 3) {
+            using ActionKey = i18n::SettingsActionMessageKey;
             const auto content = fieldsText(static_cast<std::size_t>(columns - 1));
-            auto start = groupsFocused ? std::size_t{0} : static_cast<std::size_t>(field);
-            if (start == 0) {
-                using ActionKey = i18n::SettingsActionMessageKey;
-                const auto action = group == 2 ? ActionKey::SessionEnergy : ActionKey::ManualReferences;
-                const auto tone = groupsFocused ? Tone::Plain : Tone::Canary;
+            const auto start = groupsFocused ? std::size_t{0} : static_cast<std::size_t>(field);
+            for (auto i = start; i < content.size(); ++i) {
+                const auto &item = content[i];
+                const bool authorization = group == 2 && i == 3;
+                if (i != 0 && !authorization) {
+                    if (!layout.append(body, item.text, item.tone)) return std::nullopt;
+                    continue;
+                }
+                const auto action = authorization ? ActionKey::EnergyAuthorization :
+                    group == 2 ? ActionKey::SessionEnergy : ActionKey::ManualReferences;
                 auto policy = layout.policy();
                 policy.columns -= 2;
                 TerminalMessageRows prepared;
-                if (!wrapTerminalSettingsActionMessage({"zh-Hans", action, tone, {}}, policy, 128, &prepared))
+                if (!wrapTerminalSettingsActionMessage({"zh-Hans", action, item.tone, {}}, policy, 128, &prepared))
                     return std::nullopt;
-                layout.appendMessage(body, prepared, groupsFocused ? "  " : "> ", tone);
-                essentialRows = body.size();
-                start = 1;
+                if (i == start) essentialRows = prepared.rows.size();
+                layout.appendMessage(body, prepared, item.tone == Tone::Canary ? "> " : "  ", item.tone);
             }
-            for (auto i = start; i < content.size(); ++i)
-                if (!layout.append(body, content[i].text, content[i].tone)) return std::nullopt;
         } else {
             if (!layout.append(header, "字段和专业设置使用英文。")) return std::nullopt;
             const auto content = fieldsText(static_cast<std::size_t>(columns - 1));

@@ -5,7 +5,7 @@
 
 namespace om {
 
-enum class NativeReviewDomain : uint8_t { Pool, Runtime, Manual, Electricity };
+enum class NativeReviewDomain : uint8_t { Pool, Runtime, Manual, Electricity, EnergyAuthorization };
 
 // Renderer-local identity for a review viewport. The terminal owner reports the
 // marker only after writing it, and different editors cannot share markers.

@@ -1,4 +1,5 @@
 #include "energy_recovery.h"
+#include "energy_storage_path.h"
 #include "energy_history_model.h"
 #include "local_store_lease.h"
 #include "json_dom.h"
@@ -42,12 +43,14 @@ struct EnergyRecoveryJournal::Impl {
     S write(EnergyRecoveryState next,std::optional<S> result,uint64_t prior,const std::string &digest,const std::string &request){
         if(queryOnly)return S::Invalid;
         const auto text=record(next,result,prior,digest,request);if(text.size()>fileLimit)return fail(S::Capacity);
-        std::error_code ec;const auto target=std::filesystem::symlink_status(path,ec);
+        const auto diskPath=energyStorageIoPath(path);
+        std::error_code ec;const auto target=std::filesystem::symlink_status(diskPath,ec);
         if(ec&&ec!=std::errc::no_such_file_or_directory)return fail(S::Storage);
         if(!ec&&std::filesystem::exists(target)&&!std::filesystem::is_regular_file(target))return fail(S::Storage);
         static std::atomic<unsigned> serial{0};auto temp=path;
 #if defined(_WIN32)
         temp+=".tmp-"+std::to_string(GetCurrentProcessId())+"-"+std::to_string(++serial);
+        temp=energyStorageIoPath(temp);
         int fd=-1;if(_wsopen_s(&fd,temp.c_str(),_O_WRONLY|_O_CREAT|_O_EXCL|_O_BINARY|_O_NOINHERIT,_SH_DENYRW,_S_IREAD|_S_IWRITE))return fail(S::Storage);
         FILE *f=_fdopen(fd,"wb");
 #else
@@ -72,7 +75,7 @@ struct EnergyRecoveryJournal::Impl {
         ok=(fclose(f)==0)&&ok;
         if(ok){
 #if defined(_WIN32)
-            ok=MoveFileExW(temp.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)!=0;
+            ok=MoveFileExW(temp.c_str(),diskPath.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)!=0;
 #else
             std::filesystem::rename(temp,path,ec);ok=!ec;
             if(ok){const int directory=::open(path.parent_path().c_str(),O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW);ok=directory>=0;
@@ -92,15 +95,16 @@ S EnergyRecoveryJournal::open(const EnergyHistoryRequest &r,EnergyRecoveryOpen m
     s.queryOnly=mode==EnergyRecoveryOpen::QueryOnly;
     if(s.queryOnly&&(r.mode!=EnergyHistoryOpen::Existing||r.recovery!=EnergyRecoveryMode::Inspect||r.batch))return s.fail(S::Invalid);
     s.attempted=true;s.bound=r;s.bound.batch.reset();s.path=r.file;s.path+=".energy-recovery.json";
-    std::error_code ec;if(r.mode==EnergyHistoryOpen::CreateNew)std::filesystem::create_directories(s.path.parent_path(),ec);
+    std::error_code ec;if(r.mode==EnergyHistoryOpen::CreateNew)std::filesystem::create_directories(energyStorageDirectoryIoPath(s.path.parent_path()),ec);
     if(ec)return s.fail(S::Storage);
-    auto lock=s.path;lock+=".lock";if(!s.lease.acquire(lock))return s.fail(S::Storage);
-    const auto file=std::filesystem::symlink_status(s.path,ec);
+    auto lock=s.path;lock+=".lock";if(!s.lease.acquire(energyStorageIoPath(lock)))return s.fail(S::Storage);
+    const auto diskPath=energyStorageIoPath(s.path);
+    const auto file=std::filesystem::symlink_status(diskPath,ec);
     const bool absent=ec==std::errc::no_such_file_or_directory||(!ec&&file.type()==std::filesystem::file_type::not_found);
     if(absent){if(r.mode!=EnergyHistoryOpen::CreateNew)return s.fail(S::Storage);
         s.opened=true;s.state.status=S::Ok;s.state.state=EnergyRecoveryState::Empty;return S::Ok;}
     if(ec||!std::filesystem::is_regular_file(file))return s.fail(S::Storage);
-    std::ifstream in(s.path,std::ios::binary);if(!in)return s.fail(S::Storage);
+    std::ifstream in(diskPath,std::ios::binary);if(!in)return s.fail(S::Storage);
     std::string text(fileLimit+1,'\0');in.read(&text[0],static_cast<std::streamsize>(text.size()));
     if(in.bad()||in.gcount()>static_cast<std::streamsize>(fileLimit))return s.fail(S::Storage);
     text.resize(static_cast<size_t>(in.gcount()));JsonValue root;uint64_t state=0,applied=0;

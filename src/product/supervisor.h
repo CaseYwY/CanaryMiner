@@ -455,9 +455,17 @@ class Supervisor {
 #if defined(_WIN32)
                     const auto input=output_->pollKey();const int key=input.key;
 #elif defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
-                    const bool reviewing=settings_.nativeReviewFrameMarker()!=0;
+                    const auto reviewMarker=settings_.nativeReviewFrameMarker();
+                    const bool reviewing=reviewMarker!=0;
                     const auto display=reviewing?output_->snapshot():ConsoleOutputSnapshot{};
                     const auto size=reviewing?terminalSize({0,0}):TerminalSize{};
+                    if(reviewing&&display.acceptedScreenMarker==reviewMarker&&settings_.nativeReviewNeedsInputDrain()){
+                        const auto stopped=keys.drainScreenInput(reviewMarker);
+                        if(!stopped||*stopped){
+                            controlFault=controlFault||(!stopped&&!(opt_.stop&&*opt_.stop));
+                            quit=true;break;
+                        }
+                    }
                     const auto input=keys.pollWithContext(display.acceptedScreenMarker,size);const int key=input.key;
 #else
                     const int key=keys.poll();
@@ -1266,10 +1274,16 @@ class Supervisor {
             out += ch;
         }
         uint64_t screenMarker=0;
+        bool drainInput=false;
 #if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
-        if(!bootstrapPending_&&settings_.visible&&!overlay)screenMarker=settings_.nativeReviewFrameMarker();
+        if(!bootstrapPending_&&settings_.visible&&!overlay){
+            screenMarker=settings_.nativeReviewFrameMarker();
+#if defined(_WIN32)
+            drainInput=settings_.nativeReviewNeedsInputDrain();
 #endif
-        if(output_)output_->submit("\x1b[H"+out+"\x1b[K\x1b[J",true,screenMarker);
+        }
+#endif
+        if(output_)output_->submit("\x1b[H"+out+"\x1b[K\x1b[J",true,screenMarker,drainInput);
     }
 
     std::string renderDashboardForSession(const DashModel &m) {

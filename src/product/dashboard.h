@@ -16,6 +16,7 @@
 
 #include <algorithm>
 #include <initializer_list>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -35,6 +36,7 @@
 #include <io.h>
 #include <windows.h>
 #else
+#include <cerrno>
 #include <sys/ioctl.h>
 #include <termios.h>
 #include <unistd.h>
@@ -826,13 +828,7 @@ class KeyReader {
     /** The next key, or 0 when none is waiting. */
     int poll() {
 #if defined(_WIN32)
-        if (!attempted_) {
-            // Only a polling caller opens the console. The display helper's stdin is an IPC pipe.
-            attempted_ = true;
-            input_ = CreateFileW(L"CONIN$", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
-                                 nullptr, OPEN_EXISTING, 0, nullptr);
-        }
-        if (input_ == INVALID_HANDLE_VALUE) return 0;
+        if (!openConsoleInput()) return 0;
         for (int n = 0; n < 64; ++n) {
             INPUT_RECORD record{};
             DWORD count = 0;
@@ -848,31 +844,90 @@ class KeyReader {
 #endif
     }
 
-#if !defined(_WIN32)
+#if defined(_WIN32)
+    // Called by the terminal helper after writing a protected frame, before acknowledging it.
+    std::optional<int> drainScreenInput() {
+        if (!openConsoleInput()) return std::nullopt;
+        constexpr DWORD maximum = 1024;
+        for (DWORD consumed = 0;;) {
+            INPUT_RECORD pending[64];
+            DWORD count = 0;
+            if (!PeekConsoleInputW(input_, pending, 64, &count) || count > maximum - consumed)
+                return std::nullopt;
+            if (!count) return 0;
+            DWORD read = 0;
+            if (!ReadConsoleInputW(input_, pending, count, &read) || !read || read > count)
+                return std::nullopt;
+            consumed += read;
+            for (DWORD index = 0; index < read; ++index) {
+                if (pending[index].EventType != KEY_EVENT) continue;
+                const int key = dash_detail::windowsConsoleKey(pending[index].Event.KeyEvent);
+                if (stopKey(key)) return key;
+            }
+        }
+    }
+#else
     ConsoleInputKey pollWithContext(uint64_t screenMarker, TerminalSize size) {
         if (!active_) return {};
         const auto now = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now().time_since_epoch()).count());
-        int key = decoder_.poll(now);
-        if (!key) {
-            // Input still queued after a key batch retains the screen and size at the original read.
-            batchInput_ = {0, screenMarker, size};
-            unsigned char c = 0;
-            // Bound input work so paste/key-repeat cannot starve worker/safety polling.
-            for (int n = 0; n < 256 && read(STDIN_FILENO, &c, 1) == 1; ++n) decoder_.feed(c, now);
-            key = decoder_.poll(now);
+        const auto pendingInput = decoder_.pollWithContext(now);
+        if (pendingInput.key) return pendingInput;
+        unsigned char c = 0;
+        // Bound input work so paste/key-repeat cannot starve worker/safety polling.
+        for (int n = 0; n < 256 && read(STDIN_FILENO, &c, 1) == 1; ++n) {
+            decoder_.feed(c, now, screenMarker, size);
         }
-        return {key, batchInput_.screenMarker, batchInput_.size};
+        return decoder_.pollWithContext(now);
+    }
+
+    std::optional<int> drainScreenInput(uint64_t screenMarker) {
+        if (!active_ || !screenMarker) return std::nullopt;
+        if (screenMarker == drainedScreenMarker_) return 0;
+        const auto now = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count());
+        const auto pendingStop = [&] {
+            for (int key; (key = decoder_.poll(now)) != 0;)
+                if (stopKey(key)) return key;
+            return 0;
+        };
+        if (const int key = pendingStop()) return key;
+        constexpr std::size_t maximum = 1024;
+        for (std::size_t consumed = 0;;) {
+            unsigned char pending[256];
+            const auto length = (std::min)(sizeof(pending), maximum - consumed + 1);
+            const auto readSize = read(STDIN_FILENO, pending, length);
+            if (readSize < 0 && errno != EAGAIN && errno != EWOULDBLOCK) return std::nullopt;
+            if (readSize <= 0) break;
+            consumed += static_cast<std::size_t>(readSize);
+            if (consumed > maximum) return std::nullopt;
+            for (std::size_t index = 0; index < static_cast<std::size_t>(readSize); ++index)
+                decoder_.feed(pending[index], now);
+            if (const int key = pendingStop()) return key;
+        }
+        decoder_ = {};
+        drainedScreenMarker_ = screenMarker;
+        return 0;
     }
 #endif
 
    private:
+    static bool stopKey(int key) { return key == 3 || key == 'q' || key == 'Q'; }
 #if !defined(_WIN32)
     termios saved_{};
     bool active_ = false;
     TerminalKeyDecoder decoder_;
-    ConsoleInputKey batchInput_;
+    uint64_t drainedScreenMarker_ = 0;
 #else
+    bool openConsoleInput() {
+        if (!attempted_) {
+            // The display helper's stdin is an IPC pipe, separate from console input.
+            attempted_ = true;
+            input_ = CreateFileW(L"CONIN$", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                 nullptr, OPEN_EXISTING, 0, nullptr);
+        }
+        return input_ != INVALID_HANDLE_VALUE;
+    }
     HANDLE input_ = INVALID_HANDLE_VALUE;
     bool attempted_ = false;
 #endif

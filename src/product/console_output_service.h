@@ -48,21 +48,36 @@ inline int serveConsoleOutput(DuplexTaskChannel &channel){
         if(got.bytes>consoleOutputLimit+consoleOutputHeaderLimit-input.size())return 2;
         input.append(bytes,got.bytes);const auto end=input.find('\n');
         if(end==input.npos){if(input.size()>=consoleOutputHeaderLimit)return 2;continue;}
-        uint64_t ticket=0;std::size_t length=0;
-        if(!console_output_detail::header(std::string_view(input).substr(0,end+1),"CMTO1 ",&ticket,&length)||previous==UINT64_MAX||ticket!=previous+1||(!previous&&length))return 2;
+        uint64_t ticket=0;std::size_t length=0;bool drainInput=false;
+        if(!decodeConsoleOutputRequest(std::string_view(input).substr(0,end+1),&ticket,&length,&drainInput)||
+           previous==UINT64_MAX||ticket!=previous+1||(!previous&&length))return 2;
+#if defined(_WIN32)
+        if(drainInput&&channel.outputRole()!=DuplexTaskOutput::InheritedTerminal)return 2;
+#else
+        if(drainInput)return 2;
+#endif
         const auto total=end+1+length;
         if(input.size()>total)return 2;
         if(input.size()<total)continue;
+#if defined(_WIN32)
+        const bool terminal=channel.outputRole()==DuplexTaskOutput::InheritedTerminal;
+        int key=0;
+        TerminalSize size;
+        if(terminal&&!drainInput){key=keys.poll();size=terminalSize();}
+#endif
+        if(!writeConsoleOutput(channel,input.substr(end+1)))return 1;
         std::string ack;
 #if defined(_WIN32)
-        if(channel.outputRole()==DuplexTaskOutput::InheritedTerminal){
-            const auto key=keys.poll();
-            const auto size=terminalSize();
+        if(terminal){
+            if(drainInput){
+                const auto stopped=keys.drainScreenInput();
+                if(!stopped)return 1;
+                key=*stopped;size=terminalSize();
+            }
             ack=consoleTerminalAcknowledgement(ticket,length,static_cast<unsigned>(size.columns),static_cast<unsigned>(size.rows),static_cast<unsigned>(key));
         }else
 #endif
         ack=consoleOutputAcknowledgement(ticket,length);
-        if(!writeConsoleOutput(channel,input.substr(end+1)))return 1;
         std::size_t sent=0;
         while(sent<ack.size()&&channel.parentAlive()){
             const auto wrote=channel.send(ack.data()+sent,ack.size()-sent);

@@ -44,6 +44,11 @@ Copy the exact `plan.key` from the saved declaration. The session uses the plan'
 is missing or unsupported, the session cannot price the affected board energy.
 Changes to a saved rate, identity, clock or effective dates require a new version key. The Chinese editor returns to
 the version field with the proposal intact so you can supply it before submitting the save.
+**Energy persistence / authorization** has a Chinese entry in both **Electricity** and **Privacy**. With energy runtime
+enabled, the panel reviews the fourteen policy and retention fields. Enrollment, confirmation and acknowledgement of
+an unknown result require explicit private reveal, full review, **Space** and **Enter**. The enrollment review shows
+the selected devices captured when it opened. Saving stores the next session's policy. Energy runtime remains disabled
+by default. [Authorization and recovery](energy-authorization.md#native-controls)
 Pools / TLS includes the seven declaration fields, before/after rules for each user slot and the independent donation scope,
 and the [explicit old-config migration](pool-tls-migration.md). Scroll through both addresses, ports and launch conditions
 to the end of the migration review. Each screen must be written to the terminal before the next portion can be reached.

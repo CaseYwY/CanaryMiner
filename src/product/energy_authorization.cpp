@@ -1,4 +1,5 @@
 #include "energy_authorization.h"
+#include "energy_storage_path.h"
 #include "energy_history_model.h"
 #include "hash.h"
 #include "json_dom.h"
@@ -77,10 +78,11 @@ bool randomKey(std::string &out){
     return privateEnergyKey(&out);
 }
 S readDocument(const std::filesystem::path &file,EnergyAuthorizationReply &reply){
-    std::error_code ec;const auto st=std::filesystem::symlink_status(file,ec);
+    const auto diskFile=energyStorageIoPath(file);
+    std::error_code ec;const auto st=std::filesystem::symlink_status(diskFile,ec);
     if(ec==std::errc::no_such_file_or_directory||(!ec&&st.type()==std::filesystem::file_type::not_found)){reply.document=EnergyAuthorizationDocument{};reply.token="absent";return S::Missing;}
     if(ec||!std::filesystem::is_regular_file(st))return S::Storage;
-    std::ifstream in(file,std::ios::binary);if(!in)return S::Storage;
+    std::ifstream in(diskFile,std::ios::binary);if(!in)return S::Storage;
     std::string bytes(energyAuthorizationLimit+1,'\0');in.read(&bytes[0],static_cast<std::streamsize>(bytes.size()));
     if(in.bad()||in.gcount()>static_cast<std::streamsize>(energyAuthorizationLimit))return S::Storage;
     bytes.resize(static_cast<size_t>(in.gcount()));EnergyAuthorizationDocument d;
@@ -89,11 +91,13 @@ S readDocument(const std::filesystem::path &file,EnergyAuthorizationReply &reply
 }
 bool writeDocument(const std::filesystem::path &file,const EnergyAuthorizationDocument &d,EnergyAuthorizationReply &reply){
     std::string bytes;if(!encodeEnergyAuthorizationDocument(d,&bytes))return false;
-    std::error_code ec;const auto st=std::filesystem::symlink_status(file,ec);
+    const auto diskFile=energyStorageIoPath(file);
+    std::error_code ec;const auto st=std::filesystem::symlink_status(diskFile,ec);
     if((ec&&ec!=std::errc::no_such_file_or_directory)||(!ec&&std::filesystem::exists(st)&&!std::filesystem::is_regular_file(st)))return false;
     static std::atomic<unsigned> serial{0};auto temp=file;
 #if defined(_WIN32)
     temp+=".tmp-"+std::to_string(GetCurrentProcessId())+"-"+std::to_string(++serial);
+    temp=energyStorageIoPath(temp);
     int fd=-1;if(_wsopen_s(&fd,temp.c_str(),_O_WRONLY|_O_CREAT|_O_EXCL|_O_BINARY|_O_NOINHERIT,_SH_DENYRW,_S_IREAD|_S_IWRITE))return false;
     FILE *f=_fdopen(fd,"wb");
 #else
@@ -118,7 +122,7 @@ bool writeDocument(const std::filesystem::path &file,const EnergyAuthorizationDo
     ok=(fclose(f)==0)&&ok;
     if(ok){
 #if defined(_WIN32)
-        ok=MoveFileExW(temp.c_str(),file.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)!=0;
+        ok=MoveFileExW(temp.c_str(),diskFile.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)!=0;
 #else
         std::filesystem::rename(temp,file,ec);ok=!ec;
         if(ok){const int dir=::open(file.parent_path().c_str(),O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW);ok=dir>=0;
@@ -232,9 +236,9 @@ EnergyAuthorizationReply executeEnergyAuthorizationRequest(const EnergyAuthoriza
     if(!valid(r)){reply.status=S::Invalid;return reply;}
     if(r.action==A::Load){reply.status=readDocument(r.file,reply);if(reply.document&&reply.document->changedUtcMs>r.nowUtcMs)reply.status=S::Clock;return reply;}
     std::error_code ec;
-    if(mutating(r.action))std::filesystem::create_directories(r.file.parent_path(),ec);
+    if(mutating(r.action))std::filesystem::create_directories(energyStorageDirectoryIoPath(r.file.parent_path()),ec);
     if(ec)return reply;
-    LocalStoreLease lease;auto lock=r.file;lock+=".lock";if(!lease.acquire(lock))return reply;
+    LocalStoreLease lease;auto lock=r.file;lock+=".lock";if(!lease.acquire(energyStorageIoPath(lock)))return reply;
     const auto loaded=readDocument(r.file,reply);if(loaded!=S::Ok&&loaded!=S::Missing)return reply;
     auto d=*reply.document;
     if(reply.token!=r.expected){reply.status=S::Conflict;return reply;}

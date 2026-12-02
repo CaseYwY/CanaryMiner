@@ -24,9 +24,19 @@ inline bool header(std::string_view wire,std::string_view magic,uint64_t *ticket
     *ticket=t;*size=static_cast<std::size_t>(n);return true;
 }
 } // namespace console_output_detail
-inline bool encodeConsoleOutput(uint64_t ticket,const std::string &bytes,std::string *wire){
-    if(!wire||!ticket||bytes.size()>consoleOutputLimit)return false;
-    std::string value="CMTO1 "+std::to_string(ticket)+" "+std::to_string(bytes.size())+"\n";value+=bytes;*wire=std::move(value);return true;
+inline bool encodeConsoleOutput(uint64_t ticket,const std::string &bytes,std::string *wire,bool drainInput=false){
+    if(!wire||!ticket||bytes.size()>consoleOutputLimit||(drainInput&&bytes.empty()))return false;
+    std::string value=drainInput?"CMTO2 ":"CMTO1 ";
+    value+=std::to_string(ticket)+" "+std::to_string(bytes.size())+"\n";
+    value+=bytes;*wire=std::move(value);return true;
+}
+inline bool decodeConsoleOutputRequest(std::string_view wire,uint64_t *ticket,std::size_t *size,bool *drainInput){
+    if(!ticket||!size||!drainInput)return false;
+    const bool drain=wire.substr(0,6)=="CMTO2 ";
+    uint64_t decodedTicket=0;std::size_t decodedSize=0;
+    if(!console_output_detail::header(wire,drain?"CMTO2 ":"CMTO1 ",&decodedTicket,&decodedSize)||
+       (drain&&!decodedSize))return false;
+    *ticket=decodedTicket;*size=decodedSize;*drainInput=drain;return true;
 }
 inline std::string consoleOutputAcknowledgement(uint64_t ticket,std::size_t size){
     return "CMTA1 "+std::to_string(ticket)+" "+std::to_string(size)+"\n";

@@ -1455,6 +1455,13 @@ int main(int argc, char **argv) {
         }
 #ifdef CANARY_ENERGY_RUNTIME_SUPERVISOR_TEST
         options.energyRuntimeFactory=[state=std::string(argv[2])](bool mining,bool disabled){return makeNativeEnergyRuntime(state,mining,disabled);};
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+        if(std::string_view(argv[1])=="--energy-runtime-session-test"&&
+           !LanguagePreferencesStore(std::filesystem::u8path(options.languagePreferencesPath)).load(&options.languageContext.requested,&error)){
+            platformShutdown();
+            return 85;
+        }
+#endif
         if(!probe.start("127.0.0.1",0,[]{return "{}";},"{}",&error))return 86;
         options.apiEnabled=true;options.apiPort=probe.port();probe.stop();
         std::ofstream(std::filesystem::path(argv[2])/"fixture-api-port")<<options.apiPort;

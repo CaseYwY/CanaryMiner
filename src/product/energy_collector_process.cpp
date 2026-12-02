@@ -1,4 +1,5 @@
 #include "energy_collector_process.h"
+#include "energy_storage_path.h"
 #include "energy_history_model.h"
 #include "hash.h"
 #include "json_dom.h"
@@ -36,11 +37,13 @@ std::string valueText(const JsonValue &v){
 bool parse(const std::string &wire,size_t max,JsonValue &v,size_t n,const char *tag){return wire.size()<=max&&boundedPublicJson(wire)&&parseJsonStrict(wire,&v,nullptr)&&array(v,n)&&v.items[0].isString()&&v.items[0].text==tag;}
 bool store(const std::filesystem::path &file,const std::string &bytes){
     if(bytes.size()>energyAuthorizationLimit)return false;
-    std::error_code ec;const auto st=std::filesystem::symlink_status(file,ec);
+    const auto diskFile=energyStorageIoPath(file);
+    std::error_code ec;const auto st=std::filesystem::symlink_status(diskFile,ec);
     if((ec&&ec!=std::errc::no_such_file_or_directory)||(!ec&&std::filesystem::exists(st)&&!std::filesystem::is_regular_file(st)))return false;
     static std::atomic<unsigned> serial{0};auto temp=file;
 #if defined(_WIN32)
     temp+=".tmp-"+std::to_string(GetCurrentProcessId())+"-"+std::to_string(++serial);
+    temp=energyStorageIoPath(temp);
     int fd=-1;if(_wsopen_s(&fd,temp.c_str(),_O_WRONLY|_O_CREAT|_O_EXCL|_O_BINARY|_O_NOINHERIT,_SH_DENYRW,_S_IREAD|_S_IWRITE))return false;
     FILE *f=_fdopen(fd,"wb");
 #else
@@ -65,7 +68,7 @@ bool store(const std::filesystem::path &file,const std::string &bytes){
     ok=(fclose(f)==0)&&ok;
     if(ok){
 #if defined(_WIN32)
-        ok=MoveFileExW(temp.c_str(),file.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)!=0;
+        ok=MoveFileExW(temp.c_str(),diskFile.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)!=0;
 #else
         std::filesystem::rename(temp,file,ec);ok=!ec;
         if(ok){const int dir=::open(file.parent_path().c_str(),O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW);ok=dir>=0;
@@ -80,8 +83,9 @@ std::string record(const std::string &epoch,const EnergyAuthorizationDocument &d
     const auto body="[\"CMELF1\","+jsonQuote(epoch)+","+encoded;return body+","+jsonQuote(sha256Hex(body))+"]";
 }
 bool load(const std::filesystem::path &path,std::string &epoch,EnergyAuthorizationDocument &doc){
-    std::error_code ec;const auto st=std::filesystem::symlink_status(path,ec);if(ec||!std::filesystem::is_regular_file(st))return false;
-    std::ifstream in(path,std::ios::binary);if(!in)return false;std::string wire(energyAuthorizationLimit+1,'\0');in.read(&wire[0],static_cast<std::streamsize>(wire.size()));
+    const auto diskPath=energyStorageIoPath(path);
+    std::error_code ec;const auto st=std::filesystem::symlink_status(diskPath,ec);if(ec||!std::filesystem::is_regular_file(st))return false;
+    std::ifstream in(diskPath,std::ios::binary);if(!in)return false;std::string wire(energyAuthorizationLimit+1,'\0');in.read(&wire[0],static_cast<std::streamsize>(wire.size()));
     if(in.bad()||in.gcount()>static_cast<std::streamsize>(energyAuthorizationLimit))return false;
     wire.resize(static_cast<size_t>(in.gcount()));JsonValue v;
     if(!parse(wire,energyAuthorizationLimit,v,4,"CMELF1")||!v.items[1].isString()||!key(v.items[1].text)||!decodeEnergyAuthorizationDocument(valueText(v.items[2]),&doc))return false;
@@ -137,12 +141,12 @@ int serveEnergyCollectorLease(const EnergyCollectorLeaseRequest &r){
     std::string checked;if(!encodeEnergyCollectorLeaseRequest(r,&checked)||!bindLocalTaskParent(r.parentPid))return 2;
     const auto &path=r.provision.file;LocalStoreLease lifetime;
     LocalStoreLease historyActivity;
-    if(!historyActivity.acquire(energyHistoryActivityPath(path))||
-       !lifetime.acquire(energyCollectorLeasePath(path)))return 3; // no waiting or stealing a live collector
+    if(!historyActivity.acquire(energyStorageIoPath(energyHistoryActivityPath(path)))||
+       !lifetime.acquire(energyStorageIoPath(energyCollectorLeasePath(path))))return 3; // no waiting or stealing a live collector
     EnergyCollectorLeaseReply reply;
     {
-        LocalStoreLease operation;if(!operation.acquire(energyCollectorOperationPath(path)))return 4;
-        const auto recordPath=suffixed(path,".collector.json");std::error_code ec;const auto prior=std::filesystem::symlink_status(recordPath,ec);
+        LocalStoreLease operation;if(!operation.acquire(energyStorageIoPath(energyCollectorOperationPath(path))))return 4;
+        const auto recordPath=suffixed(path,".collector.json");std::error_code ec;const auto prior=std::filesystem::symlink_status(energyStorageIoPath(recordPath),ec);
         const bool absent=ec==std::errc::no_such_file_or_directory||(!ec&&prior.type()==std::filesystem::file_type::not_found);
         EnergyAuthorizationDocument previous;std::string previousEpoch;
         if(!absent&&(ec||!load(recordPath,previousEpoch,previous)))return 5;
@@ -182,8 +186,8 @@ EnergyHistoryReply executeEnergyCollectorGuard(const EnergyCollectorGuardRequest
         for(unsigned n=0;n<3000&&!std::filesystem::exists(suffixed(r.fence.authorizationFile,".fixture-release"));++n)std::this_thread::sleep_for(std::chrono::milliseconds(20));}
 #endif
     LocalStoreLease operation;
-    if(!operation.acquire(energyCollectorOperationPath(r.fence.authorizationFile))){reply.opened=EnergyHistoryStatus::Storage;reply.recovery->status=reply.opened;return reply;}
-    const auto held=localStoreLeaseHeld(energyCollectorLeasePath(r.fence.authorizationFile));
+    if(!operation.acquire(energyStorageIoPath(energyCollectorOperationPath(r.fence.authorizationFile)))){reply.opened=EnergyHistoryStatus::Storage;reply.recovery->status=reply.opened;return reply;}
+    const auto held=localStoreLeaseHeld(energyStorageIoPath(energyCollectorLeasePath(r.fence.authorizationFile)));
     if(!held||!*held)return reply;
     EnergyAuthorizationDocument d;std::string epoch;
     if(!load(suffixed(r.fence.authorizationFile,".collector.json"),epoch,d)||epoch!=r.fence.epoch||r.history.file!=energyAuthorizationStorePath(r.fence.authorizationFile,d)||

@@ -1,4 +1,5 @@
 #include "energy_history_process.h"
+#include "energy_storage_path.h"
 #include "energy_history_model.h"
 #include "energy_recovery.h"
 #include "energy_collector_process.h"
@@ -310,14 +311,14 @@ int serveEnergyPeriods(const std::string &wire) {
     // Reporting and collection exclude each other without giving a reporter a collector fence.
     LocalStoreLease activity;
     const auto authorizationFile = request.file.parent_path() / energyAuthorizationName;
-    if (!activity.acquire(energyHistoryActivityPath(authorizationFile)))
+    if (!activity.acquire(energyStorageIoPath(energyHistoryActivityPath(authorizationFile))))
         return writeLocalTaskOutput(header + "busy") ? 0 : 4;
     // An operation admitted before the holder stopped may still be finishing.
     LocalStoreLease operation;
-    if (!operation.acquire(energyCollectorOperationPath(authorizationFile)))
+    if (!operation.acquire(energyStorageIoPath(energyCollectorOperationPath(authorizationFile))))
         return writeLocalTaskOutput(header + "busy") ? 0 : 4;
     // Check the legacy lifetime only while guards are excluded.
-    const auto legacyLease = energyCollectorLeasePath(authorizationFile);
+    const auto legacyLease = energyStorageIoPath(energyCollectorLeasePath(authorizationFile));
     std::error_code pathError;
     const auto status = std::filesystem::symlink_status(legacyLease, pathError);
     if ((pathError && pathError != std::errc::no_such_file_or_directory) ||

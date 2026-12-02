@@ -1,5 +1,6 @@
 #include "product/energy_authorization_owner.h"
 #include "product/energy_history_model.h"
+#include "product/energy_storage_path.h"
 #include "product/hash.h"
 #include "product/local_store_lease.h"
 #include "product/settings.h"
@@ -35,6 +36,67 @@ EnergyAuthorizationReply enable(EnergyAuthorizationProcessClient &c,const std::f
     auto r=request(f,A::Save,s.token);r.policy=s.document->policy;r.limits=s.document->limits;r.policy.persistenceAuthorized=true;
     auto out=call(c,r);CHECK(out.status==S::Ok);return out;
 }
+#if defined(_WIN32)
+void longWindowsStorage(EnergyAuthorizationProcessClient &client,const std::filesystem::path &root,
+                        std::size_t directoryLength) {
+    auto folder = root / L"\u80fd\u6e90-";
+    folder += std::wstring(folder.native().size() < directoryLength ? directoryLength - folder.native().size() : 1, L'x');
+    const auto disk = [](const std::filesystem::path &path) {
+        return std::filesystem::path(L"\\\\?\\" + path.native());
+    };
+    const auto file = folder / "energy-persistence.json";
+    for (const auto *name : {L"NUL.txt", L"cOm1 .csv", L"LPT\u00b2", L"trailing. "}) {
+        const auto alias = folder / name;
+        CHECK(energyStorageIoPath(alias,60)==alias);
+        const auto aliasInParent = alias / ".." / "energy-persistence.json";
+        CHECK(energyStorageIoPath(aliasInParent,60)==aliasInParent);
+    }
+    std::string wire;
+    CHECK(!encodeEnergyAuthorizationRequest(request(disk(file)),&wire));
+    CHECK(call(client,request(file)).status==S::Missing);
+    const auto registered = enroll(client,file);
+    if (registered.status==S::Ok && registered.document) {
+        const auto store = energyAuthorizationStorePath(file,*registered.document);
+        auto journal = store;journal+=".energy-recovery.json";
+        auto lock = journal;lock+=".lock";
+        if (folder.native().size()==206) {
+            CHECK(store.native().size()==257 && energyStorageIoPath(store)==store);
+            CHECK(energyStorageIoPath(store,sizeof("-wal")-1)==disk(store));
+        }
+        CHECK(registered.emptyStoreVerified && !registered.document->policy.persistenceAuthorized);
+        CHECK(std::filesystem::is_regular_file(disk(store)) && std::filesystem::is_regular_file(disk(journal)));
+        const auto enabled = enable(client,file,registered);
+        const auto saved = call(client,request(file));
+        CHECK(saved.status==S::Ok && saved.token==enabled.token);
+        {
+            LocalStoreLease exclusive;
+            CHECK(exclusive.acquire(disk(lock)));
+            const auto blocked = call(client,request(file,A::Provision,enabled.token));
+            CHECK(blocked.status==S::NeedsReview && !blocked.sessionIssued);
+        }
+        if (directoryLength==250) {
+            const auto alternate = folder / "alternate.lock";
+            put(disk(alternate),"");
+            CHECK(std::filesystem::remove(disk(lock)));
+            std::error_code linkError;
+            std::filesystem::create_symlink(disk(alternate),disk(lock),linkError);
+            if (!linkError) {
+                const auto blocked = call(client,request(file,A::Provision,enabled.token));
+                CHECK(blocked.status==S::NeedsReview && !blocked.sessionIssued);
+                CHECK(std::filesystem::is_symlink(disk(lock)));
+                CHECK(std::filesystem::remove(disk(lock)));
+            } else {
+                std::printf("Windows long recovery-lock symlink test unavailable (error %d)\n",linkError.value());
+            }
+        }
+        const auto issued = call(client,request(file,A::Provision,enabled.token));
+        CHECK(issued.status==S::Ok && issued.sessionIssued);
+    }
+    std::error_code cleanupError;
+    std::filesystem::remove_all(disk(folder),cleanupError);
+    CHECK(!cleanupError);
+}
+#endif
 EnergyAuthorizationCommand command(A a,const EnergyAuthorizationDocument *d=nullptr){EnergyAuthorizationCommand c;c.action=a;
     if(a==A::Enroll||a==A::Provision)c.devices=devices;
     if(a==A::Save&&d){c.policy=d->policy;c.limits=d->limits;}return c;
@@ -61,6 +123,10 @@ int main(int argc,char **argv){
     CHECK(argc==4);if(argc!=4)return finishTests("energy authorization");
     const auto helper=std::filesystem::absolute(argv[1]),fixture=std::filesystem::absolute(argv[2]),history=std::filesystem::absolute(argv[3]);
     const auto root=std::filesystem::path(makeScratchDir("energy-authorization"));EnergyAuthorizationProcessClient c(helper),f(fixture);
+#if defined(_WIN32)
+    longWindowsStorage(c,root,206); // Database length 257, with a WAL filename past the legacy limit.
+    longWindowsStorage(c,root,250); // Authorization, database and recovery files require extended paths.
+#endif
     const auto file=root/"preferences.json";const auto initial=call(c,request(file));CHECK(initial.status==S::Missing&&initial.token=="absent"&&!initial.document->policy.persistenceAuthorized);
     CHECK(!std::filesystem::exists(file)&&!std::filesystem::exists(file.string()+".lock"));
     auto r=request(file,A::Save,"absent");r.policy.persistenceAuthorized=true;CHECK(call(c,r).status==S::Conflict&&!std::filesystem::exists(file));

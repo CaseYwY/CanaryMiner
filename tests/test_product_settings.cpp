@@ -33,6 +33,38 @@ static void decoderTests() {
     CHECK(d.poll(++now) == 0);
     d.feed('q', ++now);
     CHECK(d.poll(++now) == 'q');
+    d.feed('2', ++now);
+    d.feed(0, ++now);
+    d.feed('0', ++now);
+    CHECK(d.poll(++now) == '2');
+    CHECK(d.poll(++now) == kKeyNonAscii);
+    CHECK(d.poll(++now) == '0');
+    CHECK(d.poll(++now) == 0);
+
+    const TerminalSize oldSize{100, 30};
+    const TerminalSize newSize{80, 24};
+    const auto checkInput = [](const ConsoleInputKey &input, int key, uint64_t marker, TerminalSize size) {
+        CHECK(input.key == key);
+        CHECK(input.screenMarker == marker);
+        CHECK(input.size.columns == size.columns && input.size.rows == size.rows);
+    };
+    TerminalKeyDecoder contextual;
+    contextual.feed(27, 0, 10, oldSize);
+    CHECK(contextual.pollWithContext(50).key == 0);
+    CHECK(contextual.pollWithContext(99).key == 0);
+    checkInput(contextual.pollWithContext(100), 27, 10, oldSize);
+    contextual.feed(27, 110, 10, oldSize);
+    contextual.feed('q', 210, 20, newSize);
+    checkInput(contextual.pollWithContext(210), 27, 10, oldSize);
+    checkInput(contextual.pollWithContext(210), 'q', 20, newSize);
+    contextual.feed(27, 250, 10, oldSize);
+    contextual.feed('[', 255, 10, oldSize);
+    CHECK(contextual.pollWithContext(270).key == 0);
+    contextual.feed('B', 275, 20, newSize);
+    contextual.feed('x', 275, 20, newSize);
+    checkInput(contextual.pollWithContext(276), kKeyDown, 10, oldSize);
+    checkInput(contextual.pollWithContext(276), 'x', 20, newSize);
+    CHECK(contextual.pollWithContext(277).key == 0);
 #if defined(_WIN32)
     const auto key = [](WORD code, wchar_t character, DWORD modifiers = 0, BOOL down = TRUE) {
         KEY_EVENT_RECORD event{};

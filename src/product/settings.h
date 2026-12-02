@@ -110,13 +110,18 @@ class SettingsPanel {
 #if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
     uint64_t nativeReviewFrameMarker() const {
         if (poolSecurity.visible) return poolSecurity.nativeMigrationFrameMarker();
+        if (energyAuthorization.visible) return energyAuthorization.nativeReviewFrameMarker();
         if (manual.visible) return manual.nativeReviewFrameMarker();
         if (electricity.visible) return electricity.nativeReviewFrameMarker();
         if (runtime.visible && nativeRuntimeSettingsSection(runtime.section())) return runtime.nativeReviewFrameMarker();
         return 0;
     }
+    bool nativeReviewNeedsInputDrain() const {
+        return !poolSecurity.visible&&energyAuthorization.nativeReviewNeedsInputDrain();
+    }
     void observeNativeReviewFrame(uint64_t marker, int columns, int rows) {
         if (poolSecurity.visible) poolSecurity.observeNativeMigrationFrame(marker, columns, rows);
+        else if (energyAuthorization.visible) energyAuthorization.observeNativeReviewFrame(marker, columns, rows);
         else if (manual.visible) manual.observeNativeReviewFrame(marker, columns, rows);
         else if (electricity.visible) electricity.observeNativeReviewFrame(marker, columns, rows);
         else if (runtime.visible && nativeRuntimeSettingsSection(runtime.section()))
@@ -180,7 +185,11 @@ class SettingsPanel {
         }
         if(meterArchive.visible)return meterArchive.key(key)?SettingsResult::Quit:SettingsResult::None;
         if(billingReview.visible)return billingReview.key(key,billingAccess)==BillingReviewResult::Quit?SettingsResult::Quit:SettingsResult::None;
-        if(energyAuthorization.visible){updateEnergyAuthorization();return energyAuthorization.key(key,energyAuthorizationAccess)==EnergyAuthorizationPanelResult::Quit?SettingsResult::Quit:SettingsResult::None;}
+        if (energyAuthorization.visible) {
+            updateEnergyAuthorization();
+            return energyAuthorization.key(key, energyAuthorizationAccess, nativeReview()) == EnergyAuthorizationPanelResult::Quit
+                ? SettingsResult::Quit : SettingsResult::None;
+        }
         if(energyReview.visible){updateEnergyReview();return energyReview.key(key,energyAccess)==EnergyReviewResult::Quit?SettingsResult::Quit:SettingsResult::None;}
         if(tariff.visible)return tariff.key(key,tariffSave,nowUtc)==TariffSettingsResult::Quit?SettingsResult::Quit:SettingsResult::None;
         if(credit.visible){updateCreditReview();return credit.key(key,creditAccess)==CreditReviewResult::Quit?SettingsResult::Quit:SettingsResult::None;}
@@ -350,7 +359,19 @@ class SettingsPanel {
         }
         if(meterArchive.visible)return meterArchive.render(columns,rows,color);
         if(billingReview.visible)return billingReview.render(columns,rows,color);
-        if(energyAuthorization.visible)return energyAuthorization.render(columns,rows,color,energyAuthorizationAccess);
+        if (energyAuthorization.visible) {
+#if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+            if (chinese) {
+                if (auto localized = energyAuthorization.renderNative(columns, rows, color, energyAuthorizationAccess,
+                                                                      presentation->requested))
+                    return std::move(*localized);
+                energyAuthorization.clearNativeViewport();
+                return u8"能耗授权\n请放大终端。\n[Q] 停止\n";
+            }
+            energyAuthorization.clearNativeViewport();
+#endif
+            return energyAuthorization.render(columns, rows, color, energyAuthorizationAccess);
+        }
         if(energyReview.visible)return energyReview.render(columns,rows,color);
         if(tariff.visible)return tariff.render(columns,rows,color);
         if(credit.visible)return credit.render(columns,rows,color);
