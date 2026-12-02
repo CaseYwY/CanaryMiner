@@ -273,6 +273,8 @@ also checks that the active reference stays unchanged while a write is pending.
 Session electricity checks all seventeen fields, signed and zero rates, separate UTC boundaries, an exact saved tariff
 plan key, narrow-terminal review and file conflicts. The inert supervisor check compares the saved declaration with the
 running collection and tariff settings. It also exercises the `--no-energy` override and ASCII recovery.
+The native editor regression checks the plan's pricing limits in Review. After a rejected save, new input errors
+remain visible and another review cannot retry the same write.
 Pools checks explicit review and saving of declarations and the Hong Kong Kryptex migration from TCP port 7048 to strict
 TLS port 8048. It checks current versus saved transport, exact confirmation tokens, English recovery and preservation of
 the original mining config. The narrow migration tests require acknowledged terminal output before scrolling or saving and

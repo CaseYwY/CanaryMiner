@@ -137,6 +137,21 @@ bool appendPlan(const NativeSettingsText &text, Lines &rows, const char *label, 
     return text.append(rows, label) && appendPlanFragments(text, rows, key);
 }
 
+bool appendPlanScope(const NativeSettingsText &text, Lines &rows, bool compact) {
+    const auto source = compact ? "从综合费率复制 " : "从电费的综合费率页复制 ";
+    if (!text.append(rows, {
+            {{source, {}, false, TerminalTextAtom::None, TerminalTextRecovery::UnicodeOnly}, Tone::Plain},
+            {{"plan.key", {}, true}, Tone::Plain},
+            {{"。", {}, false, TerminalTextAtom::None, TerminalTextRecovery::UnicodeOnly}, Tone::Plain},
+        })) return false;
+    if (compact)
+        return text.append(rows, "使用方案的币种和时钟。") && text.append(rows, "缺失或不支持则无法计价。");
+    return text.append(rows, "该页为 Combined tariff / declared whole-meter opening。") &&
+           text.append(rows, "下次会话使用所选方案的能量单价、币种和时钟。") &&
+           text.append(rows, "包含其他账单项目的方案不受支持。") &&
+           text.append(rows, "方案缺失或不受支持时，显卡能耗无法计价。");
+}
+
 std::string utcText(uint64_t seconds) {
     if (seconds <= static_cast<uint64_t>((std::numeric_limits<time_t>::max)())) {
         const auto iso = utcIsoClock(static_cast<time_t>(seconds));
@@ -272,7 +287,8 @@ std::optional<std::string> ElectricitySettingsPanel::renderNative(int columns, i
     if (planEditing) {
         if (!appendPlanFragments(text, body, input)) return std::nullopt;
         focusEnd = body.size();
-        if (!text.append(body, "填写已保存方案的完整键。留空取消选用。") ||
+        if (!appendPlanScope(text, body, compact) ||
+            !text.append(body, "留空取消选用。") ||
             !text.append(body, "选用方案会关闭固定费率开关。") ||
             !text.appendControls(footer, {{"[Enter]", "暂存"}, {"[Esc]", "取消"}})) return std::nullopt;
     } else if (editing) {
@@ -322,7 +338,7 @@ std::optional<std::string> ElectricitySettingsPanel::renderNative(int columns, i
             if (!appendContext(text, body, ContextKey::ModelBasis,
                                {humanValue("clock", clockValue(draft)), exact("offset", std::to_string(draft.fixedOffsetSeconds))}) ||
                 !appendPanel(text, body, PanelKey::Exclusions)) return std::nullopt;
-        } else if (!text.append(body, "仅用所选方案的能量单价。")) {
+        } else if (!appendPlanScope(text, body, false)) {
             return std::nullopt;
         }
         if (!appendCurrent(text, body, context) ||
@@ -371,16 +387,8 @@ std::optional<std::string> ElectricitySettingsPanel::renderNative(int columns, i
 
     if (header.size() + footer.size() >= limit) return std::nullopt;
     auto budget = limit - header.size() - footer.size();
-    const auto appendStatus = [&](bool shortStatus) {
-        switch (saveNotice) {
-            case PreferenceSaveNotice::NotAdmitted: return text.append(status, "保存未受理。草稿保留。", Tone::Amber);
-            case PreferenceSaveNotice::Rejected:
-                return text.append(status, "保存被拒绝。请重新打开后再编辑。", Tone::Amber) &&
-                    (!electricityDeclarationNeedsNewVersion(active, draft) ||
-                     text.append(status, "费率声明有变更。请填写新版本键。", Tone::Amber));
-            case PreferenceSaveNotice::Unconfirmed: return text.append(status, "保存未确认。请检查文件。", Tone::Amber);
-            default: break;
-        }
+    const auto wanted = editing || browsing ? focusEnd - focus : std::size_t(1);
+    const auto appendDetail = [&](bool shortStatus) {
         switch (nativeSpecialNotice_) {
             case NativeElectricityNotice::ConflictBaselineAccepted:
                 return text.append(status, "已采用当前文件。之前的保存结果仍未确认。", Tone::Amber);
@@ -408,8 +416,26 @@ std::optional<std::string> ElectricitySettingsPanel::renderNative(int columns, i
         if (!message.empty()) return text.append(status, "电费设置状态待确认。", Tone::Amber);
         return !browsing || !compact || !context.cliNoEnergy || text.append(status, "--no-energy 生效");
     };
+    const auto appendStatus = [&](bool shortStatus) {
+        if (editing && nativeReopenRequired_ && (nativePanelNotice_ || nativeNotice_ ||
+                                               nativeValidationError_ != ElectricityValidationError::None)) {
+            if (!appendDetail(shortStatus)) return false;
+            const auto detailRows = status.size();
+            if (!text.append(status, "请重新打开设置后再保存。", Tone::Amber)) return false;
+            if (wanted + status.size() > budget) status.resize(detailRows);
+            return true;
+        }
+        switch (saveNotice) {
+            case PreferenceSaveNotice::NotAdmitted: return text.append(status, "保存未受理。草稿保留。", Tone::Amber);
+            case PreferenceSaveNotice::Rejected:
+                return text.append(status, "保存被拒绝。请重新打开设置后再保存。", Tone::Amber) &&
+                    (!electricityDeclarationNeedsNewVersion(active, draft) ||
+                     text.append(status, "费率声明有变更。请填写新版本键。", Tone::Amber));
+            case PreferenceSaveNotice::Unconfirmed: return text.append(status, "保存未确认。请检查文件。", Tone::Amber);
+            default: return appendDetail(shortStatus);
+        }
+    };
     if (!appendStatus(compact)) return std::nullopt;
-    const auto wanted = editing || browsing ? focusEnd - focus : std::size_t(1);
     if (!compact && wanted + status.size() > budget) {
         status.clear();
         if (!appendStatus(true)) return std::nullopt;

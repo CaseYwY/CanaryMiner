@@ -77,11 +77,90 @@ void nativeManualRefusals(PreferencesOwner &owner, PreferencesSettings &bridge, 
         CHECK(rejected.find(u8"已保存。") == std::string::npos);
     }
 }
+void nativeElectricityEditor() {
+    constexpr int columns=120, rows=55;
+    constexpr uint64_t now=1700000000;
+    using Page=ElectricitySettingsPage;
+    LanguagePreferences locale;
+    locale.language="zh-Hans";
+    locale.textOrder=TerminalTextOrder::Logical;
+    ElectricitySettingsPanel panel;
+    panel.open({},{});
+    bool attempted=false;
+    const auto refuse=[&](ElectricityPreferences &,std::string *){
+        CHECK(!attempted);
+        attempted=true;
+        panel.recordNativeSaveNotice(PreferenceSaveNotice::Rejected);
+        return false;
+    };
+    const auto key=[&](int input){return panel.key(input,refuse,now,true);};
+    const auto render=[&](int width,int height) {
+        auto frame=panel.renderNative(width,height,ColorLevel::None,locale);
+        CHECK(frame.has_value());
+        return frame.value_or(std::string{});
+    };
+    const auto acknowledge=[&]{
+        render(columns,rows);
+        const auto marker=panel.nativeReviewFrameMarker();
+        CHECK(marker!=0);
+        panel.observeNativeReviewFrame(marker,columns,rows);
+    };
+
+    key(' ');
+    const auto original=panel.active, unchangedDraft=panel.draft;
+    key('v');
+    acknowledge();
+    key('\r');
+    CHECK(attempted);
+    key(27);
+    key('t');
+    auto frame=render(columns,rows);
+    CHECK(frame.find("plan.key")!=std::string::npos&&frame.find(u8"综合费率")!=std::string::npos);
+    for(unsigned i=0;i<129;++i)key('a');
+    key('\r');
+    frame=render(columns,rows);
+    CHECK(panel.page==Page::TariffKey&&panel.active==original&&panel.draft==unchangedDraft);
+    CHECK(frame.find(u8"方案键最多 128 个字符。")!=std::string::npos&&frame.find(u8"重新打开")!=std::string::npos);
+    frame=render(20,12);
+    frame.erase(std::remove(frame.begin(),frame.end(),'\n'),frame.end());
+    CHECK(frame.find(u8"方案键最多 128")!=std::string::npos);
+
+    key(27);
+    panel.field=6;
+    key('\r');
+    key(200);
+    key('a');
+    key('\r');
+    frame=render(columns,rows);
+    CHECK(panel.page==Page::Edit&&panel.draft==unchangedDraft);
+    CHECK(frame.find("ASCII")!=std::string::npos&&frame.find(u8"重新打开")!=std::string::npos);
+
+    key(27);
+    key('v');
+    acknowledge();
+    CHECK(render(columns,rows).find(u8"[Enter] 保存")==std::string::npos);
+    key('\r'); // a new review cannot renew the rejected owner's token
+    CHECK(panel.active==original&&panel.draft==unchangedDraft);
+
+    panel.open({},{});
+    key('t');
+    for(const char c:std::string_view("fixture plan"))key(c);
+    key('\r');
+    key('v');
+    frame=render(columns,rows);
+    CHECK(frame.find("fixture plan")!=std::string::npos);
+    for(const auto *marker:{u8"币种",u8"时钟",u8"无法计价",u8"[Enter] 保存"})
+        CHECK(frame.find(marker)!=std::string::npos);
+}
 #endif
 }
 bool canaryNativeAllocationFault(){if(!rejectAllocations)return false;++allocationAttempts;return true;}
 int main(int argc,char **argv){using namespace om;if(argc!=3)return 4;const std::string scenario=argv[2];
 #if defined(CANARY_NATIVE_SETTINGS_LANGUAGE)
+    if(scenario=="native-electricity-editor"){
+        nativeElectricityEditor();
+        return finishTests("native Electricity plan scope and refusal stay visible without renewing a rejected Save");
+    }
     const bool nativeRefusals = scenario == "native-manual-refusals";
 #else
     constexpr bool nativeRefusals = false;

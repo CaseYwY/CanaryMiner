@@ -40,6 +40,8 @@ session fields and **T** opens the existing saved tariff plan selector. Review s
 UTC start and end, the selected plan key and the running session. **N** stamps the start field only. Scroll to the
 end of Review before saving. A confirmed save supplies defaults for the next explicit launch. `--no-energy` takes
 precedence in the current session. The separate combined tariff editor uses its existing language.
+Copy the exact `plan.key` from the saved declaration. The session uses the plan's currency and clock. If the plan
+is missing or unsupported, the session cannot price the affected board energy.
 Changes to a saved rate, identity, clock or effective dates require a new version key. The Chinese editor returns to
 the version field with the proposal intact so you can supply it before submitting the save.
 Pools / TLS includes the seven declaration fields, before/after rules for each user slot and the independent donation scope,
