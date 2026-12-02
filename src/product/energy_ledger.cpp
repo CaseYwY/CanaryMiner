@@ -1,4 +1,5 @@
 #include "energy_ledger.h"
+#include "energy_storage_path.h"
 #include "energy_history_model.h"
 #include "energy_compaction.h"
 #include "hash.h"
@@ -101,18 +102,19 @@ EnergyHistoryStatus EnergyHistoryLedger::open(const std::filesystem::path &path,
     s.binding=binding;s.limits=limits;s.readOnly=mode==EnergyHistoryOpen::ExistingQuery;
     try{
         if(!s.api.load())return S::Storage;
+        const auto diskPath=energyStorageIoPath(path);
         std::error_code ec;
-        if(mode==EnergyHistoryOpen::CreateNew)std::filesystem::create_directories(path.parent_path(),ec);
-        else if(!std::filesystem::is_regular_file(std::filesystem::symlink_status(path,ec))||ec)return S::Storage;
+        if(mode==EnergyHistoryOpen::CreateNew)std::filesystem::create_directories(energyStorageDirectoryIoPath(path.parent_path()),ec);
+        else if(!std::filesystem::is_regular_file(std::filesystem::symlink_status(diskPath,ec))||ec)return S::Storage;
         if(ec)return S::Storage;
-        auto lock=path;lock+=".lock";if(!s.lease.acquire(lock))return S::Storage;
-        const auto status=std::filesystem::symlink_status(path,ec);
+        auto lock=path;lock+=".lock";if(!s.lease.acquire(energyStorageIoPath(lock)))return S::Storage;
+        const auto status=std::filesystem::symlink_status(diskPath,ec);
         const bool absent=ec==std::errc::no_such_file_or_directory||(!ec&&status.type()==std::filesystem::file_type::not_found);
         if(mode==EnergyHistoryOpen::CreateNew){if(!absent)return S::Conflict;
-            for(const auto *suffix:{"-wal","-shm","-journal"}){auto companion=path;companion+=suffix;const auto st=std::filesystem::symlink_status(companion,ec);
+            for(const auto *suffix:{"-wal","-shm","-journal"}){auto companion=path;companion+=suffix;const auto st=std::filesystem::symlink_status(energyStorageIoPath(companion),ec);
                 if(ec!=std::errc::no_such_file_or_directory&&(ec||st.type()!=std::filesystem::file_type::not_found))return S::Storage;}
 #if defined(_WIN32)
-            HANDLE file=CreateFileW(path.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
+            HANDLE file=CreateFileW(diskPath.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
             if(file==INVALID_HANDLE_VALUE)return S::Storage;
             CloseHandle(file);
 #else
@@ -120,8 +122,11 @@ EnergyHistoryStatus EnergyHistoryLedger::open(const std::filesystem::path &path,
             if(fd<0)return S::Storage;
             ::close(fd);
 #endif
-        }else if(absent||ec||!std::filesystem::is_regular_file(status)||std::filesystem::file_size(path)>limits.maxDatabaseBytes)return S::Storage;
-        if(s.api.openV2(path.u8string().c_str(),&s.db,(s.readOnly?1:2)|0x10000|0x1000000,nullptr)!=0)return S::Storage;
+        }else if(absent||ec||!std::filesystem::is_regular_file(status)||std::filesystem::file_size(diskPath)>limits.maxDatabaseBytes)return S::Storage;
+        // SQLite opens its own sidecars. Allow its longest suffix when choosing the Windows VFS.
+        const auto sqlitePath=energyStorageIoPath(path,sizeof("-journal")-1);
+        const char *vfs=sqlitePath==path?nullptr:"win32-longpath";
+        if(s.api.openV2(sqlitePath.u8string().c_str(),&s.db,(s.readOnly?1:2)|0x10000|0x1000000,vfs)!=0)return S::Storage;
         s.api.busyTimeout(s.db,0);
         s.api.limit(s.db,0,static_cast<int>((limits.compaction?energySnapshotLimit:batchWireLimit)+4096));s.api.limit(s.db,1,65536);s.api.limit(s.db,2,32);s.api.limit(s.db,3,32);s.api.limit(s.db,7,0);
         int64_t app=0,version=0;
