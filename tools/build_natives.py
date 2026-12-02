@@ -31,6 +31,7 @@ if a.only: TUS=[t for t in TUS if t[0]=='pearl_algo']
 else: TUS += [('exact_decimal','src/product/exact_decimal.cpp'),('manual_market','src/product/manual_market.cpp'),('energy_owner','src/product/energy_owner.cpp'),
               ('civil_time','src/product/civil_time.cpp'),('electricity','src/product/electricity.cpp'),('tariff_declaration','src/product/tariff_declaration.cpp'),
               ('meter_bill','src/product/meter_bill.cpp'),('meter_prepaid','src/product/meter_prepaid.cpp'),
+              ('wall_energy','src/product/wall_energy.cpp'),('wall_energy_cli','src/product/wall_energy_cli.cpp'),
               ('octopus_meter_rates','src/product/octopus_meter_rates.cpp'),
               ('market_hour','src/product/market_hour.cpp'),('market_ticker_review','src/product/market_ticker_review.cpp'),
               ('market_trade_review','src/product/market_trade_review.cpp'),

@@ -45,6 +45,7 @@ class NativeBuildRecipeTests(unittest.TestCase):
         self.assertEqual({Path(argv[argv.index('-o') - 1]).name for argv in host}, {
             'exact_decimal.cpp', 'manual_market.cpp', 'energy_owner.cpp', 'civil_time.cpp',
             'electricity.cpp', 'tariff_declaration.cpp', 'meter_bill.cpp', 'meter_prepaid.cpp', 'octopus_meter_rates.cpp',
+            'wall_energy.cpp', 'wall_energy_cli.cpp',
             'market_hour.cpp', 'market_ticker_review.cpp', 'market_trade_review.cpp', 'market_reward.cpp', 'market_data.cpp',
             'public_https_contract.cpp', 'public_json_process.cpp', 'preferences_protocol.cpp',
             'preferences_document.cpp', 'preferences_owner.cpp', 'local_task_process.cpp',
@@ -58,6 +59,7 @@ class NativeBuildRecipeTests(unittest.TestCase):
         self.assertEqual({Path(value).stem for value in link if value.endswith('.o')}, {
             'miner', 'registry', 'pearl_algo', 'run', 'exact_decimal', 'manual_market', 'energy_owner',
             'civil_time', 'electricity', 'tariff_declaration', 'meter_bill', 'meter_prepaid', 'octopus_meter_rates',
+            'wall_energy', 'wall_energy_cli',
             'market_hour', 'market_ticker_review', 'market_trade_review', 'market_reward', 'market_data',
             'public_https_contract', 'public_json_process', 'preferences_protocol', 'preferences_document',
             'preferences_owner', 'local_task_process', 'duplex_task_process'})
@@ -66,6 +68,7 @@ class NativeBuildRecipeTests(unittest.TestCase):
         self.assertIn('-pthread', helper)
         self.assertIn('preferences_service', {Path(value).stem for value in helper if value.endswith('.o')})
         self.assertNotIn('preferences_service', {Path(value).stem for value in link if value.endswith('.o')})
+        self.assertTrue({'wall_energy', 'wall_energy_cli'}.isdisjoint(Path(value).stem for value in helper if value.endswith('.o')))
         self.assertFalse(any(Path(value).stem in {'miner', 'pearl_algo', 'run', 'registry', 'meter_bill', 'meter_prepaid', 'market_hour'}
                              for value in helper if value.endswith('.o')))
 
